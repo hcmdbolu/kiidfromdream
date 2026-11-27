@@ -395,10 +395,14 @@ export interface CycleCountRecord {
   role: UserRole;
   item_sn: string;
   item_name: string;
+  product_category?: string;
   system_qty: number;
   counted_qty: number;
   discrepancy: number; // counted_qty - system_qty
+  abs_discrepancy?: number; // |counted_qty - system_qty|
   unit: string;
+  unit_cost?: number; // Historical wholesale cost per unit at audit time
+  variance_cost?: number; // discrepancy * unit_cost (negative = shortage loss, positive = surplus gain)
   reason: string;
   adjusted: boolean;
 }

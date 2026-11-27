@@ -6,12 +6,13 @@ import { PosTerminal } from './components/pos/PosTerminal';
 import { ReceiptModal } from './components/receipt/ReceiptModal';
 import { RefundModal } from './components/refund/RefundModal';
 import { LoginAuthModal } from './components/auth/LoginAuthModal';
-import { StaffManagerModal } from './components/admin/StaffManagerModal';
 import { CycleCountModal } from './components/inventory/CycleCountModal';
 import { StockTransferModal } from './components/inventory/StockTransferModal';
 import { SaleTransaction, UserRole } from './types';
 import { PanelLeftOpen } from 'lucide-react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+
+const StaffManagerModal = lazy(() => import('./components/admin/StaffManagerModal').then(m => ({ default: m.StaffManagerModal })));
 
 const InventoryManager = lazy(() => import('./components/inventory/InventoryManager').then(m => ({ default: m.InventoryManager })));
 const SalesHistoryManager = lazy(() => import('./components/sales/SalesHistoryManager').then(m => ({ default: m.SalesHistoryManager })));
@@ -318,13 +319,13 @@ function MainApp() {
         onClose={() => setIsStockTransferOpen(false)}
       />
 
-      {/* Staff & Role Admin Modal (Admin) */}
-      <StaffManagerModal
-        isOpen={isStaffManagerOpen}
-        onClose={() => setIsStaffManagerOpen(false)}
-      />
-
       <Suspense fallback={null}>
+        {/* Staff & Role Admin Modal (Admin) */}
+        <StaffManagerModal
+          isOpen={isStaffManagerOpen}
+          onClose={() => setIsStaffManagerOpen(false)}
+        />
+
         {/* Factory Data Reset Confirmation Modal (Admin Only) */}
         <FactoryResetModal
           isOpen={isFactoryResetModalOpen}

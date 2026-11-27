@@ -199,6 +199,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (setMobileMenuOpen) setMobileMenuOpen(false);
   };
 
+  const prefetchTabChunk = (tabId: string) => {
+    if (tabId === 'sales') void import('./sales/SalesHistoryManager');
+    else if (tabId === 'cycle_count') void import('./inventory/CycleCountManager');
+    else if (tabId === 'inventory') void import('./inventory/InventoryManager');
+    else if (tabId === 'reports') void import('./reports/ReportingDashboard');
+  };
+
   return (
     <>
       {/* Mobile Backdrop Overlay */}
@@ -388,6 +395,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => handleSelectTab(item.id)}
+                      onMouseEnter={() => prefetchTabChunk(item.id)}
                       className={`w-full flex items-center ${
                         isHidden ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
                       } rounded-xl text-xs transition-all cursor-pointer group relative ${

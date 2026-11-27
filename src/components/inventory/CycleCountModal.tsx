@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product, CycleCountRecord } from '../../types';
+import { triggerPrintSection } from '../../utils/printAndPdf';
 import {
   ClipboardCheck,
   X,
@@ -108,13 +109,13 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
   const handlePrintSlip = (record: CycleCountRecord) => {
     setPrintingRecord(record);
     setTimeout(() => {
-      window.print();
-    }, 200);
+      triggerPrintSection('printing-cycle-count-slip');
+    }, 150);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="cycle-slip-modal-wrapper fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="no-print bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="bg-slate-900 text-white p-5 flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-3">
@@ -498,70 +499,78 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
           )}
         </div>
 
-        {/* Printable Reconciliation Slip (Rendered in hidden container or printed modal) */}
-        {printingRecord && (
-          <div className="hidden print:block fixed inset-0 bg-white p-8 z-9999 text-slate-900 font-mono text-xs">
-            <div className="text-center pb-4 border-b border-dashed border-slate-400">
-              <h1 className="text-base font-bold uppercase">{receiptSettings.business_name || 'SMARTSALES'}</h1>
-              <p className="text-[10px]">{receiptSettings.tagline}</p>
-              <p className="text-[10px]">{receiptSettings.address_line1}</p>
-              <p className="text-[10px]">Tel: {receiptSettings.phone_numbers}</p>
-              <h2 className="text-sm font-black mt-2 uppercase tracking-wider">STOCK RECONCILIATION SLIP</h2>
-            </div>
+        {/* Printable Reconciliation Slip (Isolated outside modal card so print renders cleanly) */}
+      </div>
+      {printingRecord && (
+        <div id="printable-cycle-count-slip" className="hidden print:block bg-white p-8 text-slate-900 font-mono text-xs w-full">
+          <div className="text-center pb-4 border-b border-dashed border-slate-400">
+            <h1 className="text-base font-bold uppercase">{receiptSettings.business_name || 'SMARTSALES'}</h1>
+            <p className="text-[10px]">{receiptSettings.tagline}</p>
+            <p className="text-[10px]">{receiptSettings.address_line1}</p>
+            <p className="text-[10px]">Tel: {receiptSettings.phone_numbers}</p>
+            <h2 className="text-sm font-black mt-2 uppercase tracking-wider">STOCK RECONCILIATION SLIP</h2>
+          </div>
 
-            <div className="py-3 border-b border-dashed border-slate-400 space-y-1">
-              <div className="flex justify-between">
-                <span>Count Reference:</span>
-                <span className="font-bold">{printingRecord.count_id}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Date & Time:</span>
-                <span>{printingRecord.date_time}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Auditing Inspector:</span>
-                <span>{printingRecord.staff_name} ({printingRecord.role})</span>
-              </div>
+          <div className="py-3 border-b border-dashed border-slate-400 space-y-1">
+            <div className="flex justify-between">
+              <span>Count Reference:</span>
+              <span className="font-bold">{printingRecord.count_id}</span>
             </div>
-
-            <div className="py-3 border-b border-dashed border-slate-400 space-y-1.5">
-              <div className="flex justify-between">
-                <span className="font-bold">Item:</span>
-                <span className="font-bold">{printingRecord.item_name} ({printingRecord.item_sn})</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Pre-Audit System Qty:</span>
-                <span>{printingRecord.system_qty} {printingRecord.unit}</span>
-              </div>
-              <div className="flex justify-between font-bold">
-                <span>Physical Scale Count:</span>
-                <span>{printingRecord.counted_qty} {printingRecord.unit}</span>
-              </div>
-              <div className="flex justify-between font-black">
-                <span>Discrepancy / Variance:</span>
-                <span>{printingRecord.discrepancy > 0 ? `+${printingRecord.discrepancy}` : printingRecord.discrepancy} {printingRecord.unit}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Database Stock Reconciled:</span>
-                <span>{printingRecord.adjusted ? 'YES (Updated Live)' : 'NO (Audit Logged)'}</span>
-              </div>
+            <div className="flex justify-between">
+              <span>Date & Time:</span>
+              <span>{printingRecord.date_time}</span>
             </div>
-
-            <div className="py-3 border-b border-dashed border-slate-400">
-              <span className="block font-bold">Reason / Notes:</span>
-              <p className="text-[11px] text-slate-700 mt-0.5">{printingRecord.reason}</p>
-            </div>
-
-            <div className="pt-6 space-y-4 text-center">
-              <div className="flex justify-between pt-6 text-[10px]">
-                <div className="border-t border-slate-400 w-28 pt-1">Auditor Sign</div>
-                <div className="border-t border-slate-400 w-28 pt-1">Manager Sign</div>
-              </div>
-              <p className="text-[9px] text-slate-500">Official Physical Inventory Audit Document - Permanent SQLite Ledger Record</p>
+            <div className="flex justify-between">
+              <span>Auditing Inspector:</span>
+              <span>{printingRecord.staff_name} ({printingRecord.role})</span>
             </div>
           </div>
-        )}
-      </div>
+
+          <div className="py-3 border-b border-dashed border-slate-400 space-y-1.5">
+            <div className="flex justify-between">
+              <span className="font-bold">Item:</span>
+              <span className="font-bold">{printingRecord.item_name} ({printingRecord.item_sn})</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Pre-Audit System Qty:</span>
+              <span>{printingRecord.system_qty} {printingRecord.unit}</span>
+            </div>
+            <div className="flex justify-between font-bold">
+              <span>Physical Scale Count:</span>
+              <span>{printingRecord.counted_qty} {printingRecord.unit}</span>
+            </div>
+            <div className="flex justify-between font-black">
+              <span>Discrepancy / Variance:</span>
+              <span>{printingRecord.discrepancy > 0 ? `+${printingRecord.discrepancy}` : printingRecord.discrepancy} {printingRecord.unit}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Variance Cost Impact:</span>
+              <span>
+                {(Number(printingRecord.variance_cost) || 0) >= 0
+                  ? `+₦${Math.round(Number(printingRecord.variance_cost) || 0).toLocaleString()}`
+                  : `-₦${Math.round(Math.abs(Number(printingRecord.variance_cost) || 0)).toLocaleString()}`}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Database Stock Reconciled:</span>
+              <span>{printingRecord.adjusted ? 'YES (Updated Live)' : 'NO (Audit Logged)'}</span>
+            </div>
+          </div>
+
+          <div className="py-3 border-b border-dashed border-slate-400">
+            <span className="block font-bold">Reason / Notes:</span>
+            <p className="text-[11px] text-slate-700 mt-0.5">{printingRecord.reason}</p>
+          </div>
+
+          <div className="pt-6 space-y-4 text-center">
+            <div className="flex justify-between pt-6 text-[10px]">
+              <div className="border-t border-slate-400 w-32 pt-1">Auditor Sign</div>
+              <div className="border-t border-slate-400 w-32 pt-1">Manager Sign</div>
+            </div>
+            <p className="text-[9px] text-slate-500">Official Physical Inventory Audit Document - Permanent SQLite Ledger Record</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -184,7 +184,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </div>
 
         {/* Right: Live Clock, DB Status, Alerts, Session */}
-        <div className="flex items-center space-x-2.5 text-xs shrink-0">
+        <div className="flex items-center gap-3 text-xs shrink-0">
           {/* Live Clock */}
           <div className="hidden lg:flex items-center space-x-1.5 text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200/80 font-mono text-[11px]">
             <Clock className="w-3.5 h-3.5 text-emerald-600" />

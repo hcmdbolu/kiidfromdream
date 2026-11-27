@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { exportRowsToExcel } from '../../utils/spreadsheet';
+import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
+import { ActionMenu } from '../common/ActionMenu';
 import { 
   TrendingUp, 
   TrendingDown,
@@ -8,7 +10,8 @@ import {
   ShoppingBag, 
   AlertTriangle, 
   Award, 
-  Printer, 
+  Printer,
+  Download, 
   Calendar, 
   Users, 
   CreditCard,
@@ -39,7 +42,7 @@ interface ReportingDashboardProps {
   onQuickReorder?: (supplierId: string, itemSn: string) => void;
 }
 
-export type ReportDateRange = 'today' | 'yesterday' | 'week' | 'month' | 'custom' | 'all';
+export type ReportDateRange = 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'all';
 
 export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickReorder }) => {
   const { 
@@ -47,6 +50,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     sales, 
     refunds,
     voidedOrders,
+    cycleCounts,
     customers, 
     employees, 
     suppliers,
@@ -68,6 +72,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   };
 
   const [dateRange, setDateRange] = useState<ReportDateRange>('today');
+  const [selectedQuarter, setSelectedQuarter] = useState<number>(() => Math.floor(new Date().getMonth() / 3) + 1);
+  const [selectedQuarterYear, setSelectedQuarterYear] = useState<number>(() => new Date().getFullYear());
   const [customStartDate, setCustomStartDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -162,6 +168,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const currentMonthPrefix = todayKey.slice(0, 7);
       return dateKey.startsWith(currentMonthPrefix);
     }
+    if (dateRange === 'quarter') {
+      const qStartMonth = (selectedQuarter - 1) * 3;
+      const qStart = new Date(selectedQuarterYear, qStartMonth, 1);
+      const qEnd = new Date(selectedQuarterYear, qStartMonth + 3, 0);
+      return dateKey >= getLocalDateString(qStart) && dateKey <= getLocalDateString(qEnd);
+    }
     if (dateRange === 'custom') {
       if (!customStartDate && !customEndDate) return true;
       if (customStartDate && dateKey < customStartDate) return false;
@@ -181,7 +193,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const tB = new Date(b.date_time || (b as any).timestamp || 0).getTime() || 0;
       return tB - tA;
     });
-  }, [sales, dateRange, customStartDate, customEndDate]);
+  }, [sales, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   // Itemized Sales Report (filtered & sorted by timestamp DESC/ASC)
   const sortedSalesReport = useMemo(() => {
@@ -215,19 +227,71 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const relevantRefunds = useMemo(() => {
     if (dateRange === 'all') return refunds;
     return refunds.filter(r => matchesDateRange(r.date_time || (r as any).timestamp));
-  }, [refunds, dateRange, customStartDate, customEndDate]);
+  }, [refunds, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
+
+  // Stock Count Discrepancy & Shrinkage Audit (Period-Scoped)
+  const stockDiscrepancyReport = useMemo(() => {
+    const prodMap = new Map(products.map(p => [p.item_sn, p]));
+    const periodAll = (cycleCounts || [])
+      .filter(c => dateRange === 'all' || matchesDateRange(c.date_time))
+      .map(c => {
+        const prod = prodMap.get(c.item_sn);
+        const sysQty = Math.round((Number(c.system_qty) || 0) * 1000) / 1000;
+        const phyQty = Math.round((Number(c.counted_qty) || 0) * 1000) / 1000;
+        const disc = Math.round((c.discrepancy !== undefined ? Number(c.discrepancy) : (phyQty - sysQty)) * 1000) / 1000;
+        const unitCost = typeof c.unit_cost === 'number' && c.unit_cost > 0 ? c.unit_cost : (Number(prod?.item_cost) || 0);
+        const varianceCost = typeof c.variance_cost === 'number' && (c.unit_cost ?? 0) > 0
+          ? c.variance_cost
+          : Math.round(disc * unitCost * 100) / 100;
+        return {
+          ...c,
+          system_qty: sysQty,
+          counted_qty: phyQty,
+          discrepancy: disc,
+          abs_discrepancy: Math.round(Math.abs(disc) * 1000) / 1000,
+          unit_cost: unitCost,
+          variance_cost: varianceCost,
+          product_category: c.product_category || prod?.product_category || 'General',
+        };
+      });
+
+    const discrepancies = periodAll.filter(r => r.discrepancy !== 0);
+    const shortages = discrepancies.filter(r => r.discrepancy < 0);
+    const surpluses = discrepancies.filter(r => r.discrepancy > 0);
+    const totalShortageCost = Math.round(shortages.reduce((s, r) => s + Math.abs(r.variance_cost), 0));
+    const totalSurplusCost = Math.round(surpluses.reduce((s, r) => s + Math.abs(r.variance_cost), 0));
+    const netVarianceCost = Math.round(discrepancies.reduce((s, r) => s + r.variance_cost, 0));
+    const totalSystem = Math.round(discrepancies.reduce((s, r) => s + r.system_qty, 0) * 1000) / 1000;
+    const totalCounted = Math.round(discrepancies.reduce((s, r) => s + r.counted_qty, 0) * 1000) / 1000;
+    const netQty = Math.round(discrepancies.reduce((s, r) => s + r.discrepancy, 0) * 1000) / 1000;
+    const absQty = Math.round(discrepancies.reduce((s, r) => s + r.abs_discrepancy, 0) * 1000) / 1000;
+
+    return {
+      totalAudited: periodAll.length,
+      discrepancies,
+      shortageCount: shortages.length,
+      surplusCount: surpluses.length,
+      totalShortageCost,
+      totalSurplusCost,
+      netVarianceCost,
+      totalSystem,
+      totalCounted,
+      netQty,
+      absQty,
+    };
+  }, [cycleCounts, products, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   // Filtered voided orders based on selected date range
   const relevantVoidedOrders = useMemo(() => {
     if (dateRange === 'all') return voidedOrders;
     return voidedOrders.filter(v => matchesDateRange(v.date_time || (v as any).voided_at || (v as any).timestamp));
-  }, [voidedOrders, dateRange, customStartDate, customEndDate]);
+  }, [voidedOrders, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   // Filtered debt repayments based on selected date range
   const relevantDebtRepayments = useMemo(() => {
     if (dateRange === 'all') return customerDebtRepayments;
     return customerDebtRepayments.filter(r => matchesDateRange(r.date_time));
-  }, [customerDebtRepayments, dateRange, customStartDate, customEndDate]);
+  }, [customerDebtRepayments, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   // Executive P&L Financial Calculations with Dynamic Discount & Refund Deductions (Gross Sales, Discounts, Net Sales, Net COGS, Gross Profit)
   // Audited Multi-Item Historical COGS: Prioritizes item.cost_price recorded at time of sale over catalog cost
@@ -463,17 +527,59 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // Calculate deductions per payment channel from relevant refunds
+    // Calculate deductions per payment channel from relevant refunds (including Credit / Pay Later returns)
     let cashRefundAmount = 0;
     let cashRefundCount = 0;
     let transferRefundAmount = 0;
     let transferRefundCount = 0;
     let posRefundAmount = 0;
     let posRefundCount = 0;
+    let creditRefundAmount = 0;
+    let creditRefundCount = 0;
+
+    const creditSaleTxIds = new Set(
+      relevantSales
+        .filter(s => s.payment_method === 'Credit / Pay Later' || Number((s as any).credit_amount || 0) > 0)
+        .map(s => s.transaction_id)
+    );
+    const saleByTxId = new Map(sales.map(s => [s.transaction_id, s]));
 
     relevantRefunds.forEach(r => {
       const amt = Number(r.refund_amount) || 0;
-      if (r.payment_method === 'Cash') {
+      const origSale = saleByTxId.get(r.original_transaction_id);
+      if (r.payment_method === 'Credit / Pay Later' || creditSaleTxIds.has(r.original_transaction_id) || origSale?.payment_method === 'Credit / Pay Later') {
+        const creditRev = Math.min(amt, Number((r as any).credit_reversed_amount ?? amt) || 0);
+        creditRefundAmount += creditRev;
+        creditRefundCount++;
+        const depositRefund = Math.max(0, amt - creditRev);
+        if (depositRefund > 0) {
+          const depMethod = origSale?.deposit_payment_method || 'Cash';
+          if (depMethod === 'Bank Transfer') {
+            transferRefundAmount += depositRefund;
+            transferRefundCount++;
+          } else if (depMethod === 'POS' || depMethod === 'Debit/Credit Card') {
+            posRefundAmount += depositRefund;
+            posRefundCount++;
+          } else {
+            cashRefundAmount += depositRefund;
+            cashRefundCount++;
+          }
+        }
+      } else if ((r.payment_method === 'Split Payment' || origSale?.payment_method === 'Split Payment') && origSale?.payment_splits && origSale.payment_splits.length > 0 && origSale.final_amount > 0) {
+        origSale.payment_splits.forEach(split => {
+          const splitRef = Math.round((split.amount / origSale.final_amount) * amt);
+          if (split.method === 'Cash') {
+            cashRefundAmount += splitRef;
+            cashRefundCount++;
+          } else if (split.method === 'Bank Transfer') {
+            transferRefundAmount += splitRef;
+            transferRefundCount++;
+          } else if (split.method === 'POS' || split.method === 'Debit/Credit Card') {
+            posRefundAmount += splitRef;
+            posRefundCount++;
+          }
+        });
+      } else if (r.payment_method === 'Cash') {
         cashRefundAmount += amt;
         cashRefundCount++;
       } else if (r.payment_method === 'Bank Transfer') {
@@ -525,7 +631,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         debtRepayments: debtPosCollected,
       },
       creditReceivables: {
-        amount: creditReceivablesIssued,
+        gross: creditReceivablesIssued,
+        refunds: creditRefundAmount,
+        refundCount: creditRefundCount,
+        amount: Math.max(0, Math.round((creditReceivablesIssued - creditRefundAmount) * 100) / 100),
         count: creditSalesCount,
       },
       directSalesCollections,
@@ -539,7 +648,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       totalGross,
       totalRefunds,
     };
-  }, [relevantSales, relevantRefunds, relevantDebtRepayments]);
+  }, [relevantSales, relevantRefunds, relevantDebtRepayments, sales]);
 
   // Executive Credit & Debt Receivables Summary (Cumulative Live Debt vs Period Incurred & Recovered)
   const creditDebtSummary = useMemo(() => {
@@ -550,19 +659,25 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       0
     );
 
-    // 2. Periodic Metrics (Scoped to the active date filter: relevantSales)
+    // 2. Periodic Metrics (Scoped to the active date filter: relevantSales & relevantRefunds)
     const periodCreditSales = relevantSales.filter(s => s.payment_method === 'Credit / Pay Later');
     const periodCreditSalesCount = periodCreditSales.length;
-    const periodGrossCreditInvoiced = periodCreditSales.reduce(
+    const periodCreditSaleIds = new Set(periodCreditSales.map(s => s.transaction_id));
+    const periodCreditRefunds = relevantRefunds
+      .filter(r => r.payment_method === 'Credit / Pay Later' || periodCreditSaleIds.has(r.original_transaction_id))
+      .reduce((sum, r) => sum + (Number((r as any).credit_reversed_amount ?? r.refund_amount) || 0), 0);
+
+    const rawGrossCreditInvoiced = periodCreditSales.reduce(
       (sum, s) => sum + (Number(s.final_amount) || 0), 
       0
     );
+    const periodGrossCreditInvoiced = Math.max(0, Math.round((rawGrossCreditInvoiced - periodCreditRefunds) * 100) / 100);
     const periodCreditDownPayments = periodCreditSales.reduce(
       (sum, s) => sum + (Number(s.deposit_amount) || 0), 
       0
     );
-    // Net new debt created during the selected period
-    const periodNewDebtIncurred = Math.max(0, periodGrossCreditInvoiced - periodCreditDownPayments);
+    // Net new debt created during the selected period (after subtracting returned credit goods)
+    const periodNewDebtIncurred = Math.max(0, Math.round((rawGrossCreditInvoiced - periodCreditDownPayments - periodCreditRefunds) * 100) / 100);
 
     // 3. Periodic Debt Recoveries (Settlements collected during the selected period: relevantDebtRepayments)
     const periodDebtSettlements = relevantDebtRepayments.reduce(
@@ -583,6 +698,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       totalOutstandingReceivables,
       activeDebtorCount: activeDebtors.length,
       periodCreditSalesCount,
+      rawGrossCreditInvoiced,
+      periodCreditRefunds,
       periodGrossCreditInvoiced,
       periodCreditDownPayments,
       periodNewDebtIncurred,
@@ -591,7 +708,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       netDebtChange,
       collectionRatio,
     };
-  }, [customers, relevantSales, relevantDebtRepayments]);
+  }, [customers, relevantSales, relevantRefunds, relevantDebtRepayments]);
 
   // Cashier Payment Breakdown Matrix (deducting cash, transfer, and POS refunds)
   const cashierPaymentBreakdown = useMemo(() => {
@@ -606,8 +723,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       let grossTotalRev = 0;
 
       empSales.forEach(s => {
-        grossTotalRev += s.final_amount;
         if (s.payment_splits && s.payment_splits.length > 0) {
+          grossTotalRev += s.final_amount;
           s.payment_splits.forEach(split => {
             if (split.method === 'Cash') {
               grossCash += split.amount;
@@ -622,6 +739,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           });
         } else if (s.payment_method === 'Credit / Pay Later') {
           const dep = Number(s.deposit_amount) || 0;
+          grossTotalRev += dep;
           if (dep > 0) {
             if (s.deposit_payment_method === 'Cash') {
               grossCash += dep;
@@ -638,6 +756,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             }
           }
         } else {
+          grossTotalRev += s.final_amount;
           if (s.payment_method === 'Cash') {
             grossCash += s.final_amount;
             cashCount++;
@@ -684,12 +803,41 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
       empRefunds.forEach(r => {
         const amt = Number(r.refund_amount) || 0;
-        empTotalRefund += amt;
-        if (r.payment_method === 'Cash') {
+        const origSale = sales.find(s => s.transaction_id === r.original_transaction_id);
+        if (r.payment_method === 'Credit / Pay Later' || origSale?.payment_method === 'Credit / Pay Later') {
+          const creditRev = Math.min(amt, Number((r as any).credit_reversed_amount ?? amt) || 0);
+          const depositRefund = Math.max(0, amt - creditRev);
+          if (depositRefund > 0) {
+            empTotalRefund += depositRefund;
+            const depMethod = origSale?.deposit_payment_method || 'Cash';
+            if (depMethod === 'Bank Transfer') {
+              empTransferRefund += depositRefund;
+            } else if (depMethod === 'POS' || depMethod === 'Debit/Credit Card') {
+              empPosRefund += depositRefund;
+            } else {
+              empCashRefund += depositRefund;
+            }
+          }
+        } else if ((r.payment_method === 'Split Payment' || origSale?.payment_method === 'Split Payment') && origSale?.payment_splits && origSale.payment_splits.length > 0 && origSale.final_amount > 0) {
+          empTotalRefund += amt;
+          origSale.payment_splits.forEach(split => {
+            const splitRef = Math.round((split.amount / origSale.final_amount) * amt);
+            if (split.method === 'Cash') {
+              empCashRefund += splitRef;
+            } else if (split.method === 'Bank Transfer') {
+              empTransferRefund += splitRef;
+            } else if (split.method === 'POS' || split.method === 'Debit/Credit Card') {
+              empPosRefund += splitRef;
+            }
+          });
+        } else if (r.payment_method === 'Cash') {
+          empTotalRefund += amt;
           empCashRefund += amt;
         } else if (r.payment_method === 'Bank Transfer') {
+          empTotalRefund += amt;
           empTransferRefund += amt;
         } else if (r.payment_method === 'POS' || r.payment_method === 'Debit/Credit Card') {
+          empTotalRefund += amt;
           empPosRefund += amt;
         }
       });
@@ -777,11 +925,22 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
   // Cash Reconciliation Drawer Summary with selected date range synchronization
   const cashReconciliationSummary = useMemo(() => {
-    const drawers = getCashierDrawerSummary(undefined, {
+    let drawerFilter: { dateRange: string; startDate?: string; endDate?: string } = {
       dateRange,
       startDate: customStartDate,
       endDate: customEndDate,
-    });
+    };
+    if (dateRange === 'quarter') {
+      const qStartMonth = (selectedQuarter - 1) * 3;
+      const qStart = new Date(selectedQuarterYear, qStartMonth, 1);
+      const qEnd = new Date(selectedQuarterYear, qStartMonth + 3, 0);
+      drawerFilter = {
+        dateRange: 'custom',
+        startDate: getLocalDateString(qStart),
+        endDate: getLocalDateString(qEnd),
+      };
+    }
+    const drawers = getCashierDrawerSummary(undefined, drawerFilter);
     const totalInHand = drawers.reduce((sum, d) => sum + d.current_cash_in_hand, 0);
     const totalCollected = drawers.reduce((sum, d) => sum + d.total_cash_collected, 0);
     const relevantTransfers = cashTransfers.filter(t => matchesDateRange(t.date_time || (t as any).timestamp));
@@ -792,7 +951,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       totalCollected,
       totalTransferred,
     };
-  }, [getCashierDrawerSummary, cashTransfers, dateRange, customStartDate, customEndDate]);
+  }, [getCashierDrawerSummary, cashTransfers, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   // Top 3 Products (deducting returned quantities)
   const topProducts = useMemo(() => {
@@ -1121,22 +1280,56 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
+    // Deduct returned items from product volume, revenue, and COGS
+    relevantRefunds.forEach(ref => {
+      const refItems = Array.isArray(ref.items) && ref.items.length > 0
+        ? ref.items
+        : [{ item_sn: ref.item_sn, quantity_refunded: ref.quantity_refunded, refund_amount: ref.refund_amount }];
+      refItems.forEach((it: any) => {
+        if (!it.item_sn || !pStats[it.item_sn]) return;
+        const prod = products.find(pr => pr.item_sn === it.item_sn);
+        const qtyRef = Number(it.quantity_refunded) || 0;
+        const amtRef = Number(it.refund_amount ?? ref.refund_amount) || 0;
+        const unitCost = (typeof it.item_cost === 'number' && it.item_cost > 0)
+          ? it.item_cost
+          : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
+            ? prod.item_cost
+            : pStats[it.item_sn].currentCost || 0;
+        const costRef = unitCost * qtyRef;
+
+        pStats[it.item_sn].qty = Math.max(0, pStats[it.item_sn].qty - qtyRef);
+        pStats[it.item_sn].revenue = Math.max(0, pStats[it.item_sn].revenue - amtRef);
+        pStats[it.item_sn].cogs = Math.max(0, pStats[it.item_sn].cogs - costRef);
+        pStats[it.item_sn].profit = pStats[it.item_sn].revenue - pStats[it.item_sn].cogs;
+      });
+    });
+
     return Object.values(pStats).map(p => {
-      const margin = p.revenue > 0 ? Math.round((p.profit / p.revenue) * 100) : 0;
+      const prod = products.find(pr => pr.item_sn === p.sn);
+      const cleanQty = Math.round(Math.max(0, p.qty) * 1000) / 1000;
+      const availableQty = Math.round((Number(prod?.quantity) || 0) * 1000) / 1000;
+      const unit = prod?.product_measure_unit || 'PCS';
+      const rev = Math.round(p.revenue);
+      const cogs = Math.round(p.cogs);
+      const profit = Math.round(p.profit);
+      const margin = rev > 0 ? Math.round((profit / rev) * 100) : 0;
       let status: 'champion' | 'healthy' | 'risk' = 'healthy';
       if (margin >= 30) status = 'champion';
       else if (margin < 15) status = 'risk';
 
       return {
         ...p,
-        revenue: Math.round(p.revenue),
-        cogs: Math.round(p.cogs),
-        profit: Math.round(p.profit),
+        qty: cleanQty,
+        availableQty,
+        unit,
+        revenue: rev,
+        cogs,
+        profit,
         margin,
         status,
       };
     }).sort((a, b) => b.profit - a.profit);
-  }, [relevantSales, products]);
+  }, [relevantSales, relevantRefunds, products]);
 
   // Step-by-Step Financial Movement (Cash Flow & Margin Waterfall)
   const waterfallData = useMemo(() => {
@@ -1199,11 +1392,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   }, [retailGrossSales, totalDiscountsGiven, discountPercentageOfSales, discountedSalesCount, totalRefundAmount, totalRefundCount, netRevenue, netCogs, grossProfit, profitMargin]);
 
   const handlePrintReport = () => {
-    document.body.classList.add('printing-report');
-    window.print();
-    setTimeout(() => {
-      document.body.classList.remove('printing-report');
-    }, 500);
+    triggerPrintSection('printing-report');
+  };
+
+  const handleDownloadReportPdf = () => {
+    void triggerDownloadPdf('printing-report', `smartsales_executive_report_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   const dateRangeLabel = useMemo(() => {
@@ -1229,31 +1422,38 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const monthYear = todayDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
       return `This Month (${monthYear})`;
     }
+    if (dateRange === 'quarter') {
+      const qNames = ['Jan - Mar', 'Apr - Jun', 'Jul - Sep', 'Oct - Dec'];
+      return `Q${selectedQuarter} ${selectedQuarterYear} (${qNames[selectedQuarter - 1]})`;
+    }
     if (dateRange === 'custom') {
       return `${customStartDate || 'Start'} to ${customEndDate || 'End'}`;
     }
     return 'All Time History';
-  }, [dateRange, customStartDate, customEndDate]);
+  }, [dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
       <div className="no-print space-y-6">
-      {/* Top Header & Range Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
+      {/* Row 1: Top Header & Primary Export Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-slate-900 flex items-center flex-wrap gap-2.5">
             <span>Executive Report & Profit or Loss</span>
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+              {dateRangeLabel}
+            </span>
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Real-time profit tracking, best-selling product rankings, cashier performance, and stock risk assessment.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-3 text-xs shrink-0">
           {/* Central DB Sync Status Badge */}
           <div 
-            className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 text-slate-200 border border-slate-800 font-mono text-[11px]"
+            className="h-9 flex items-center gap-2 px-3 rounded-xl bg-slate-900 text-slate-200 border border-slate-800 font-mono text-[11px]"
             title={`Multi-System Central DB sync: ${syncStatus}. Version: ${serverVersion}. Last sync: ${lastSyncTime}`}
           >
             <span className="relative flex h-2 w-2">
@@ -1265,48 +1465,144 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               }`} />
             </span>
             <Database className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="text-slate-400 hidden md:inline">Central DB:</span>
             <span className="text-emerald-400 font-bold">{syncStatus === 'synced' ? 'Synced' : syncStatus}</span>
             <button
+              type="button"
               onClick={() => forceSync()}
-              className="ml-1 p-0.5 text-slate-400 hover:text-white rounded"
+              className="ml-0.5 p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
               title="Force Sync Now"
             >
-              <RefreshCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin text-emerald-400' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin text-emerald-400' : ''}`} />
             </button>
           </div>
 
-          {/* Date Range Selection Tabs */}
-          <div className="bg-slate-100 p-1 rounded-lg flex flex-wrap gap-1">
-            {[
-              { id: 'today', label: 'Today' },
-              { id: 'yesterday', label: 'Yesterday' },
-              { id: 'week', label: 'Weekly (7d)' },
-              { id: 'month', label: 'Monthly' },
-              { id: 'custom', label: 'Multi-Day Range' },
-              { id: 'all', label: 'All Time' },
-            ].map(tab => (
-              <button
-                key={tab.id}
-                onClick={() => setDateRange(tab.id as ReportDateRange)}
-                className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors ${
-                  dateRange === tab.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <div className="hidden sm:block h-6 w-px bg-slate-200" />
+
+          <ActionMenu
+            label="Export & PDF"
+            icon={<Download className="w-4 h-4 text-indigo-600" />}
+            variant="outline"
+            items={[
+              {
+                id: 'pdf-exec-report',
+                section: 'Executive Report Soft Copy',
+                label: 'Download Full Report PDF',
+                description: 'Save P&L, payment breakdown & sales ledger',
+                icon: <Download className="w-4 h-4 text-indigo-600" />,
+                badge: 'PDF',
+                tone: 'accent',
+                onClick: handleDownloadReportPdf,
+              },
+              {
+                id: 'pdf-matrix',
+                section: 'Individual Report PDFs',
+                label: 'Download Profitability Matrix PDF',
+                description: 'Product margins, volume sold & available',
+                icon: <Download className="w-4 h-4 text-emerald-600" />,
+                badge: 'PDF',
+                tone: 'success',
+                onClick: () =>
+                  void triggerDownloadPdf(
+                    'printing-profitability-matrix',
+                    `smartsales_profitability_matrix_${new Date().toISOString().slice(0, 10)}.pdf`,
+                    true
+                  ),
+              },
+              {
+                id: 'pdf-discrepancies',
+                section: 'Individual Report PDFs',
+                label: 'Download Stock Discrepancies PDF',
+                description: 'Physical vs system stock variances',
+                icon: <Download className="w-4 h-4 text-amber-600" />,
+                badge: 'PDF',
+                onClick: () =>
+                  void triggerDownloadPdf(
+                    'printing-exec-discrepancy',
+                    `smartsales_exec_stock_discrepancies_${new Date().toISOString().slice(0, 10)}.pdf`,
+                    true
+                  ),
+              },
+            ]}
+          />
 
           <button
+            type="button"
             onClick={handlePrintReport}
-            className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold shadow-xs"
+            className="h-9 inline-flex items-center gap-2 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold shadow-xs cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>Print Report</span>
           </button>
         </div>
       </div>
+
+      {/* Row 2: Dedicated Reporting Schedule Bar */}
+      <div className="bg-white px-4 py-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 shrink-0">
+          <Calendar className="w-4 h-4 text-emerald-600" />
+          <span>Reporting Period:</span>
+        </div>
+
+        <div className="bg-slate-100 p-1.5 rounded-xl flex flex-wrap gap-1.5 text-xs">
+          {[
+            { id: 'today', label: 'Today' },
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: 'week', label: 'Weekly (7d)' },
+            { id: 'month', label: 'Monthly' },
+            { id: 'quarter', label: 'Quarterly' },
+            { id: 'custom', label: 'Multi-Day Range' },
+            { id: 'all', label: 'All Time' },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setDateRange(tab.id as ReportDateRange)}
+              className={`px-3.5 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                dateRange === tab.id
+                  ? 'bg-white text-slate-900 font-bold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Quarterly Picker Bar (if quarter selected) */}
+      {dateRange === 'quarter' && (
+        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center space-x-2 text-slate-700 font-semibold">
+            <Calendar className="w-4 h-4 text-amber-600" />
+            <span>Select Reporting Quarter:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {[1, 2, 3, 4].map(q => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => setSelectedQuarter(q)}
+                className={`px-3 py-1.5 rounded-lg font-bold border cursor-pointer transition-colors ${
+                  selectedQuarter === q
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Q{q} ({['Jan-Mar', 'Apr-Jun', 'Jul-Sep', 'Oct-Dec'][q - 1]})
+              </button>
+            ))}
+            <select
+              value={selectedQuarterYear}
+              onChange={(e) => setSelectedQuarterYear(Number(e.target.value))}
+              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-slate-800"
+            >
+              {[new Date().getFullYear() - 2, new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1].map(y => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
 
       {/* Custom Date Range Picker Bar (if custom selected) */}
       {dateRange === 'custom' && (
@@ -1921,116 +2217,210 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </p>
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-lg text-xs">
-              <button
-                onClick={() => setMarginFilter('all')}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                  marginFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                All Products ({productProfitabilityMatrix.length})
-              </button>
-              <button
-                onClick={() => setMarginFilter('champions')}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                  marginFilter === 'champions' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ★ Champions ≥30% ({productProfitabilityMatrix.filter(p => p.status === 'champion').length})
-              </button>
-              <button
-                onClick={() => setMarginFilter('risks')}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                  marginFilter === 'risks' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ⚠️ Risk Alerts &lt;15% ({productProfitabilityMatrix.filter(p => p.status === 'risk').length})
-              </button>
+            {/* Filter Pills & Print / Download Controls */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-lg text-xs">
+                <button
+                  onClick={() => setMarginFilter('all')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    marginFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Products ({productProfitabilityMatrix.length})
+                </button>
+                <button
+                  onClick={() => setMarginFilter('champions')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    marginFilter === 'champions' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ★ Champions ≥30% ({productProfitabilityMatrix.filter(p => p.status === 'champion').length})
+                </button>
+                <button
+                  onClick={() => setMarginFilter('risks')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    marginFilter === 'risks' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ⚠️ Risk Alerts &lt;15% ({productProfitabilityMatrix.filter(p => p.status === 'risk').length})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rowsToExport = productProfitabilityMatrix
+                      .filter(p => marginFilter === 'champions' ? p.status === 'champion' : marginFilter === 'risks' ? p.status === 'risk' : true)
+                      .map(p => ({
+                        'Product Code': p.sn,
+                        'Product Name': p.name,
+                        'Category': p.category,
+                        'Volume Sold': p.qty,
+                        'Volume Available': p.availableQty,
+                        'Unit': p.unit,
+                        'Net Sales (NGN)': p.revenue,
+                        'Historical COGS (NGN)': p.cogs,
+                        'Gross Profit (NGN)': p.profit,
+                        'Margin (%)': p.margin,
+                        'Status': p.status === 'champion' ? 'High-Margin Star' : p.status === 'risk' ? 'Low-Margin Risk' : 'Healthy Margin',
+                      }));
+                    exportRowsToExcel(`smartsales_profitability_matrix_${new Date().toISOString().slice(0, 10)}.xlsx`, 'Profitability Matrix', rowsToExport);
+                  }}
+                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold flex items-center space-x-1 shadow-xs cursor-pointer"
+                  title="Export Product Profitability Matrix to Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDownloadPdf('printing-profitability-matrix', `smartsales_profitability_matrix_${new Date().toISOString().slice(0, 10)}.pdf`, true)}
+                  className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold flex items-center space-x-1 shadow-xs cursor-pointer"
+                  title="Download Product Profitability Matrix as PDF soft copy"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => triggerPrintSection('printing-profitability-matrix')}
+                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold flex items-center space-x-1 shadow-xs cursor-pointer"
+                  title="Print Product Profitability Matrix with totals"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Matrix</span>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Table */}
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 text-[10px] uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Product Name & Code</th>
-                  <th className="py-2.5 px-4">Category</th>
-                  <th className="py-2.5 px-4 text-center">Volume Sold</th>
-                  <th className="py-2.5 px-4 text-right">Net Sales (₦)</th>
-                  <th className="py-2.5 px-4 text-right">Historical COGS (₦)</th>
-                  <th className="py-2.5 px-4 text-right">Gross Profit (₦)</th>
-                  <th className="py-2.5 px-4 text-center">Margin %</th>
-                  <th className="py-2.5 px-4 text-center">Profitability Health Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {productProfitabilityMatrix
-                  .filter(p => {
-                    if (marginFilter === 'champions') return p.status === 'champion';
-                    if (marginFilter === 'risks') return p.status === 'risk';
-                    return true;
-                  })
-                  .slice(0, 10)
-                  .map(p => (
-                    <tr key={p.sn} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4">
-                        <strong className="text-slate-900">{p.name}</strong>
-                        <span className="block text-[10px] text-slate-400 font-mono">{p.sn}</span>
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-600">
-                        {p.category}
-                      </td>
-                      <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-800">
-                        {p.qty}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
-                        ₦{p.revenue.toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-slate-600">
-                        ₦{p.cogs.toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700">
-                        ₦{p.profit.toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-4 text-center">
-                        <span className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
-                          p.margin >= 30 ? 'bg-emerald-100 text-emerald-800' :
-                          p.margin >= 15 ? 'bg-blue-100 text-blue-800' :
-                          'bg-rose-100 text-rose-800'
-                        }`}>
-                          {p.margin}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-center">
-                        {p.status === 'champion' ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
-                            ★ High-Margin Star
-                          </span>
-                        ) : p.status === 'risk' ? (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 text-[10px] font-bold border border-rose-200">
-                            ⚠️ Low-Margin Risk
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-semibold border border-slate-200">
-                            ✓ Healthy Margin
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+          {(() => {
+            const filteredMatrix = productProfitabilityMatrix.filter(p => {
+              if (marginFilter === 'champions') return p.status === 'champion';
+              if (marginFilter === 'risks') return p.status === 'risk';
+              return true;
+            });
+            const totalVolSold = Math.round(filteredMatrix.reduce((s, p) => s + p.qty, 0) * 1000) / 1000;
+            const totalVolAvail = Math.round(filteredMatrix.reduce((s, p) => s + p.availableQty, 0) * 1000) / 1000;
+            const totalNetSalesVal = filteredMatrix.reduce((s, p) => s + p.revenue, 0);
+            const totalCogsVal = filteredMatrix.reduce((s, p) => s + p.cogs, 0);
+            const totalProfitVal = filteredMatrix.reduce((s, p) => s + p.profit, 0);
+            const overallMarginPct = totalNetSalesVal > 0 ? Math.round((totalProfitVal / totalNetSalesVal) * 100) : 0;
 
-                {productProfitabilityMatrix.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="py-6 text-center text-slate-400 text-xs">
-                      No product sales recorded yet in this reporting window.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+            return (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 text-[10px] uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Product Name & Code</th>
+                      <th className="py-2.5 px-4">Category</th>
+                      <th className="py-2.5 px-4 text-center">Volume Sold</th>
+                      <th className="py-2.5 px-4 text-center">Volume Available</th>
+                      <th className="py-2.5 px-4 text-right">Net Sales (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Historical COGS (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Gross Profit (₦)</th>
+                      <th className="py-2.5 px-4 text-center">Margin %</th>
+                      <th className="py-2.5 px-4 text-center">Profitability Health Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {filteredMatrix.map(p => (
+                      <tr key={p.sn} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4">
+                          <strong className="text-slate-900">{p.name}</strong>
+                          <span className="block text-[10px] text-slate-400 font-mono">{p.sn}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-600">
+                          {p.category}
+                        </td>
+                        <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-800">
+                          {p.qty.toLocaleString(undefined, { maximumFractionDigits: 3 })} <span className="text-[10px] font-normal text-slate-400">{p.unit}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-center font-mono font-bold text-indigo-700 bg-indigo-50/40">
+                          {p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} <span className="text-[10px] font-normal text-indigo-400">{p.unit}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                          ₦{p.revenue.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-600">
+                          ₦{p.cogs.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700">
+                          ₦{p.profit.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
+                            p.margin >= 30 ? 'bg-emerald-100 text-emerald-800' :
+                            p.margin >= 15 ? 'bg-blue-100 text-blue-800' :
+                            'bg-rose-100 text-rose-800'
+                          }`}>
+                            {p.margin}%
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          {p.status === 'champion' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
+                              ★ High-Margin Star
+                            </span>
+                          ) : p.status === 'risk' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 text-[10px] font-bold border border-rose-200">
+                              ⚠️ Low-Margin Risk
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-semibold border border-slate-200">
+                              ✓ Healthy Margin
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+
+                    {filteredMatrix.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-slate-400 text-xs">
+                          No product sales recorded yet in this reporting window.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                  {filteredMatrix.length > 0 && (
+                    <tfoot className="bg-slate-900 text-white font-mono text-xs border-t-2 border-slate-800">
+                      <tr>
+                        <td className="py-3 px-4 font-sans font-black uppercase tracking-wider" colSpan={2}>
+                          GRAND TOTALS ({filteredMatrix.length} Products)
+                        </td>
+                        <td className="py-3 px-4 text-center font-black text-amber-300">
+                          {totalVolSold.toLocaleString(undefined, { maximumFractionDigits: 3 })} Sold
+                        </td>
+                        <td className="py-3 px-4 text-center font-black text-indigo-300">
+                          {totalVolAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail
+                        </td>
+                        <td className="py-3 px-4 text-right font-black text-white">
+                          ₦{totalNetSalesVal.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-slate-300">
+                          ₦{totalCogsVal.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right font-black text-emerald-400">
+                          ₦{totalProfitVal.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-center font-black text-emerald-300">
+                          {overallMarginPct}%
+                        </td>
+                        <td className="py-3 px-4 text-center font-sans text-[10px] text-slate-300">
+                          Total Volume & Value
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            );
+          })()}
         </div>
 
       </div>
@@ -2330,9 +2720,14 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   title="Unpaid Debt (Receivables)"
                 />
               </div>
-              <div className="flex justify-between text-[11px] text-indigo-900">
-                <span>{creditDebtSummary.periodCreditSalesCount} Credit orders (₦{creditDebtSummary.periodCreditDownPayments.toLocaleString()} deposit)</span>
-                <span className="font-semibold text-rose-700">₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} unpaid debt</span>
+              <div className="flex justify-between text-[11px] text-indigo-900 flex-wrap gap-1">
+                <span>
+                  {creditDebtSummary.periodCreditSalesCount} Credit orders (₦{creditDebtSummary.periodCreditDownPayments.toLocaleString()} deposit
+                  {creditDebtSummary.periodCreditRefunds > 0 ? ` • -₦${creditDebtSummary.periodCreditRefunds.toLocaleString()} returned` : ''})
+                </span>
+                <span className={`font-semibold ${creditDebtSummary.periodNewDebtIncurred > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  ₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} unpaid debt
+                </span>
               </div>
             </div>
 
@@ -2599,7 +2994,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </tr>
 
               {/* Customer Credit / Receivables Row */}
-              {paymentReconciliation.creditReceivables.amount > 0 && (
+              {(paymentReconciliation.creditReceivables.gross > 0 || paymentReconciliation.creditReceivables.count > 0) && (
                 <tr className="hover:bg-slate-50 bg-indigo-50/40">
                   <td className="py-3 px-4 font-bold text-indigo-950 flex items-center space-x-2">
                     <Clock className="w-4 h-4 text-indigo-600" />
@@ -2609,10 +3004,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     {paymentReconciliation.creditReceivables.count}
                   </td>
                   <td className="py-3 px-4 text-right font-mono font-medium text-slate-800">
-                    ₦{paymentReconciliation.creditReceivables.amount.toLocaleString()}
+                    ₦{paymentReconciliation.creditReceivables.gross.toLocaleString()}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-400">
-                    ₦0
+                  <td className="py-3 px-4 text-right font-mono font-bold text-rose-600">
+                    {paymentReconciliation.creditReceivables.refunds > 0 ? `-₦${paymentReconciliation.creditReceivables.refunds.toLocaleString()}` : '₦0'}
                   </td>
                   <td className="py-3 px-4 text-right font-black font-mono text-indigo-700 text-sm">
                     ₦{paymentReconciliation.creditReceivables.amount.toLocaleString()}
@@ -2621,7 +3016,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     N/A
                   </td>
                   <td className="py-3 px-4 text-slate-500 text-[11px]">
-                    Customer debt extended today. Recorded in Customer Accounts ledger; excluded from cash/bank drawer totals.
+                    Customer debt extended (net of returned credit goods). Recorded in Customer Accounts ledger; excluded from cash/bank drawer totals.
                   </td>
                 </tr>
               )}
@@ -2897,8 +3292,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
             <button
               type="button"
+              onClick={handleDownloadReportPdf}
+              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+              title="Download Sales Report as a soft-copy PDF file"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handlePrintReport}
-              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold flex items-center space-x-1.5 shadow-xs"
+              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold flex items-center space-x-1.5 shadow-xs cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print Sales Report</span>
@@ -2964,6 +3369,186 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                 })
               )}
             </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Physical Stock Count Discrepancy & Shrinkage Summary */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-sm text-slate-900 flex items-center space-x-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <span>Physical Stock Count Discrepancy &amp; Shrinkage Audit</span>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                {stockDiscrepancyReport.discrepancies.length} Discrepancies
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Audit variance between system stock and physical store counts for: <strong>{dateRangeLabel}</strong> ({stockDiscrepancyReport.totalAudited} total items audited)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const rows: Record<string, any>[] = stockDiscrepancyReport.discrepancies.map(r => ({
+                  'Count Ref': r.count_id,
+                  'Date': r.date_time,
+                  'SKU': r.item_sn,
+                  'Product Name': r.item_name,
+                  'System Stock': r.system_qty,
+                  'Physical Count': r.counted_qty,
+                  'Variance': r.discrepancy,
+                  'Magnitude': r.abs_discrepancy,
+                  'Unit': r.unit || 'units',
+                  'Unit Cost (₦)': r.unit_cost,
+                  'Variance Cost (₦)': r.variance_cost,
+                  'Inspector': r.staff_name,
+                  'Reason': r.reason,
+                }));
+                rows.push({
+                  'Count Ref': 'GRAND TOTALS',
+                  'Date': dateRangeLabel,
+                  'SKU': `${stockDiscrepancyReport.discrepancies.length} Items`,
+                  'Product Name': `Shortage Loss: -₦${stockDiscrepancyReport.totalShortageCost.toLocaleString()} | Surplus Gain: +₦${stockDiscrepancyReport.totalSurplusCost.toLocaleString()}`,
+                  'System Stock': stockDiscrepancyReport.totalSystem,
+                  'Physical Count': stockDiscrepancyReport.totalCounted,
+                  'Variance': stockDiscrepancyReport.netQty,
+                  'Magnitude': stockDiscrepancyReport.absQty,
+                  'Unit': '',
+                  'Unit Cost (₦)': '',
+                  'Variance Cost (₦)': stockDiscrepancyReport.netVarianceCost,
+                  'Inspector': '',
+                  'Reason': '',
+                });
+                exportRowsToExcel(`smartsales_exec_stock_discrepancies_${new Date().toISOString().slice(0, 10)}.xlsx`, 'Stock Discrepancies', rows);
+              }}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void triggerDownloadPdf('printing-exec-discrepancy', `smartsales_exec_stock_discrepancies_${new Date().toISOString().slice(0, 10)}.pdf`, true)}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerPrintSection('printing-exec-discrepancy')}
+              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print Discrepancies</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mini KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
+          <div className="bg-white p-3 rounded-xl border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-500 block">Shortages (&lt; System)</span>
+            <span className="text-lg font-black font-mono text-rose-700">
+              {stockDiscrepancyReport.shortageCount} <span className="text-xs font-semibold">(-₦{stockDiscrepancyReport.totalShortageCost.toLocaleString()})</span>
+            </span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-500 block">Surpluses (&gt; System)</span>
+            <span className="text-lg font-black font-mono text-blue-700">
+              {stockDiscrepancyReport.surplusCount} <span className="text-xs font-semibold">(+₦{stockDiscrepancyReport.totalSurplusCost.toLocaleString()})</span>
+            </span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-500 block">Net Unit Variance</span>
+            <span className="text-lg font-black font-mono text-slate-900">
+              {stockDiscrepancyReport.netQty > 0 ? `+${stockDiscrepancyReport.netQty}` : stockDiscrepancyReport.netQty} <span className="text-[11px] font-normal text-slate-500">(Abs: {stockDiscrepancyReport.absQty})</span>
+            </span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-amber-200">
+            <span className="text-[10px] font-bold uppercase text-amber-800 block">Net Cost Variance</span>
+            <span className={`text-lg font-black font-mono ${stockDiscrepancyReport.netVarianceCost < 0 ? 'text-rose-700' : stockDiscrepancyReport.netVarianceCost > 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
+              {stockDiscrepancyReport.netVarianceCost > 0
+                ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
+                : stockDiscrepancyReport.netVarianceCost < 0
+                ? `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`
+                : '₦0'}
+            </span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold text-[10px] border-b border-slate-200">
+              <tr>
+                <th className="py-2.5 px-4">Date &amp; Ref</th>
+                <th className="py-2.5 px-4">Product</th>
+                <th className="py-2.5 px-4 text-right">System Stock</th>
+                <th className="py-2.5 px-4 text-right">Physical Count</th>
+                <th className="py-2.5 px-4 text-right">Variance</th>
+                <th className="py-2.5 px-4 text-right">Unit Cost</th>
+                <th className="py-2.5 px-4 text-right">Cost Impact</th>
+                <th className="py-2.5 px-4">Inspector &amp; Reason</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {stockDiscrepancyReport.discrepancies.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                    No stock count discrepancies recorded for {dateRangeLabel}.
+                  </td>
+                </tr>
+              ) : (
+                stockDiscrepancyReport.discrepancies.map(r => (
+                  <tr key={r.count_id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                      <div className="font-bold text-slate-800">{r.count_id}</div>
+                      <div className="text-[10px] text-slate-400">{r.date_time}</div>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <div className="font-bold text-slate-900">{r.item_name}</div>
+                      <div className="text-[10px] font-mono text-slate-400">{r.item_sn}</div>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono">{r.system_qty} {r.unit}</td>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold text-amber-700">{r.counted_qty} {r.unit}</td>
+                    <td className={`py-2.5 px-4 text-right font-mono font-black ${r.discrepancy < 0 ? 'text-rose-600' : 'text-blue-600'}`}>
+                      {r.discrepancy > 0 ? `+${r.discrepancy}` : r.discrepancy} {r.unit}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-slate-600">₦{r.unit_cost.toLocaleString()}</td>
+                    <td className={`py-2.5 px-4 text-right font-mono font-black ${r.variance_cost < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
+                      {r.variance_cost > 0 ? `+₦${Math.round(r.variance_cost).toLocaleString()}` : `-₦${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600">
+                      <span className="font-semibold text-slate-800">{r.staff_name}</span>
+                      <div className="text-[10px] text-slate-400 truncate max-w-xs">{r.reason}</div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {stockDiscrepancyReport.discrepancies.length > 0 && (
+              <tfoot className="bg-slate-900 text-white font-mono text-xs font-bold">
+                <tr>
+                  <td className="py-3 px-4" colSpan={2}>GRAND TOTALS ({stockDiscrepancyReport.discrepancies.length} Discrepancies)</td>
+                  <td className="py-3 px-4 text-right">{stockDiscrepancyReport.totalSystem}</td>
+                  <td className="py-3 px-4 text-right text-amber-300">{stockDiscrepancyReport.totalCounted}</td>
+                  <td className="py-3 px-4 text-right">
+                    {stockDiscrepancyReport.netQty > 0 ? `+${stockDiscrepancyReport.netQty}` : stockDiscrepancyReport.netQty} (Abs {stockDiscrepancyReport.absQty})
+                  </td>
+                  <td className="py-3 px-4 text-right">—</td>
+                  <td className={`py-3 px-4 text-right ${stockDiscrepancyReport.netVarianceCost < 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                    {stockDiscrepancyReport.netVarianceCost >= 0
+                      ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
+                      : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}
+                  </td>
+                  <td className="py-3 px-4" />
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>
@@ -3110,10 +3695,202 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           </table>
         </div>
 
+        {/* Product Profitability & Volume Summary in Printable Daily Report */}
+        {productProfitabilityMatrix.length > 0 && (() => {
+          const tSold = Math.round(productProfitabilityMatrix.reduce((s, p) => s + p.qty, 0) * 1000) / 1000;
+          const tAvail = Math.round(productProfitabilityMatrix.reduce((s, p) => s + p.availableQty, 0) * 1000) / 1000;
+          const tRev = productProfitabilityMatrix.reduce((s, p) => s + p.revenue, 0);
+          const tCogs = productProfitabilityMatrix.reduce((s, p) => s + p.cogs, 0);
+          const tProf = productProfitabilityMatrix.reduce((s, p) => s + p.profit, 0);
+          return (
+            <div className="pt-2 border-t border-slate-300 space-y-2">
+              <div className="flex justify-between items-center font-bold border-b border-slate-300 pb-1">
+                <span>PRODUCT PROFITABILITY & VOLUME MATRIX ({productProfitabilityMatrix.length} PRODUCTS):</span>
+                <span>TOTAL VOLUME SOLD: {tSold.toLocaleString()} • VALUE: ₦{tRev.toLocaleString()}</span>
+              </div>
+              <table className="w-full text-left text-[10px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-400 text-slate-700">
+                    <th className="py-1 pr-2">PRODUCT & CODE</th>
+                    <th className="py-1 pr-2">CATEGORY</th>
+                    <th className="py-1 pr-2 text-right">VOLUME SOLD</th>
+                    <th className="py-1 pr-2 text-right">VOLUME AVAILABLE</th>
+                    <th className="py-1 pr-2 text-right">NET SALES (₦)</th>
+                    <th className="py-1 pr-2 text-right">COGS (₦)</th>
+                    <th className="py-1 text-right">GROSS PROFIT (₦)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {productProfitabilityMatrix.map(p => (
+                    <tr key={p.sn}>
+                      <td className="py-1 pr-2 font-bold">{p.name} ({p.sn})</td>
+                      <td className="py-1 pr-2">{p.category}</td>
+                      <td className="py-1 pr-2 text-right font-bold">{p.qty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
+                      <td className="py-1 pr-2 text-right">{p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
+                      <td className="py-1 pr-2 text-right font-bold">₦{p.revenue.toLocaleString()}</td>
+                      <td className="py-1 pr-2 text-right">₦{p.cogs.toLocaleString()}</td>
+                      <td className="py-1 text-right font-bold">₦{p.profit.toLocaleString()} ({p.margin}%)</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-900 font-bold bg-slate-100">
+                    <td className="py-1.5 pr-2" colSpan={2}>GRAND TOTALS ({productProfitabilityMatrix.length} Products)</td>
+                    <td className="py-1.5 pr-2 text-right">{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })} Sold</td>
+                    <td className="py-1.5 pr-2 text-right">{tAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail</td>
+                    <td className="py-1.5 pr-2 text-right">₦{tRev.toLocaleString()}</td>
+                    <td className="py-1.5 pr-2 text-right">₦{tCogs.toLocaleString()}</td>
+                    <td className="py-1.5 text-right">₦{tProf.toLocaleString()}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          );
+        })()}
+
         <div className="pt-2 border-t border-slate-200 text-[10px] text-slate-500 flex justify-between">
           <span>Report verified by Shift Supervisor & Management</span>
           <span>SMARTSALES POS • All Rights Reserved</span>
         </div>
+      </div>
+
+      {/* Dedicated Printable Product Profitability & Cost-Floor Risk Matrix Sheet */}
+      {(() => {
+        const filteredMatrix = productProfitabilityMatrix.filter(p => {
+          if (marginFilter === 'champions') return p.status === 'champion';
+          if (marginFilter === 'risks') return p.status === 'risk';
+          return true;
+        });
+        const tSold = Math.round(filteredMatrix.reduce((s, p) => s + p.qty, 0) * 1000) / 1000;
+        const tAvail = Math.round(filteredMatrix.reduce((s, p) => s + p.availableQty, 0) * 1000) / 1000;
+        const tRev = filteredMatrix.reduce((s, p) => s + p.revenue, 0);
+        const tCogs = filteredMatrix.reduce((s, p) => s + p.cogs, 0);
+        const tProf = filteredMatrix.reduce((s, p) => s + p.profit, 0);
+        const tMargin = tRev > 0 ? Math.round((tProf / tRev) * 100) : 0;
+
+        return (
+          <div id="printable-profitability-matrix" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
+            <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
+              <div>
+                <h2 className="text-lg font-black uppercase tracking-wide">SMARTSALES LTD — PRODUCT PROFITABILITY & VOLUME MATRIX</h2>
+                <p className="text-[11px] text-slate-600">Period: {dateRangeLabel} • Printed: {new Date().toLocaleString('en-GB')} • Products: {filteredMatrix.length}</p>
+              </div>
+              <div className="text-right font-mono text-[11px] space-y-0.5">
+                <div>Total Volume Sold: <strong>{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })}</strong></div>
+                <div>Total Sales Value: <strong>₦{tRev.toLocaleString()}</strong></div>
+                <div>Total Gross Profit: <strong>₦{tProf.toLocaleString()} ({tMargin}%)</strong></div>
+              </div>
+            </div>
+
+            <table className="w-full text-left text-[10px] border-collapse">
+              <thead>
+                <tr className="border-b-2 border-slate-800 bg-slate-100">
+                  <th className="py-1.5 px-2">Product Name & Code</th>
+                  <th className="py-1.5 px-2">Category</th>
+                  <th className="py-1.5 px-2 text-right">Volume Sold</th>
+                  <th className="py-1.5 px-2 text-right">Volume Available</th>
+                  <th className="py-1.5 px-2 text-right">Net Sales (₦)</th>
+                  <th className="py-1.5 px-2 text-right">Historical COGS (₦)</th>
+                  <th className="py-1.5 px-2 text-right">Gross Profit (₦)</th>
+                  <th className="py-1.5 px-2 text-center">Margin %</th>
+                  <th className="py-1.5 px-2">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredMatrix.map(p => (
+                  <tr key={p.sn}>
+                    <td className="py-1.5 px-2 font-bold">{p.name} <span className="font-mono text-[9px] text-slate-500">({p.sn})</span></td>
+                    <td className="py-1.5 px-2">{p.category}</td>
+                    <td className="py-1.5 px-2 text-right font-mono font-bold">{p.qty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
+                    <td className="py-1.5 px-2 text-right font-mono">{p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
+                    <td className="py-1.5 px-2 text-right font-mono font-bold">₦{p.revenue.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right font-mono">₦{p.cogs.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right font-mono font-bold">₦{p.profit.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-center font-mono font-bold">{p.margin}%</td>
+                    <td className="py-1.5 px-2">{p.status === 'champion' ? 'High-Margin Star' : p.status === 'risk' ? 'Low-Margin Risk' : 'Healthy Margin'}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-900 font-mono font-bold bg-slate-100 text-[11px]">
+                  <td className="py-2 px-2 font-sans font-black" colSpan={2}>GRAND TOTALS ({filteredMatrix.length} Products)</td>
+                  <td className="py-2 px-2 text-right">{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })} Sold</td>
+                  <td className="py-2 px-2 text-right">{tAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail</td>
+                  <td className="py-2 px-2 text-right">₦{tRev.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-right">₦{tCogs.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-right">₦{tProf.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-center">{tMargin}%</td>
+                  <td className="py-2 px-2 font-sans text-[10px]">Verified Summary</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      })()}
+
+      {/* Dedicated Printable Executive Stock Count Discrepancy Report Sheet */}
+      <div id="printable-exec-discrepancy" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
+        <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
+          <div>
+            <h2 className="text-lg font-black uppercase tracking-wide">SMARTSALES LTD — STOCK COUNT DISCREPANCY &amp; SHRINKAGE REPORT</h2>
+            <p className="text-[11px] text-slate-600">Period: {dateRangeLabel} • Printed: {new Date().toLocaleString('en-GB')} • Discrepancies: {stockDiscrepancyReport.discrepancies.length} / {stockDiscrepancyReport.totalAudited} Audited</p>
+          </div>
+          <div className="text-right font-mono text-[11px] space-y-0.5">
+            <div>Shortage Loss: <strong className="text-rose-700">-₦{stockDiscrepancyReport.totalShortageCost.toLocaleString()}</strong></div>
+            <div>Surplus Gain: <strong className="text-blue-700">+₦{stockDiscrepancyReport.totalSurplusCost.toLocaleString()}</strong></div>
+            <div>Net Cost Variance: <strong>{stockDiscrepancyReport.netVarianceCost >= 0 ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</strong></div>
+          </div>
+        </div>
+
+        <table className="w-full text-left text-[10px] border-collapse">
+          <thead>
+            <tr className="border-b-2 border-slate-800 bg-slate-100">
+              <th className="py-1.5 px-2">Count Ref</th>
+              <th className="py-1.5 px-2">Date</th>
+              <th className="py-1.5 px-2">Product &amp; SKU</th>
+              <th className="py-1.5 px-2 text-right">System Stock</th>
+              <th className="py-1.5 px-2 text-right">Physical Count</th>
+              <th className="py-1.5 px-2 text-right">Variance</th>
+              <th className="py-1.5 px-2 text-right">Unit Cost</th>
+              <th className="py-1.5 px-2 text-right">Cost Impact</th>
+              <th className="py-1.5 px-2">Inspector / Reason</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {stockDiscrepancyReport.discrepancies.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="py-6 text-center text-slate-500">No stock count discrepancies found for {dateRangeLabel}.</td>
+              </tr>
+            ) : (
+              stockDiscrepancyReport.discrepancies.map(r => (
+                <tr key={r.count_id}>
+                  <td className="py-1 px-2 font-mono">{r.count_id}</td>
+                  <td className="py-1 px-2 font-mono">{r.date_time}</td>
+                  <td className="py-1 px-2 font-bold">{r.item_name} ({r.item_sn})</td>
+                  <td className="py-1 px-2 text-right font-mono">{r.system_qty} {r.unit}</td>
+                  <td className="py-1 px-2 text-right font-mono font-bold">{r.counted_qty} {r.unit}</td>
+                  <td className="py-1 px-2 text-right font-mono font-bold">{r.discrepancy > 0 ? `+${r.discrepancy}` : r.discrepancy} {r.unit}</td>
+                  <td className="py-1 px-2 text-right font-mono">₦{r.unit_cost.toLocaleString()}</td>
+                  <td className="py-1 px-2 text-right font-mono font-bold">{r.variance_cost > 0 ? `+₦${Math.round(r.variance_cost).toLocaleString()}` : `-₦${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}</td>
+                  <td className="py-1 px-2">{r.staff_name} — {r.reason}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+          {stockDiscrepancyReport.discrepancies.length > 0 && (
+            <tfoot>
+              <tr className="border-t-2 border-slate-900 font-mono font-bold bg-slate-100">
+                <td className="py-2 px-2" colSpan={3}>GRAND TOTALS ({stockDiscrepancyReport.discrepancies.length} Items)</td>
+                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.totalSystem}</td>
+                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.totalCounted}</td>
+                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.netQty > 0 ? `+${stockDiscrepancyReport.netQty}` : stockDiscrepancyReport.netQty} (Abs {stockDiscrepancyReport.absQty})</td>
+                <td className="py-2 px-2 text-right">—</td>
+                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.netVarianceCost >= 0 ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</td>
+                <td className="py-2 px-2" />
+              </tr>
+            </tfoot>
+          )}
+        </table>
       </div>
 
     </div>

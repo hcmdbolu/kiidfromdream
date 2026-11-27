@@ -78,7 +78,7 @@ const sqliteDb = new PosDatabase(DATA_DIR);
 
 function loadDatabase(): CentralDatabase {
   try {
-    const snapshot = sqliteDb.getSnapshot();
+    const snapshot = sqliteDb.getSnapshot({ auditLogLimit: 500 });
     if (snapshot && Array.isArray(snapshot.sales) && Array.isArray(snapshot.products)) {
       console.log(`[SQLITE] Database loaded successfully (v${snapshot.version})`);
       return snapshot;
@@ -87,39 +87,85 @@ function loadDatabase(): CentralDatabase {
     console.error('[SQLITE] Error loading existing database from SQLite:', err);
   }
 
-  return sqliteDb.getSnapshot();
+  return sqliteDb.getSnapshot({ auditLogLimit: 500 });
 }
 
-function saveDatabase(dataToSave: CentralDatabase = db): boolean {
+let jsonBackupTimer: ReturnType<typeof setTimeout> | null = null;
+let jsonBackupInFlight = false;
+let jsonBackupDirty = false;
+
+function flushJsonBackupAsync(dataToSave: CentralDatabase) {
+  if (jsonBackupInFlight) {
+    jsonBackupDirty = true;
+    return;
+  }
+  jsonBackupInFlight = true;
+  jsonBackupDirty = false;
+  const tempFile = `${DB_FILE}.tmp.${Date.now()}`;
+  const payload = JSON.stringify(dataToSave);
+  fs.promises
+    .mkdir(DATA_DIR, { recursive: true })
+    .then(() => fs.promises.writeFile(tempFile, payload, 'utf-8'))
+    .then(() => fs.promises.rename(tempFile, DB_FILE))
+    .catch((jsonErr: any) => {
+      console.warn('[BACKUP] Failed writing async JSON backup:', jsonErr?.message || jsonErr);
+    })
+    .finally(() => {
+      jsonBackupInFlight = false;
+      if (jsonBackupDirty) {
+        scheduleJsonBackup(db);
+      }
+    });
+}
+
+function scheduleJsonBackup(dataToSave: CentralDatabase) {
+  jsonBackupDirty = true;
+  if (jsonBackupTimer) return;
+  jsonBackupTimer = setTimeout(() => {
+    jsonBackupTimer = null;
+    flushJsonBackupAsync(dataToSave);
+  }, 30000);
+}
+
+function flushJsonBackupSync(dataToSave: CentralDatabase = db) {
+  if (jsonBackupTimer) {
+    clearTimeout(jsonBackupTimer);
+    jsonBackupTimer = null;
+  }
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tempFile = `${DB_FILE}.tmp.${Date.now()}`;
+    fs.writeFileSync(tempFile, JSON.stringify(dataToSave), 'utf-8');
+    fs.renameSync(tempFile, DB_FILE);
+    jsonBackupDirty = false;
+  } catch (jsonErr: any) {
+    console.warn('[BACKUP] Failed writing sync JSON backup:', jsonErr?.message || jsonErr);
+  }
+}
+
+function saveDatabase(
+  dataToSave: CentralDatabase = db,
+  options: { fullSnapshot?: boolean; syncBackup?: boolean } = {}
+): boolean {
+  try {
+    if (options.fullSnapshot) {
+      sqliteDb.importSnapshot(dataToSave);
+      sqliteDb.checkpoint('PASSIVE');
+    }
     dataToSave.version = sqliteDb.touchVersion();
     dataToSave.lastUpdated = new Date().toISOString();
-    sqliteDb.importSnapshot(dataToSave);
-    sqliteDb.checkpoint('PASSIVE');
 
-    // Keep an async JSON copy for backup redundancy
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      const tempFile = `${DB_FILE}.tmp.${Date.now()}`;
-      fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), 'utf-8');
-      fs.renameSync(tempFile, DB_FILE);
-    } catch (jsonErr: any) {
-      console.warn('[BACKUP] Failed writing JSON backup:', jsonErr.message);
+    if (options.syncBackup) {
+      flushJsonBackupSync(dataToSave);
+    } else {
+      scheduleJsonBackup(dataToSave);
     }
 
     return true;
   } catch (err: any) {
     console.error('[SQLITE] Failed to save database to SQLite:', err);
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      const tempFile = `${DB_FILE}.tmp.${Date.now()}`;
-      fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), 'utf-8');
-      fs.renameSync(tempFile, DB_FILE);
-    } catch { }
     return false;
   }
 }
@@ -547,15 +593,46 @@ app.post('/api/audit-logs', (req: Request, res: Response) => {
   }
 });
 
-// 4b. Query Sales Report (Sorted by timestamp DESC with optional filters)
+// 4b. Query Sales Report (Sorted by timestamp DESC with optional pagination & filters)
 app.get('/api/sales', (req: Request, res: Response) => {
   try {
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
     const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
     const paymentMethod = typeof req.query.paymentMethod === 'string' ? req.query.paymentMethod : undefined;
+    const terminalId = typeof req.query.terminalId === 'string' ? req.query.terminalId : undefined;
     const cashierId = typeof req.query.cashierId === 'string' ? req.query.cashierId : undefined;
+    const originRaw = typeof req.query.origin === 'string' ? req.query.origin : 'All';
+    const origin = (originRaw === 'Live' || originRaw === 'Imported') ? originRaw : 'All';
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+
+    if (hasPagination) {
+      const page = Number(req.query.page) || 1;
+      const limit = Number(req.query.limit) || 50;
+      const result = sqliteDb.getSalesPaginated({
+        page,
+        limit,
+        startDate,
+        endDate,
+        paymentMethod,
+        terminalId,
+        cashierId,
+        origin,
+        search,
+      });
+      return res.json({
+        success: true,
+        sales: result.sales,
+        count: result.sales.length,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      });
+    }
+
     const sales = sqliteDb.getSales({ startDate, endDate, paymentMethod, cashierId });
-    res.json({ success: true, sales, count: sales.length });
+    res.json({ success: true, sales, count: sales.length, total: sales.length });
   } catch (err: any) {
     console.error('Error in GET /api/sales:', err);
     res.status(500).json({ success: false, error: err.message || 'Internal server error' });
@@ -751,7 +828,7 @@ app.post('/api/migration/import-sales', (req: Request, res: Response) => {
     });
 
     // Refresh in-memory database instance directly from SQLite snapshot
-    db = sqliteDb.getSnapshot();
+    db = sqliteDb.getSnapshot({ auditLogLimit: 500 });
     saveDatabase();
 
     broadcast('LEGACY_DATA_MIGRATED', {
@@ -1264,18 +1341,69 @@ app.post('/api/products/bulk', (req: Request, res: Response) => {
   }
 });
 
-// 10a. Cycle Counts Query
-app.get('/api/cycle-counts', (_req: Request, res: Response) => {
+// 10a. Cycle Counts Query (supports optional date-range, varianceType, and search filters)
+app.get('/api/cycle-counts', (req: Request, res: Response) => {
   try {
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
+    const varianceType = typeof req.query.varianceType === 'string' ? (req.query.varianceType as any) : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const hasFilter = Boolean(startDate || endDate || (varianceType && varianceType !== 'ALL') || search);
+
+    if (hasFilter) {
+      const cycleCounts = sqliteDb.getCycleCounts({ startDate, endDate, varianceType, search });
+      return res.json({
+        success: true,
+        cycleCounts,
+        count: cycleCounts.length,
+        version: db.version,
+      });
+    }
+
     const cycleCounts = sqliteDb.getTable('cycle_counts');
     db.cycleCounts = cycleCounts;
     res.json({
       success: true,
       cycleCounts,
+      count: cycleCounts.length,
       version: db.version,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 10b-batch. Batch Physical Stocktake Reconciliation (multiple items in one atomic transaction)
+app.post('/api/cycle-counts/batch', (req: Request, res: Response) => {
+  try {
+    const { countRecords, adjustStock } = req.body;
+    if (!Array.isArray(countRecords) || countRecords.length === 0) {
+      return res.status(400).json({ success: false, error: 'Non-empty countRecords array is required' });
+    }
+
+    sqliteDb.recordBatchCycleCounts(countRecords, Boolean(adjustStock));
+
+    db.cycleCounts = sqliteDb.getTable('cycle_counts');
+    if (adjustStock) {
+      db.products = sqliteDb.getTable('products');
+    }
+
+    saveDatabase();
+    broadcast('CYCLE_COUNT_UPDATED', {
+      cycleCounts: db.cycleCounts,
+      products: db.products,
+    });
+
+    res.json({
+      success: true,
+      count: countRecords.length,
+      cycleCounts: db.cycleCounts,
+      products: db.products,
+      version: db.version,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/cycle-counts/batch:', err);
+    res.status(500).json({ success: false, error: err.message || 'Internal server error' });
   }
 });
 
@@ -1854,7 +1982,7 @@ app.post('/api/settings/discount-pin', (req: Request, res: Response) => {
     db.discountSecurityConfig = updatedConfig;
     sqliteDb.upsertDiscountSecurityConfig(updatedConfig);
 
-    db.auditLogs.unshift({
+    const discSecAudit = {
       id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       timestamp: new Date().toISOString(),
       staff_id: authorizedManager.staff_id,
@@ -1865,7 +1993,9 @@ app.post('/api/settings/discount-pin', (req: Request, res: Response) => {
       details: `Discount security policy & PIN updated by ${authorizedManager.staff_name} (${authorizedManager.role}).`,
       severity: 'WARNING',
       hash: `hash_${Date.now()}`,
-    });
+    };
+    db.auditLogs.unshift(discSecAudit);
+    sqliteDb.addAuditLog(discSecAudit);
 
     saveDatabase();
     broadcast('DISCOUNT_SECURITY_UPDATED', { discountSecurityConfig: updatedConfig });
@@ -1953,7 +2083,7 @@ app.post('/api/discount-rules', (req: Request, res: Response) => {
 
       sqliteDb.upsertDiscountRule(normalizedRule);
 
-      db.auditLogs.unshift({
+      const discRuleAudit = {
         id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         timestamp: new Date().toISOString(),
         staff_id: staff_id || 'STAFF',
@@ -1964,7 +2094,9 @@ app.post('/api/discount-rules', (req: Request, res: Response) => {
         details: `Discount rule "${normalizedRule.name}" ${existingIdx !== -1 ? 'modified' : 'created'} by ${staffTitle}.`,
         severity: 'INFO',
         hash: `hash_${Date.now()}`,
-      });
+      };
+      db.auditLogs.unshift(discRuleAudit);
+      sqliteDb.addAuditLog(discRuleAudit);
     }
 
     saveDatabase();
@@ -2195,10 +2327,13 @@ app.post('/api/pos-terminals', (req: Request, res: Response) => {
       db.posTerminals = db.posTerminals.filter(t => t.id !== terminal.id);
       sqliteDb.deletePosTerminal(terminal.id);
     } else {
-      // If marking as default, reset previous default of same type
+      // If marking as default, reset previous default of same type in both RAM and SQLite
       if (terminal.is_default) {
         db.posTerminals.forEach(t => {
-          if (t.type === terminal.type) t.is_default = false;
+          if (t.type === terminal.type && t.id !== terminal.id && t.is_default) {
+            t.is_default = false;
+            sqliteDb.upsertPosTerminal(t);
+          }
         });
       }
       sqliteDb.upsertPosTerminal(terminal);
@@ -2556,7 +2691,7 @@ const handleDatabaseBackup = (req: Request, res: Response) => {
       purchaseOrders: db.purchaseOrders || snapshot?.purchaseOrders || [],
       sales: db.sales || snapshot?.sales || [],
       refunds: db.refunds || snapshot?.refunds || [],
-      auditLogs: db.auditLogs || snapshot?.auditLogs || [],
+      auditLogs: snapshot?.auditLogs || db.auditLogs || [],
       cycleCounts: db.cycleCounts || snapshot?.cycleCounts || [],
       stockTransfers: db.stockTransfers || snapshot?.stockTransfers || [],
       parkedOrders: db.parkedOrders || snapshot?.parkedOrders || [],
@@ -2663,7 +2798,10 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
     };
     db.auditLogs.unshift(auditEntry);
 
-    saveDatabase(db);
+    saveDatabase(db, { fullSnapshot: true, syncBackup: true });
+    if (db.auditLogs.length > 500) {
+      db.auditLogs = db.auditLogs.slice(0, 500);
+    }
     sqliteDb.checkpoint('TRUNCATE');
     broadcast('DATABASE_RESTORED', { version: db.version });
 
@@ -2731,7 +2869,7 @@ async function startServer() {
 function handleShutdown(signal: string) {
   console.log(`[POS SERVER] Received ${signal}. Flushing database buffers and checkpointing SQLite...`);
   try {
-    saveDatabase();
+    flushJsonBackupSync(db);
     sqliteDb.checkpoint('TRUNCATE');
     sqliteDb.close();
   } catch (err: any) {
@@ -2744,7 +2882,7 @@ process.on('SIGINT', () => handleShutdown('SIGINT'));
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 process.on('beforeExit', () => {
   try {
-    saveDatabase();
+    if (jsonBackupDirty) flushJsonBackupSync(db);
     sqliteDb.checkpoint('TRUNCATE');
   } catch { }
 });

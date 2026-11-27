@@ -3,6 +3,7 @@ export interface ElectronAPI {
   getDataDir: () => Promise<string>;
   openDataFolder: () => Promise<boolean>;
   printReceipt: (options?: { silent?: boolean; deviceName?: string }) => Promise<boolean>;
+  savePdf?: (options?: { filename?: string; landscape?: boolean }) => Promise<{ success?: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   getPrinters: () => Promise<Array<{ name: string; displayName?: string; isDefault?: boolean }>>;
   toggleFullscreen: () => Promise<boolean>;
   saveBackupFile?: (data: { filename: string; content: string }) => Promise<{ success: boolean; filePath?: string; canceled?: boolean; error?: string }>;

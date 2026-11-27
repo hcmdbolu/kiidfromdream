@@ -21,13 +21,15 @@ import {
   FileSpreadsheet,
   Image as ImageIcon,
   Barcode,
-  Printer
+  Printer, Download
 } from 'lucide-react';
 import { PinAuthModal } from '../security/PinAuthModal';
 import { CycleCountModal } from './CycleCountModal';
 import { BulkImportModal } from './BulkImportModal';
 import { CategoryManagementModal } from './CategoryManagementModal';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
+import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
+import { ActionMenu, ActionMenuItem } from '../common/ActionMenu';
 
 const RETAIL_CATEGORIES: ProductCategory[] = [
   'General',
@@ -362,88 +364,148 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     });
   }, [products, search, selectedCategory, statusFilter, stockAlertFilter]);
 
+  const inventoryReportItems: ActionMenuItem[] = [
+    {
+      id: 'print-stock',
+      section: 'All Stock & Valuation',
+      label: 'Print Stock & Balance',
+      description: 'A4 quantities, cost & retail balance',
+      icon: <Printer className="w-4 h-4 text-slate-600" />,
+      badge: 'PRINT',
+      onClick: () => triggerPrintSection('printing-inventory-stock'),
+    },
+    {
+      id: 'pdf-stock',
+      section: 'All Stock & Valuation',
+      label: 'Download Stock & Balance PDF',
+      description: 'Save full inventory report soft copy',
+      icon: <Download className="w-4 h-4 text-indigo-600" />,
+      badge: 'PDF',
+      tone: 'accent',
+      onClick: () =>
+        void triggerDownloadPdf(
+          'printing-inventory-stock',
+          `smartsales_stock_and_balance_${new Date().toISOString().slice(0, 10)}.pdf`,
+          true
+        ),
+    },
+    {
+      id: 'print-count-sheet',
+      section: 'Physical Stocktake',
+      label: 'Print Blank Count Sheet',
+      description: 'Worksheet with Physical Count & Variance boxes',
+      icon: <ClipboardCheck className="w-4 h-4 text-emerald-600" />,
+      badge: 'A4',
+      tone: 'success',
+      onClick: () => triggerPrintSection('printing-stock-count-sheet'),
+    },
+    {
+      id: 'print-expired',
+      section: 'Expired Stock Reports',
+      label: 'Print Expired Stocks',
+      description: 'All items past expiry date & cost loss',
+      icon: <Printer className="w-4 h-4 text-rose-600" />,
+      badge: 'PRINT',
+      tone: 'danger',
+      onClick: () => triggerPrintSection('printing-inventory-expired'),
+    },
+    {
+      id: 'pdf-expired',
+      section: 'Expired Stock Reports',
+      label: 'Download Expired Stocks PDF',
+      description: 'Save expired stock audit soft copy',
+      icon: <Download className="w-4 h-4 text-rose-600" />,
+      badge: 'PDF',
+      tone: 'danger',
+      onClick: () =>
+        void triggerDownloadPdf(
+          'printing-inventory-expired',
+          `smartsales_expired_stocks_${new Date().toISOString().slice(0, 10)}.pdf`,
+          true
+        ),
+    },
+  ];
+
+  const inventoryToolItems: ActionMenuItem[] = [
+    ...(canCycleCount
+      ? [
+          {
+            id: 'cycle-count',
+            section: 'Stock Operations',
+            label: 'Cycle Count Audit',
+            description: 'Quick physical count & variance reconciliation',
+            icon: <ClipboardCheck className="w-4 h-4 text-amber-600" />,
+            onClick: () => setIsCycleCountOpen(true),
+          },
+        ]
+      : []),
+    ...(canManageCategories
+      ? [
+          {
+            id: 'manage-categories',
+            section: 'Catalog Setup',
+            label: 'Manage Categories',
+            description: 'Create, rename, or organize item categories',
+            icon: <Tag className="w-4 h-4 text-indigo-600" />,
+            onClick: () => setIsCategoryModalOpen(true),
+          },
+        ]
+      : []),
+    {
+      id: 'bulk-import',
+      section: 'Catalog Setup',
+      label: 'Bulk Import Items',
+      description: 'Import inventory via CSV / Excel spreadsheet',
+      icon: canManageProducts ? (
+        <Upload className="w-4 h-4 text-emerald-600" />
+      ) : (
+        <Lock className="w-3.5 h-3.5 text-amber-500" />
+      ),
+      badge: !canManageProducts ? 'PIN' : 'XLSX',
+      onClick: handleRequestBulkImport,
+    },
+  ];
+
+  const hasActiveFilters = Boolean(search.trim() || selectedCategory !== 'All' || stockAlertFilter !== 'All');
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
-      {/* Top Title & Quick Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
+      {/* Top Header */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-slate-900 flex items-center flex-wrap gap-2.5">
             <span>Inventory Management</span>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-mono font-semibold">
               {products.length} Item SKUs
             </span>
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Real-time stock levels, automated SKU generator, expiry alerts, and supplier reorders.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 no-print">
-          <button
-            type="button"
-            onClick={() => {
-              document.body.classList.add('printing-inventory-stock');
-              window.print();
-              setTimeout(() => document.body.classList.remove('printing-inventory-stock'), 500);
-            }}
-            className="flex items-center space-x-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer"
-            title="Print complete stock quantities and balance valuation report"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Print Stock & Balance</span>
-          </button>
+        {/* Clean Grouped Action Toolbar */}
+        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
+          <ActionMenu
+            label="Reports & Print"
+            icon={<Printer className="w-4 h-4" />}
+            variant="dark"
+            items={inventoryReportItems}
+          />
 
-          <button
-            type="button"
-            onClick={() => {
-              document.body.classList.add('printing-inventory-expired');
-              window.print();
-              setTimeout(() => document.body.classList.remove('printing-inventory-expired'), 500);
-            }}
-            className="flex items-center space-x-1.5 px-3.5 py-2 bg-rose-700 hover:bg-rose-800 text-white rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer"
-            title="Print report of all expired inventory items"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Print Expired Stocks</span>
-          </button>
-          {canCycleCount && (
-            <button
-              onClick={() => setIsCycleCountOpen(true)}
-              className="flex items-center space-x-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer"
-              title="Conduct physical stock cycle count and variance audit"
-            >
-              <ClipboardCheck className="w-4 h-4 text-amber-600" />
-              <span>Cycle Count Audit</span>
-            </button>
-          )}
+          <ActionMenu
+            label="Inventory Tools"
+            icon={<Tag className="w-4 h-4 text-slate-500" />}
+            variant="outline"
+            items={inventoryToolItems}
+          />
 
-          {canManageCategories && (
-            <button
-              onClick={() => setIsCategoryModalOpen(true)}
-              className="flex items-center space-x-1.5 px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer"
-              title="Add, rename, or manage product categories (Supervisor, Manager, Admin)"
-            >
-              <Tag className="w-4 h-4 text-indigo-600" />
-              <span>Manage Categories</span>
-            </button>
-          )}
-
-          <button
-            onClick={handleRequestBulkImport}
-            className="flex items-center space-x-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer"
-            title={canManageProducts ? 'Bulk Import Items via CSV Spreadsheet' : 'Requires Manager/Admin PIN'}
-          >
-            {canManageProducts ? <Upload className="w-4 h-4 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />}
-            <span>Bulk Import Items</span>
-            {!canManageProducts && (
-              <span className="text-[10px] bg-amber-400/20 text-amber-700 px-1 rounded font-mono">PIN</span>
-            )}
-          </button>
+          <div className="hidden sm:block h-6 w-px bg-slate-200" />
 
           <button
             onClick={handleRequestAdd}
-            className={`flex items-center space-x-1.5 px-4 py-2 text-white rounded-lg font-semibold text-xs shadow-sm transition-all cursor-pointer ${
+            className={`h-9 inline-flex items-center gap-2 px-4 text-white rounded-xl font-semibold text-xs shadow-sm transition-all cursor-pointer ${
               canManageProducts ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-800 hover:bg-slate-700'
             }`}
             title={canManageProducts ? 'Add New Item' : 'Requires Manager/Admin PIN'}
@@ -451,34 +513,34 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
             {canManageProducts ? <Plus className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-amber-400" />}
             <span>Add New Item</span>
             {!canManageProducts && (
-              <span className="text-[10px] bg-amber-400/20 text-amber-300 px-1 rounded font-mono">PIN</span>
+              <span className="text-[10px] bg-amber-400/20 text-amber-300 px-1.5 py-0.5 rounded font-mono">PIN</span>
             )}
           </button>
         </div>
       </div>
 
       {/* Filter and Search Controls */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
           
           {/* Search */}
-          <div className="relative md:col-span-2">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative md:col-span-6">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by product name or SKU..."
-              className="w-full pl-9 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800"
+              placeholder="Search by product name, SKU, or barcode..."
+              className="w-full h-9 pl-10 pr-4 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 text-slate-800"
             />
           </div>
 
           {/* Category Dropdown */}
-          <div>
+          <div className="md:col-span-3">
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-700"
+              className="w-full h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 text-slate-700 font-medium"
             >
               <option value="All">All Categories</option>
               {availableCategories.map(cat => (
@@ -488,23 +550,41 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
           </div>
 
           {/* Alert Filter Dropdown */}
-          <div>
+          <div className="md:col-span-3">
             <select
               value={stockAlertFilter}
               onChange={(e) => setStockAlertFilter(e.target.value)}
-              className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-700 font-medium"
+              className="w-full h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 text-slate-700 font-medium"
             >
               <option value="All">All Stock Levels</option>
-              <option value="LowStock">⚠️ Low Stock (Below Reorder Level)</option>
-              <option value="Expiring">🚨 Expiring Soon (Within 3 Days)</option>
+              <option value="LowStock">⚠️ Low Stock (Below Reorder)</option>
+              <option value="Expiring">🚨 Expiring Soon (3 Days)</option>
             </select>
           </div>
-
         </div>
+
+        {hasActiveFilters && (
+          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="text-slate-500">
+              Showing <strong className="text-slate-800 font-mono">{filteredProducts.length}</strong> of {products.length} products
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setSelectedCategory('All');
+                setStockAlertFilter('All');
+              }}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Inventory Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 text-[10px]">
@@ -559,7 +639,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                             <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                               <span>{product.item_name}</span>
                               {product.has_bulk_unit && product.bulk_unit && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 border border-purple-200" title={`1 ${product.bulk_unit} = ${product.conversion_factor || 1} ${product.product_measure_unit}`}>
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200" title={`1 ${product.bulk_unit} = ${product.conversion_factor || 1} ${product.product_measure_unit}`}>
                                   📦 1 {product.bulk_unit} = {product.conversion_factor || 1} {product.product_measure_unit}
                                 </span>
                               )}
@@ -567,7 +647,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                                 <span className="font-mono text-[10px] text-slate-500 font-semibold">{product.item_sn}</span>
                                 {product.barcode && (
-                                  <span className="inline-flex items-center gap-1 font-mono text-[9px] text-indigo-700 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200">
+                                  <span className="inline-flex items-center gap-1 font-mono text-[9px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
                                     <Barcode className="w-3 h-3 text-indigo-500" />
                                     {product.barcode}
                                   </span>
@@ -614,7 +694,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                             Reorder @ {product.reorder_level.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 3 })} {product.product_measure_unit}
                           </div>
                           {isLowStock && (
-                            <span className="inline-block mt-0.5 px-1.5 py-0.2 text-[9px] font-bold rounded bg-amber-100 text-amber-800">
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-800">
                               LOW STOCK
                             </span>
                           )}
@@ -643,11 +723,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono text-xs">{product.expiry_date}</div>
                         {isExpired ? (
-                          <span className="px-1.5 py-0.2 text-[9px] font-bold rounded bg-rose-600 text-white">
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-rose-600 text-white">
                             EXPIRED
                           </span>
                         ) : isExpiringSoon ? (
-                          <span className="px-1.5 py-0.2 text-[9px] font-bold rounded bg-amber-500 text-white animate-pulse">
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-500 text-white animate-pulse">
                             EXP IN {diffDays} DAYS
                           </span>
                         ) : (
@@ -676,7 +756,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
 
                       {/* Actions */}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end space-x-1.5">
+                        <div className="flex items-center justify-end gap-2">
                           {/* Reorder Button */}
                           {isLowStock && onQuickOrderPO && (
                             <button
@@ -1330,6 +1410,55 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
           </div>
         );
       })()}
+
+      {/* Printable Report 3: Physical Stock Count Worksheet (Blank Write-In Columns for Store Audits) */}
+      <div id="printable-stock-count-sheet" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
+        <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
+          <div>
+            <h2 className="text-lg font-black uppercase tracking-wide">{receiptSettings?.business_name || 'SMARTSALES LTD'} — PHYSICAL STOCK COUNT WORKSHEET</h2>
+            <p className="text-[11px] text-slate-600">Printed: {new Date().toLocaleString('en-GB')} • Total SKUs: {products.length} • Count Date: ________________ • Counter: ________________</p>
+          </div>
+          <div className="text-right font-mono text-[10px]">
+            Record physical count differences in Cycle Count Audit → Discrepancy Report
+          </div>
+        </div>
+
+        <table className="w-full text-left text-[10px] border-collapse">
+          <thead>
+            <tr className="border-b-2 border-slate-800 bg-slate-100">
+              <th className="py-1.5 px-2">SKU</th>
+              <th className="py-1.5 px-2">Product Name</th>
+              <th className="py-1.5 px-2">Category</th>
+              <th className="py-1.5 px-2">Unit</th>
+              <th className="py-1.5 px-2 text-right">System Stock</th>
+              <th className="py-1.5 px-2 text-right">Unit Cost</th>
+              <th className="py-1.5 px-2 text-center w-24">Physical Count</th>
+              <th className="py-1.5 px-2 text-center w-20">Variance</th>
+              <th className="py-1.5 px-2 w-36">Remarks</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-300">
+            {products.map((p) => (
+              <tr key={p.item_sn}>
+                <td className="py-1.5 px-2 font-mono">{p.item_sn}</td>
+                <td className="py-1.5 px-2 font-bold">{p.item_name}</td>
+                <td className="py-1.5 px-2">{p.product_category}</td>
+                <td className="py-1.5 px-2">{p.product_measure_unit}</td>
+                <td className="py-1.5 px-2 text-right font-mono font-bold">{Math.round((Number(p.quantity) || 0) * 1000) / 1000}</td>
+                <td className="py-1.5 px-2 text-right font-mono">₦{(Number(p.item_cost) || 0).toLocaleString()}</td>
+                <td className="py-1.5 px-2 border-l border-r border-slate-300" />
+                <td className="py-1.5 px-2 border-r border-slate-300" />
+                <td className="py-1.5 px-2" />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="pt-8 grid grid-cols-2 gap-12 text-center text-[10px]">
+          <div className="border-t border-slate-500 pt-1">Physical Counter Signature & Date</div>
+          <div className="border-t border-slate-500 pt-1">Supervisor / Manager Sign-Off & Date</div>
+        </div>
+      </div>
     </div>
   );
 };

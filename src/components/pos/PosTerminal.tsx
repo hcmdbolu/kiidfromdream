@@ -722,7 +722,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                 onClick={() => switchActiveOrder(order.id)}
               >
                 <span className="font-bold">{order.label}</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
                   isActive ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
                 }`}>
                   {orderItemsCount} items • ₦{orderTotal.toLocaleString()}
@@ -787,7 +787,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
             <Clock className="w-3.5 h-3.5 text-amber-400" />
             <span>Held Orders</span>
             {parkedOrders.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-mono font-bold text-[10px]">
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono font-bold text-[10px]">
                 {parkedOrders.length}
               </span>
             )}
@@ -929,19 +929,19 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm flex items-center space-x-1.5">
                       <span>{activeOrders.find(o => o.id === activeOrderId)?.label || 'Order Summary'}</span>
-                      <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-100 text-emerald-800 rounded font-bold uppercase">Active</span>
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold uppercase">Active</span>
                     </h3>
                     <p className="text-[11px] text-slate-500">{cart.length} item(s) • {cartTotalQuantity} unit(s)</p>
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-1.5">
+                <div className="flex items-center gap-2">
                   {cart.length > 0 && (
                     <>
                       <button
                         type="button"
                         onClick={() => setIsParkPromptOpen(true)}
-                        className="text-xs text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-1 rounded-lg font-semibold flex items-center space-x-1 transition-colors"
+                        className="text-xs text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         title="Hold/Pause order"
                       >
                         <PauseCircle className="w-3.5 h-3.5" />
@@ -954,15 +954,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                           setOrderForVoidModal(cur || null);
                           setIsVoidModalOpen(true);
                         }}
-                        className="text-xs text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2 py-1 rounded-lg font-semibold flex items-center space-x-1 transition-colors"
+                        className="text-xs text-rose-700 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         title="Cancel & Void order"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Void</span>
                       </button>
                       <button
+                        type="button"
                         onClick={clearCart}
-                        className="text-xs text-slate-500 hover:text-slate-700 hover:bg-slate-100 px-2 py-1 rounded-lg transition-colors"
+                        className="text-xs text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-xl font-medium transition-colors cursor-pointer"
                         title="Clear basket items"
                       >
                         Clear
@@ -1069,7 +1070,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       <div>
                         <div className="font-bold text-amber-900 flex items-center space-x-1.5">
                           <span>Discount Applied: -₦{customDiscount.toLocaleString()}</span>
-                          <span className="text-[10px] font-normal px-1.5 py-0.2 rounded bg-amber-200/60 text-amber-900 border border-amber-300">
+                          <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-200/60 text-amber-900 border border-amber-300">
                             Authorized
                           </span>
                         </div>
@@ -1181,7 +1182,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                 <div className="flex items-center justify-between gap-1 mb-1">
                                   <div className="font-bold text-slate-900 flex items-center space-x-1.5">
                                     <span>{rule.name}</span>
-                                    <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-bold ${
+                                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
                                       rule.discount_type === 'PERCENT'
                                         ? 'bg-purple-100 text-purple-800'
                                         : 'bg-emerald-100 text-emerald-800'

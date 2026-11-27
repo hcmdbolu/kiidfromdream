@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Product,
   ProductUnit,
@@ -263,6 +263,7 @@ interface PosContextType {
 
   // Cycle Counts (Supervisor)
   performCycleCount: (data: { item_sn: string; counted_qty: number; reason: string; adjustStock: boolean }) => { success: boolean; record?: CycleCountRecord; error?: string };
+  performBatchCycleCount: (data: { items: Array<{ item_sn: string; counted_qty: number; reason?: string }>; reason: string; adjustStock: boolean }) => { success: boolean; records?: CycleCountRecord[]; error?: string };
 
   // Stock Transfers (Manager)
   performStockTransfer: (data: { item_sn: string; quantity: number; from_location: string; to_location: string; notes?: string }) => { success: boolean; record?: StockTransferRecord; error?: string };
@@ -749,78 +750,52 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearBroadcastNotice = () => setRecentBroadcastNotice(null);
 
-  // Sync state to local storage for offline resilience
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products)); } catch { }
-  }, [products]);
+  // Debounced, size-capped localStorage cache helper so large SQLite collections never block the UI thread
+  const cacheTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const scheduleLocalCache = useCallback((key: string, value: any, maxArrayItems?: number) => {
+    if (cacheTimersRef.current[key]) {
+      clearTimeout(cacheTimersRef.current[key]);
+    }
+    cacheTimersRef.current[key] = setTimeout(() => {
+      delete cacheTimersRef.current[key];
+      try {
+        const toStore = Array.isArray(value) && maxArrayItems && value.length > maxArrayItems
+          ? value.slice(0, maxArrayItems)
+          : value;
+        const serialized = JSON.stringify(toStore);
+        // Never write oversized blobs (> 750KB) into synchronous localStorage
+        if (serialized.length <= 750000) {
+          localStorage.setItem(key, serialized);
+        }
+      } catch {
+        // Ignore QuotaExceededError; SQLite backend on localhost is the authoritative store
+      }
+    }, 1200);
+  }, []);
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers)); } catch { }
-  }, [customers]);
+  useEffect(() => () => {
+    Object.values(cacheTimersRef.current).forEach(t => clearTimeout(t));
+  }, []);
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.SUPPLIERS, JSON.stringify(suppliers)); } catch { }
-  }, [suppliers]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(employees)); } catch { }
-  }, [employees]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.PURCHASE_ORDERS, JSON.stringify(purchaseOrders)); } catch { }
-  }, [purchaseOrders]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.SALES, JSON.stringify(sales)); } catch { }
-  }, [sales]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.REFUNDS, JSON.stringify(refunds)); } catch { }
-  }, [refunds]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.AUDIT_LOG, JSON.stringify(auditLogs)); } catch { }
-  }, [auditLogs]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CYCLE_COUNTS, JSON.stringify(cycleCounts)); } catch { }
-  }, [cycleCounts]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.STOCK_TRANSFERS, JSON.stringify(stockTransfers)); } catch { }
-  }, [stockTransfers]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.PARKED_ORDERS, JSON.stringify(parkedOrders)); } catch { }
-  }, [parkedOrders]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.VOIDED_ORDERS, JSON.stringify(voidedOrders)); } catch { }
-  }, [voidedOrders]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.POS_TERMINALS, JSON.stringify(posTerminals)); } catch { }
-  }, [posTerminals]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CASH_TRANSFERS, JSON.stringify(cashTransfers)); } catch { }
-  }, [cashTransfers]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CUSTOMER_DEBT_REPAYMENTS, JSON.stringify(customerDebtRepayments)); } catch { }
-  }, [customerDebtRepayments]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.RECEIPT_SETTINGS, JSON.stringify(receiptSettings)); } catch { }
-  }, [receiptSettings]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.DISCOUNT_SECURITY, JSON.stringify(discountSecurityConfig)); } catch { }
-  }, [discountSecurityConfig]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories)); } catch { }
-  }, [categories]);
+  // Debounced sync to localStorage for fast instant-paint resilience (never blocks tab switches)
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.PRODUCTS, products, 500); }, [products, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CUSTOMERS, customers, 400); }, [customers, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.SUPPLIERS, suppliers, 300); }, [suppliers, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.EMPLOYEES, employees); }, [employees, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.PURCHASE_ORDERS, purchaseOrders, 200); }, [purchaseOrders, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.SALES, sales, 150); }, [sales, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.REFUNDS, refunds, 150); }, [refunds, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.AUDIT_LOG, auditLogs, 100); }, [auditLogs, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CYCLE_COUNTS, cycleCounts, 250); }, [cycleCounts, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.STOCK_TRANSFERS, stockTransfers, 150); }, [stockTransfers, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.PARKED_ORDERS, parkedOrders); }, [parkedOrders, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.VOIDED_ORDERS, voidedOrders, 150); }, [voidedOrders, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.POS_TERMINALS, posTerminals); }, [posTerminals, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CASH_TRANSFERS, cashTransfers, 150); }, [cashTransfers, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CUSTOMER_DEBT_REPAYMENTS, customerDebtRepayments, 200); }, [customerDebtRepayments, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.RECEIPT_SETTINGS, receiptSettings); }, [receiptSettings, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.DISCOUNT_SECURITY, discountSecurityConfig); }, [discountSecurityConfig, scheduleLocalCache]);
+  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CATEGORIES, categories); }, [categories, scheduleLocalCache]);
 
   // -------------------------------------------------------------
   // CENTRAL DATABASE SYNC & MULTI-TERMINAL SSE STREAM
@@ -887,12 +862,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetchDbFromServer();
 
     let eventSource: EventSource | null = null;
+    let sseHealthy = false;
+    let lastPollAt = 0;
     try {
       eventSource = new EventSource('/api/events');
 
       eventSource.onopen = () => {
-        setIsOnline(true);
-        setSyncStatus('synced');
+        sseHealthy = true;
+        setIsOnline(prev => (prev ? prev : true));
+        setSyncStatus(prev => (prev === 'synced' ? prev : 'synced'));
       };
 
       eventSource.addEventListener('pos_update', (e: MessageEvent) => {
@@ -1014,20 +992,27 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       eventSource.onerror = () => {
-        // SSE disconnected, fallback to polling handles updates
+        sseHealthy = false;
+        // SSE disconnected, fallback polling handles updates
       };
     } catch (err) {
+      sseHealthy = false;
       console.warn('SSE stream error, continuing with polling:', err);
     }
 
-    // Polling fallback every 3.5s to ensure guaranteed multi-terminal consistency
+    // Smart polling fallback: 5s when SSE is down, 30s safety-net check when SSE is connected
     const pollInterval = setInterval(async () => {
+      const nowMs = Date.now();
+      const minGap = sseHealthy ? 30000 : 5000;
+      if (nowMs - lastPollAt < minGap) return;
+      lastPollAt = nowMs;
+
       try {
         const res = await fetch(`/api/poll?version=${serverVersionRef.current}`);
         if (res.ok) {
           const pollData = await res.json();
-          setIsOnline(true);
-          setSyncStatus('synced');
+          setIsOnline(prev => (prev ? prev : true));
+          setSyncStatus(prev => (prev === 'synced' ? prev : 'synced'));
           if (pollData.hasUpdates && pollData.db) {
             const data = pollData.db;
             setProducts(data.products || []);
@@ -2130,9 +2115,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ transaction: newTransaction }),
-    }).catch(err => {
-      console.warn('[Central DB] Failed to save sale immediately to server:', err);
-    });
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(resData => {
+        if (resData?.version) {
+          serverVersionRef.current = resData.version;
+          setServerVersion(resData.version);
+        }
+      })
+      .catch(err => {
+        console.warn('[Central DB] Failed to save sale immediately to server:', err);
+      });
 
     return { success: true, transaction: newTransaction };
   };
@@ -2872,6 +2865,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const splitCash = origSale.payment_splits.find(s => s.method === 'Cash')?.amount || 0;
             const cashRatio = origSale.final_amount > 0 ? (splitCash / origSale.final_amount) : 0;
             totalCashRefunded += Math.round((Number(ref.refund_amount) || 0) * cashRatio);
+          } else if (origSale && origSale.payment_method === 'Credit / Pay Later') {
+            const depMethod = origSale.deposit_payment_method || 'Cash';
+            if (depMethod === 'Cash' && Number(origSale.deposit_amount) > 0) {
+              const amt = Number(ref.refund_amount) || 0;
+              const creditRev = Math.min(amt, Number((ref as any).credit_reversed_amount ?? amt) || 0);
+              totalCashRefunded += Math.max(0, amt - creditRev);
+            }
           }
         }
       });
@@ -3355,6 +3355,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CYCLE COUNTING (Supervisor, Manager, Admin)
   // -------------------------------------------------------------
+  const formatLocalDateTime = (d: Date = new Date()): string => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
   const performCycleCount = (data: {
     item_sn: string;
     counted_qty: number;
@@ -3374,22 +3379,30 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const prod = products.find(p => p.item_sn === data.item_sn);
     if (!prod) return { success: false, error: 'Product not found' };
 
-    const variance = data.counted_qty - prod.quantity;
-    const count_id = `CNT-${Date.now().toString().slice(-6)}`;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const systemQty = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
+    const countedQty = Math.round((Number(data.counted_qty) || 0) * 1000) / 1000;
+    const variance = Math.round((countedQty - systemQty) * 1000) / 1000;
+    const unitCost = Number(prod.item_cost) || 0;
+    const varianceCost = Math.round(variance * unitCost * 100) / 100;
+    const count_id = `CNT-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+    const localTimestamp = formatLocalDateTime(new Date());
 
     const countRecord: CycleCountRecord = {
       count_id,
-      date_time: todayStr,
+      date_time: localTimestamp,
       staff_id: activeStaff.staff_id,
       staff_name: activeStaff.staff_name,
       role: activeStaff.role,
       item_sn: prod.item_sn,
       item_name: prod.item_name,
-      system_qty: prod.quantity,
-      counted_qty: data.counted_qty,
+      product_category: prod.product_category || 'General',
+      system_qty: systemQty,
+      counted_qty: countedQty,
       discrepancy: variance,
-      unit: prod.product_measure_unit,
+      abs_discrepancy: Math.abs(variance),
+      unit: prod.product_measure_unit || 'units',
+      unit_cost: unitCost,
+      variance_cost: varianceCost,
       reason: data.reason,
       adjusted: data.adjustStock,
     };
@@ -3399,7 +3412,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (data.adjustStock) {
       setProducts(prev =>
         prev.map(p =>
-          p.item_sn === data.item_sn ? { ...p, quantity: data.counted_qty } : p
+          p.item_sn === data.item_sn ? { ...p, quantity: countedQty } : p
         )
       );
     }
@@ -3407,9 +3420,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'CycleCount',
       action: 'CYCLE_COUNT_ADJUSTED',
-      details: `Physical Cycle Count ${count_id} on ${prod.item_name} (${prod.item_sn}): System had ${prod.quantity}${prod.product_measure_unit}, physically counted ${data.counted_qty}${prod.product_measure_unit} (Variance: ${variance > 0 ? `+${variance}` : variance}). Stock adjusted: ${data.adjustStock ? 'YES' : 'NO'}. Supervisor: ${activeStaff.staff_name}. Reason: ${data.reason}.`,
+      details: `Physical Cycle Count ${count_id} on ${prod.item_name} (${prod.item_sn}): System had ${systemQty}${prod.product_measure_unit}, physically counted ${countedQty}${prod.product_measure_unit} (Variance: ${variance > 0 ? `+${variance}` : variance}, Cost Impact: ₦${varianceCost.toLocaleString()}). Stock adjusted: ${data.adjustStock ? 'YES' : 'NO'}. Supervisor: ${activeStaff.staff_name}. Reason: ${data.reason}.`,
       severity: variance === 0 ? 'INFO' : 'WARNING',
-      metadata: { count_id, item_sn: data.item_sn, variance, adjustStock: data.adjustStock },
+      metadata: { count_id, item_sn: data.item_sn, variance, unit_cost: unitCost, variance_cost: varianceCost, adjustStock: data.adjustStock },
     });
 
     // PUSH TO CENTRAL SERVER DATABASE
@@ -3417,9 +3430,98 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ countRecord, adjustStock: data.adjustStock }),
-    }).catch(err => console.warn('[Central DB] Failed to save cycle count:', err));
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(resData => {
+        if (resData?.version) {
+          serverVersionRef.current = resData.version;
+          setServerVersion(resData.version);
+        }
+      })
+      .catch(err => console.warn('[Central DB] Failed to save cycle count:', err));
 
     return { success: true, record: countRecord };
+  };
+
+  const performBatchCycleCount = (data: {
+    items: Array<{ item_sn: string; counted_qty: number; reason?: string }>;
+    reason: string;
+    adjustStock: boolean;
+  }): { success: boolean; records?: CycleCountRecord[]; error?: string } => {
+    if (!hasPermission('CAN_CYCLE_COUNT')) {
+      return { success: false, error: 'Permission Denied: Supervisor privileges required for cycle counts.' };
+    }
+    if (!Array.isArray(data.items) || data.items.length === 0) {
+      return { success: false, error: 'Please enter at least one physical count item.' };
+    }
+
+    const prodMap = new Map(products.map(p => [p.item_sn, p]));
+    const nowBase = Date.now();
+    const localTimestamp = formatLocalDateTime(new Date());
+    const records: CycleCountRecord[] = [];
+    const adjustedMap = new Map<string, number>();
+
+    data.items.forEach((entry, idx) => {
+      const prod = prodMap.get(entry.item_sn);
+      if (!prod) return;
+      const systemQty = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
+      const countedQty = Math.max(0, Math.round((Number(entry.counted_qty) || 0) * 1000) / 1000);
+      const variance = Math.round((countedQty - systemQty) * 1000) / 1000;
+      const unitCost = Number(prod.item_cost) || 0;
+      const varianceCost = Math.round(variance * unitCost * 100) / 100;
+
+      records.push({
+        count_id: `CNT-${String(nowBase + idx).slice(-6)}-${String(idx + 1).padStart(2, '0')}`,
+        date_time: localTimestamp,
+        staff_id: activeStaff.staff_id,
+        staff_name: activeStaff.staff_name,
+        role: activeStaff.role,
+        item_sn: prod.item_sn,
+        item_name: prod.item_name,
+        product_category: prod.product_category || 'General',
+        system_qty: systemQty,
+        counted_qty: countedQty,
+        discrepancy: variance,
+        abs_discrepancy: Math.abs(variance),
+        unit: prod.product_measure_unit || 'units',
+        unit_cost: unitCost,
+        variance_cost: varianceCost,
+        reason: entry.reason?.trim() || data.reason || 'Batch physical stocktake audit',
+        adjusted: data.adjustStock,
+      });
+
+      if (data.adjustStock) {
+        adjustedMap.set(prod.item_sn, countedQty);
+      }
+    });
+
+    if (records.length === 0) {
+      return { success: false, error: 'No valid products found in count sheet.' };
+    }
+
+    setCycleCounts(prev => [...records, ...prev]);
+
+    if (data.adjustStock && adjustedMap.size > 0) {
+      setProducts(prev =>
+        prev.map(p => (adjustedMap.has(p.item_sn) ? { ...p, quantity: adjustedMap.get(p.item_sn)! } : p))
+      );
+    }
+
+    fetch('/api/cycle-counts/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ countRecords: records, adjustStock: data.adjustStock }),
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(resData => {
+        if (resData?.version) {
+          serverVersionRef.current = resData.version;
+          setServerVersion(resData.version);
+        }
+      })
+      .catch(err => console.warn('[Central DB] Failed to save batch cycle counts:', err));
+
+    return { success: true, records };
   };
 
   // -------------------------------------------------------------
@@ -5432,15 +5534,24 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Alert counters
-  const now = new Date();
-  const lowStockCount = products.filter(p => p.status === 'Active' && p.quantity <= p.reorder_level).length;
-  const expiringSoonCount = products.filter(p => {
-    if (p.status !== 'Active') return false;
-    const expiry = new Date(p.expiry_date);
-    const diffDays = Math.ceil((expiry.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    return diffDays >= 0 && diffDays <= 7;
-  }).length;
+  // Memoized alert counters (avoid scanning products on unrelated context updates)
+  const { lowStockCount, expiringSoonCount } = useMemo(() => {
+    const nowTime = Date.now();
+    let low = 0;
+    let expiring = 0;
+    for (const p of products) {
+      if (p.status !== 'Active') continue;
+      if (p.quantity <= p.reorder_level) low++;
+      if (p.expiry_date) {
+        const expMs = new Date(p.expiry_date).getTime();
+        if (!isNaN(expMs)) {
+          const diffDays = Math.ceil((expMs - nowTime) / (1000 * 60 * 60 * 24));
+          if (diffDays >= 0 && diffDays <= 7) expiring++;
+        }
+      }
+    }
+    return { lowStockCount: low, expiringSoonCount: expiring };
+  }, [products]);
 
   return (
     <PosContext.Provider
@@ -5536,6 +5647,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getRefundableItemsForTransaction,
         getTransactionRefundSummary,
         performCycleCount,
+        performBatchCycleCount,
         performStockTransfer,
         addProduct,
         bulkAddProducts,

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
+import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
+import { ActionMenu } from '../common/ActionMenu';
 import { Supplier, PurchaseOrder, PaymentTerms, POStatus, PurchaseOrderItem, ProductUnit } from '../../types';
 import { 
   Truck, 
@@ -23,6 +25,7 @@ import {
   Info,
   ListOrdered,
   Printer,
+  Download,
   Edit3,
   RotateCcw,
   ArrowRight,
@@ -621,75 +624,99 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
-      {/* Top Title & Tab Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
-            <span>Supplier & Purchase Order System</span>
+      {/* Top Title & Grouped Action Toolbar */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-slate-900">
+            Supplier & Purchase Order System
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Multi-item purchase orders, partial shipment tracking, atomic stock receiving, and supplier directory.
           </p>
         </div>
 
         {/* Global Action Buttons */}
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
           {activeSubTab === 'orders' ? (
             <>
               <button
                 type="button"
                 onClick={() => setIsPoBulkOpen(true)}
-                className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg font-bold text-xs shadow-xs flex items-center space-x-1.5 transition-all cursor-pointer"
+                className="h-9 inline-flex items-center gap-2 px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-semibold text-xs shadow-xs transition-all cursor-pointer"
                 title="Bulk import historical vendor invoices and past purchase orders"
               >
                 <Upload className="w-4 h-4 text-indigo-600" />
                 <span>Import Historical POs</span>
               </button>
 
+              <div className="hidden sm:block h-6 w-px bg-slate-200" />
+
               <button
+                type="button"
                 onClick={handleRequestCreatePo}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-sm flex items-center space-x-1.5 transition-all cursor-pointer"
+                className="h-9 inline-flex items-center gap-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-xs shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Create Purchase Order</span>
-                {!canCreatePo && <Lock className="w-3 h-3 ml-1 text-emerald-200" />}
+                {!canCreatePo && <Lock className="w-3 h-3 ml-0.5 text-emerald-200" />}
               </button>
             </>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  document.body.classList.add('printing-suppliers-directory');
-                  window.print();
-                  setTimeout(() => document.body.classList.remove('printing-suppliers-directory'), 500);
-                }}
-                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-xs shadow-xs flex items-center space-x-1.5 transition-all cursor-pointer no-print"
-                title="Print full directory of all suppliers"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Print All Suppliers</span>
-              </button>
+              <ActionMenu
+                label="Export & Print"
+                icon={<Printer className="w-4 h-4" />}
+                variant="dark"
+                items={[
+                  {
+                    id: 'print-suppliers',
+                    section: 'Supplier Directory',
+                    label: 'Print All Suppliers',
+                    description: 'Full A4 vendor & payment terms directory',
+                    icon: <Printer className="w-4 h-4 text-slate-600" />,
+                    badge: 'PRINT',
+                    onClick: () => triggerPrintSection('printing-suppliers-directory'),
+                  },
+                  {
+                    id: 'pdf-suppliers',
+                    section: 'Supplier Directory',
+                    label: 'Download Suppliers PDF',
+                    description: 'Save vendor directory soft copy',
+                    icon: <Download className="w-4 h-4 text-indigo-600" />,
+                    badge: 'PDF',
+                    tone: 'accent',
+                    onClick: () =>
+                      void triggerDownloadPdf(
+                        'printing-suppliers-directory',
+                        `smartsales_suppliers_directory_${new Date().toISOString().slice(0, 10)}.pdf`,
+                        true
+                      ),
+                  },
+                ]}
+              />
 
               <button
                 type="button"
                 onClick={() => setIsSupplierBulkOpen(true)}
-                className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg font-bold text-xs shadow-xs flex items-center space-x-1.5 transition-all cursor-pointer"
-                title="Batch import suppliers and vendor directories via CSV"
+                className="h-9 inline-flex items-center gap-2 px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-semibold text-xs shadow-xs transition-all cursor-pointer"
+                title="Batch import suppliers and vendor directories via CSV / Excel"
               >
                 <Upload className="w-4 h-4 text-indigo-600" />
-                <span>Batch Import Suppliers</span>
+                <span>Batch Import</span>
               </button>
 
+              <div className="hidden sm:block h-6 w-px bg-slate-200" />
+
               <button
+                type="button"
                 onClick={handleRequestAddSupplier}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-sm flex items-center space-x-1.5 transition-all cursor-pointer"
+                className="h-9 inline-flex items-center gap-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-xs shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Register Supplier</span>
-                {!canManageSuppliers && <Lock className="w-3 h-3 ml-1 text-emerald-200" />}
+                {!canManageSuppliers && <Lock className="w-3 h-3 ml-0.5 text-emerald-200" />}
               </button>
             </>
           )}
@@ -697,10 +724,11 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
       </div>
 
       {/* Subtabs Navigation */}
-      <div className="flex border-b border-slate-200 text-sm">
+      <div className="flex items-center gap-6 border-b border-slate-200 text-sm">
         <button
+          type="button"
           onClick={() => setActiveSubTab('orders')}
-          className={`pb-3 px-3 font-bold border-b-2 transition-all flex items-center space-x-2 ${
+          className={`pb-3 px-1 font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'orders'
               ? 'border-emerald-600 text-emerald-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -711,8 +739,9 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveSubTab('suppliers')}
-          className={`pb-3 px-3 font-bold border-b-2 transition-all flex items-center space-x-2 ${
+          className={`pb-3 px-1 font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'suppliers'
               ? 'border-emerald-600 text-emerald-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -2050,8 +2079,8 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
 
       {/* MODAL 6: Goods Received Note (GRN) Printable Voucher */}
       {grnPrintPo && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
+        <div className="grn-modal-wrapper fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="grn-modal-card bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
             <div className="bg-slate-900 text-white p-4 flex items-center justify-between no-print">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-indigo-400" />
@@ -2065,8 +2094,17 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 transition-colors"
+                  onClick={() => void triggerDownloadPdf('printing-grn-document', `smartsales_grn_${grnPrintPo.po_id}.pdf`)}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Download Goods Received Note as a PDF soft copy"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerPrintSection('printing-grn-document')}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
                   <span>Print Voucher</span>
@@ -2256,8 +2294,16 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5"
+                onClick={() => void triggerDownloadPdf('printing-grn-document', `smartsales_grn_${grnPrintPo.po_id}.pdf`)}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerPrintSection('printing-grn-document')}
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>Print Document</span>

@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
+import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
+import { ActionMenu } from '../common/ActionMenu';
 import { Customer, CustomerType, Employee, CustomerDebtRepayment, SaleTransaction, RefundRecord } from '../../types';
 import {
   UserPlus,
@@ -633,35 +635,31 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const handlePrintSlip = async (repayment: CustomerDebtRepayment) => {
     setSlipToPrint(repayment);
     setIsPrinting(true);
-    try {
-      if (window.electronAPI?.printReceipt) {
-        await window.electronAPI.printReceipt({ silent: false });
-      } else {
-        window.print();
-      }
-    } catch (err) {
-      console.warn('Native print error, falling back to window.print:', err);
-      window.print();
-    } finally {
+    setTimeout(() => {
+      triggerPrintSection('printing-repayment-slip');
       setIsPrinting(false);
-    }
+    }, 100);
   };
 
   const handlePrintStatement = async (cust: Customer) => {
     setStatementToPrint(cust);
     setIsPrinting(true);
-    try {
-      if (window.electronAPI?.printReceipt) {
-        await window.electronAPI.printReceipt({ silent: false });
-      } else {
-        window.print();
-      }
-    } catch (err) {
-      console.warn('Native print error, falling back to window.print:', err);
-      window.print();
-    } finally {
+    setTimeout(() => {
+      triggerPrintSection('printing-statement-of-account');
       setIsPrinting(false);
-    }
+    }, 100);
+  };
+
+  const handleDownloadStatementPdf = async (cust: Customer) => {
+    setStatementToPrint(cust);
+    setIsPrinting(true);
+    setTimeout(async () => {
+      await triggerDownloadPdf(
+        'printing-statement-of-account',
+        `smartsales_statement_${cust.customer_id}_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+      setIsPrinting(false);
+    }, 100);
   };
 
   // Debtor Aging Portfolio Summary
@@ -761,51 +759,71 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   }, [selectedCustomerForDrawer, sales, customerDebtRepayments]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-slate-900 flex items-center flex-wrap gap-2.5">
             <span>Customer Directory & Credit Accounts</span>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono font-bold">
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono font-bold">
               {customers.length} Registered Buyers
             </span>
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Manage buyer profiles, custom negotiated discount rates, credit sales, and debt settlements. All transactions are permanently audited and committed to SQLite WAL.
+          <p className="text-xs text-slate-500 mt-1">
+            Manage buyer profiles, custom negotiated discount rates, credit sales, and debt settlements.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 no-print">
-          <button
-            type="button"
-            onClick={() => {
-              document.body.classList.add('printing-customers-directory');
-              window.print();
-              setTimeout(() => document.body.classList.remove('printing-customers-directory'), 500);
-            }}
-            className="flex items-center space-x-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-xs shadow-xs transition-all cursor-pointer"
-            title="Print full directory of all registered customers"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Print All Customers</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
+          <ActionMenu
+            label="Export & Print"
+            icon={<Printer className="w-4 h-4" />}
+            variant="dark"
+            items={[
+              {
+                id: 'print-customers',
+                section: 'Customer Directory',
+                label: 'Print All Customers',
+                description: 'Full A4 buyer & debt balance directory',
+                icon: <Printer className="w-4 h-4 text-slate-600" />,
+                badge: 'PRINT',
+                onClick: () => triggerPrintSection('printing-customers-directory'),
+              },
+              {
+                id: 'pdf-customers',
+                section: 'Customer Directory',
+                label: 'Download Customers PDF',
+                description: 'Save full directory as soft-copy PDF',
+                icon: <Download className="w-4 h-4 text-indigo-600" />,
+                badge: 'PDF',
+                tone: 'accent',
+                onClick: () =>
+                  void triggerDownloadPdf(
+                    'printing-customers-directory',
+                    `smartsales_customers_directory_${new Date().toISOString().slice(0, 10)}.pdf`,
+                    true
+                  ),
+              },
+            ]}
+          />
 
           <button
             type="button"
             onClick={() => setIsBulkImportOpen(true)}
-            className="flex items-center space-x-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg font-bold text-xs shadow-xs transition-all cursor-pointer"
-            title="Bulk import customers and legacy debt ledgers via CSV"
+            className="h-9 inline-flex items-center gap-2 px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-semibold text-xs shadow-xs transition-all cursor-pointer"
+            title="Bulk import customers and legacy debt ledgers via CSV / Excel"
           >
-            <Upload className="w-4 h-4 text-emerald-700" />
-            <span>Bulk Import Customers</span>
+            <Upload className="w-4 h-4 text-emerald-600" />
+            <span>Bulk Import</span>
           </button>
+
+          <div className="hidden sm:block h-6 w-px bg-slate-200" />
 
           <button
             type="button"
             onClick={handleOpenAdd}
-            className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs shadow-sm transition-all cursor-pointer"
+            className="h-9 inline-flex items-center gap-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-xs shadow-sm transition-all cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
             <span>Register New Customer</span>
@@ -814,7 +832,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       </div>
 
       {/* KPI Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
 
         {/* Total Customers */}
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
@@ -881,66 +899,83 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-
-          {/* Search Box */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+      {/* Filter and Search Bar (Clean Separated Rows) */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        {/* Row 1: Search + Result Count */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-xl">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by customer name, phone number, or ID..."
-              className="w-full pl-9 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800"
+              className="w-full h-9 pl-10 pr-4 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 text-slate-800"
             />
           </div>
 
-          {/* Quick Filter Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'All', label: 'All Buyers', count: customers.length },
-              { id: 'Debtors', label: 'Debtors Only', count: debtorCustomers.length, isWarning: true },
-              { id: 'Retail', label: 'Retail', count: customers.filter(c => c.customer_type === 'Retail').length },
-              { id: 'Wholesale', label: 'Wholesale', count: customers.filter(c => c.customer_type === 'Wholesale').length },
-              { id: 'Restaurant', label: 'Restaurant', count: customers.filter(c => c.customer_type === 'Restaurant').length },
-              { id: 'Supermarket', label: 'Supermarket', count: customers.filter(c => c.customer_type === 'Supermarket').length },
-            ].map(tab => (
+          <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
+            <span>
+              Showing <strong className="text-slate-900 font-mono">{filteredCustomers.length}</strong> of {customers.length}
+            </span>
+            {(search.trim() !== '' || selectedType !== 'All') && (
               <button
-                key={tab.id}
-                onClick={() => setSelectedType(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all ${selectedType === tab.id
-                    ? tab.isWarning
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'bg-emerald-600 text-white shadow-xs'
-                    : tab.isWarning && tab.count > 0
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setSelectedType('All');
+                }}
+                className="font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
               >
-                <span>{tab.label}</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${selectedType === tab.id
-                    ? 'bg-white/20 text-white'
-                    : tab.isWarning ? 'bg-amber-200 text-amber-900' : 'bg-slate-200 text-slate-700'
-                  }`}>
-                  {tab.count}
-                </span>
+                Clear Filters
               </button>
-            ))}
+            )}
           </div>
-
         </div>
 
-        {/* Debtor Aging Portfolio Filter Strip */}
+        {/* Row 2: Customer Segment Filter Pills */}
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+          {[
+            { id: 'All', label: 'All Buyers', count: customers.length },
+            { id: 'Debtors', label: 'Debtors Only', count: debtorCustomers.length, isWarning: true },
+            { id: 'Retail', label: 'Retail', count: customers.filter(c => c.customer_type === 'Retail').length },
+            { id: 'Wholesale', label: 'Wholesale', count: customers.filter(c => c.customer_type === 'Wholesale').length },
+            { id: 'Restaurant', label: 'Restaurant', count: customers.filter(c => c.customer_type === 'Restaurant').length },
+            { id: 'Supermarket', label: 'Supermarket', count: customers.filter(c => c.customer_type === 'Supermarket').length },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSelectedType(tab.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer ${selectedType === tab.id
+                  ? tab.isWarning
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-slate-900 text-white shadow-xs'
+                  : tab.isWarning && tab.count > 0
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+            >
+              <span>{tab.label}</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${selectedType === tab.id
+                  ? 'bg-white/20 text-white'
+                  : tab.isWarning ? 'bg-amber-200 text-amber-900' : 'bg-slate-200 text-slate-700'
+                }`}>
+                {tab.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {/* Row 3: Debtor Aging Portfolio Filter Strip */}
         {debtorCustomers.length > 0 && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center space-x-1.5 text-slate-600 font-semibold text-[11px]">
-              <Clock className="w-3.5 h-3.5 text-amber-600" />
+          <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-slate-600 font-semibold text-xs">
+              <Clock className="w-4 h-4 text-amber-600" />
               <span>Debtor Aging Analysis:</span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               {[
                 {
                   id: 'Aging_Current',
@@ -1031,7 +1066,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         <div className="font-bold text-slate-900 flex items-center space-x-1.5">
                           <span>{customer.full_name}</span>
                           {hasDebt && (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
                               DEBTOR
                             </span>
                           )}
@@ -1087,17 +1122,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       <td className="py-3 px-4 whitespace-nowrap">
                         {hasDebt ? (
                           <div className="space-y-1">
-                            <div className="flex items-center space-x-1.5">
-                              <span className="px-2 py-0.5 rounded text-xs font-black font-mono bg-rose-100 text-rose-800 border border-rose-300">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded-lg text-xs font-black font-mono bg-rose-100 text-rose-800 border border-rose-200">
                                 ₦{debtBalance.toLocaleString()}
                               </span>
-                              <button
-                                onClick={() => handleOpenSettleDebt(customer)}
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-                                title="Record debt repayment"
-                              >
-                                Settle
-                              </button>
                             </div>
                             {aging && (
                               <div>
@@ -1127,17 +1155,17 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end space-x-1.5">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-2">
                           {/* Settle Debt Quick Action */}
                           {hasDebt && (
                             <button
                               onClick={() => handleOpenSettleDebt(customer)}
-                              className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold flex items-center space-x-1 shadow-xs"
-                              title="Settle debt balance"
+                              className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shadow-xs cursor-pointer"
+                              title="Record debt repayment"
                             >
                               <Wallet className="w-3 h-3" />
-                              <span>Pay</span>
+                              <span>Settle</span>
                             </button>
                           )}
 
@@ -1918,7 +1946,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                                     </td>
                                     <td className="py-2 px-3 whitespace-nowrap">
                                       <div className="flex items-center space-x-1">
-                                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${entry.type === 'CREDIT_INVOICE'
+                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${entry.type === 'CREDIT_INVOICE'
                                             ? 'bg-blue-100 text-blue-800'
                                             : entry.type === 'DOWN_PAYMENT'
                                               ? 'bg-purple-100 text-purple-800'
@@ -2328,24 +2356,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       {/* Hidden Printable Debt Repayment Slip for Native / Browser Print */}
       {slipToPrint && (
-        <div id="printable-repayment-slip" className="hidden print:block fixed inset-0 bg-white text-black p-6 font-mono text-xs">
-          <style>{`
-            @media print {
-              body * {
-                visibility: hidden !important;
-              }
-              #printable-repayment-slip, #printable-repayment-slip * {
-                visibility: visible !important;
-              }
-              #printable-repayment-slip {
-                position: absolute !important;
-                left: 0 !important;
-                top: 0 !important;
-                width: 100% !important;
-                display: block !important;
-              }
-            }
-          `}</style>
+        <div id="printable-repayment-slip" className="hidden print:block bg-white text-black p-6 font-mono text-xs">
           <div className="max-w-[320px] mx-auto text-center space-y-2 pb-4 border-b border-black">
             <h1 className="font-bold text-base uppercase">{receiptSettings.business_name || 'SMARTSALES'}</h1>
             <p className="text-[10px]">{receiptSettings.address_line1}</p>
@@ -2684,12 +2695,22 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleDownloadStatementPdf(customerForStatement)}
+                    disabled={isPrinting}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
+                    title="Save Customer Statement of Account as a PDF file"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download PDF</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handlePrintStatement(customerForStatement)}
                     disabled={isPrinting}
-                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-sm transition-colors"
+                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>{isPrinting ? 'Printing...' : 'Print Official Statement'}</span>
+                    <span>{isPrinting ? 'Processing...' : 'Print Official Statement'}</span>
                   </button>
                 </div>
               </div>
@@ -2699,35 +2720,17 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
         );
       })()}
 
-      {/* Hidden Printable Statement of Account for Native / Browser Print */}
-      {statementToPrint && (() => {
-        const statementLedger = buildCustomerUnifiedLedger(statementToPrint, sales, customerDebtRepayments, refunds);
-        const statementAging = getCustomerDebtAging(statementToPrint, sales, customerDebtRepayments);
+      {/* Hidden Printable Statement of Account for Native / Browser Print & PDF Download */}
+      {(statementToPrint || customerForStatement) && (() => {
+        const targetCust = (statementToPrint || customerForStatement)!;
+        const statementLedger = buildCustomerUnifiedLedger(targetCust, sales, customerDebtRepayments, refunds);
+        const statementAging = getCustomerDebtAging(targetCust, sales, customerDebtRepayments);
         const totalInvoiced = statementLedger.reduce((sum, e) => sum + e.debit, 0);
         const totalSettled = statementLedger.reduce((sum, e) => sum + e.credit, 0);
-        const currentBalance = Number(statementToPrint.balance) || 0;
+        const currentBalance = Number(targetCust.balance) || 0;
 
         return (
-          <div id="printable-statement-of-account" className="hidden print:block fixed inset-0 bg-white text-black p-8 font-sans text-xs">
-            <style>{`
-              @media print {
-                body * {
-                  visibility: hidden !important;
-                }
-                #printable-statement-of-account, #printable-statement-of-account * {
-                  visibility: visible !important;
-                }
-                #printable-statement-of-account {
-                  position: absolute !important;
-                  left: 0 !important;
-                  top: 0 !important;
-                  width: 100% !important;
-                  display: block !important;
-                  background: white !important;
-                  color: black !important;
-                }
-              }
-            `}</style>
+          <div id="printable-statement-of-account" className="hidden print:block bg-white text-black p-8 font-sans text-xs">
 
             {/* Header */}
             <div className="border-b-2 border-black pb-4 mb-4 flex justify-between items-start">
@@ -2743,7 +2746,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   STATEMENT OF ACCOUNT
                 </div>
                 <div className="text-[11px] mt-1 font-mono">Date: {new Date().toLocaleDateString('en-GB')}</div>
-                <div className="text-[11px] font-mono">Ref: SOA-{statementToPrint.customer_id}</div>
+                <div className="text-[11px] font-mono">Ref: SOA-{targetCust.customer_id}</div>
               </div>
             </div>
 
@@ -2751,10 +2754,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
             <div className="grid grid-cols-2 gap-4 pb-4 mb-4 border-b border-black">
               <div>
                 <div className="font-bold text-xs uppercase mb-1">Customer Particulars:</div>
-                <div className="font-bold text-sm">{statementToPrint.full_name}</div>
-                <div>Customer ID: <span className="font-mono">{statementToPrint.customer_id}</span></div>
-                <div>Phone: {statementToPrint.phone_number}</div>
-                {statementToPrint.address && <div>Address: {statementToPrint.address}</div>}
+                <div className="font-bold text-sm">{targetCust.full_name}</div>
+                <div>Customer ID: <span className="font-mono">{targetCust.customer_id}</span></div>
+                <div>Phone: {targetCust.phone_number}</div>
+                {targetCust.address && <div>Address: {targetCust.address}</div>}
               </div>
               <div>
                 <div className="font-bold text-xs uppercase mb-1">Financial Standing:</div>
@@ -2822,7 +2825,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
               </div>
               <div className="text-center space-y-2">
                 <div className="border-b border-black pb-1 w-3/4 mx-auto text-[10px]">Customer Signature & Date</div>
-                <div className="font-bold">{statementToPrint.full_name}</div>
+                <div className="font-bold">{targetCust.full_name}</div>
               </div>
             </div>
           </div>

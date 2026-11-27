@@ -189,7 +189,7 @@ export const ReceiptBrandingManager: React.FC = () => {
   const sampleTotal = 26400;
 
   return (
-    <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
       {/* Top Banner / Breadcrumb */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900 text-white p-5 rounded-2xl shadow-xl border border-slate-800">
@@ -207,7 +207,7 @@ export const ReceiptBrandingManager: React.FC = () => {
         </div>
 
         {/* Global Action Buttons */}
-        <div className="flex items-center flex-wrap gap-2.5">
+        <div className="flex items-center flex-wrap gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setShowResetConfirm(true)}

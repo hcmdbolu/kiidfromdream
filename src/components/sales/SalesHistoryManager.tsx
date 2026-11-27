@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { SaleTransaction, RefundRecord, VoidedOrderRecord } from '../../types';
 import { RefundVoucherModal } from '../refund/RefundVoucherModal';
@@ -59,6 +59,44 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
   const [voidReasonFilter, setVoidReasonFilter] = useState<string>('All');
   const [selectedVoidRecord, setSelectedVoidRecord] = useState<VoidedOrderRecord | null>(null);
   const [selectedRefundVoucher, setSelectedRefundVoucher] = useState<RefundRecord | null>(null);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number | 'All'>(50);
+  const [refundsPage, setRefundsPage] = useState<number>(1);
+  const [voidsPage, setVoidsPage] = useState<number>(1);
+  const [serverPageData, setServerPageData] = useState<{
+    sales: SaleTransaction[];
+    total: number;
+    totalPages: number;
+    page: number;
+  } | null>(null);
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
+
+  // Debounce search typing by 220ms so large ledgers never stall per keystroke
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 220);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Reset pagination whenever filters change
+  useEffect(() => {
+    setCurrentPage(1);
+    setRefundsPage(1);
+    setVoidsPage(1);
+  }, [debouncedSearch, paymentFilter, terminalFilter, dateFilter, originFilter, voidReasonFilter]);
+
+  // Precomputed O(1) lookup maps to eliminate O(N*M) linear scans per row
+  const customerMap = useMemo(() => {
+    const map = new Map<string, typeof customers[number]>();
+    customers.forEach(c => map.set(c.customer_id, c));
+    return map;
+  }, [customers]);
+
+  const staffMap = useMemo(() => {
+    const map = new Map<string, typeof employees[number]>();
+    employees.forEach(e => map.set(e.staff_id, e));
+    return map;
+  }, [employees]);
 
   const getLocalDateString = (d: Date = new Date()): string => {
     const y = d.getFullYear();
@@ -98,19 +136,72 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return trimmed.split(/[\s,T]+/)[0] || '';
   };
 
-  // Filter sales
-  const filteredSales = useMemo(() => {
-    return sales.filter(tx => {
-      const matchSearch =
-        tx.transaction_id.toLowerCase().includes(search.toLowerCase()) ||
-        tx.customer_id.toLowerCase().includes(search.toLowerCase()) ||
-        (tx.item_name && tx.item_name.toLowerCase().includes(search.toLowerCase())) ||
-        (tx.pos_terminal_name && tx.pos_terminal_name.toLowerCase().includes(search.toLowerCase())) ||
-        (tx.bank_name && tx.bank_name.toLowerCase().includes(search.toLowerCase())) ||
-        (tx.payment_reference && tx.payment_reference.toLowerCase().includes(search.toLowerCase()));
+  // Fast SQLite-backed paginated sales query (avoids client-side scans on 10,000+ sales)
+  useEffect(() => {
+    if (activeTab !== 'sales' || pageSize === 'All') {
+      setServerPageData(null);
+      return;
+    }
 
-      let matchPayment = true;
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    params.set('page', String(currentPage));
+    params.set('limit', String(pageSize));
+    if (paymentFilter !== 'All') params.set('paymentMethod', paymentFilter);
+    if (terminalFilter !== 'All') params.set('terminalId', terminalFilter);
+    if (originFilter !== 'All') params.set('origin', originFilter);
+    if (debouncedSearch) params.set('search', debouncedSearch);
+    if (dateFilter === 'today') {
+      const todayKey = getLocalDateString(new Date());
+      params.set('startDate', todayKey);
+      params.set('endDate', todayKey);
+    }
+
+    setIsLoadingPage(true);
+    fetch(`/api/sales?${params.toString()}`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && data.success && Array.isArray(data.sales)) {
+          setServerPageData({
+            sales: data.sales,
+            total: Number(data.total) || data.sales.length,
+            totalPages: Math.max(1, Number(data.totalPages) || 1),
+            page: Math.max(1, Number(data.page) || currentPage),
+          });
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to in-memory filteredSales if offline or aborted
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingPage(false);
+      });
+
+    return () => controller.abort();
+  }, [activeTab, currentPage, pageSize, paymentFilter, terminalFilter, originFilter, debouncedSearch, dateFilter, serverVersion, sales.length]);
+
+  // Filter sales locally (instant fallback while SQLite page loads or when 'All' is selected)
+  const filteredSales = useMemo(() => {
+    if (activeTab !== 'sales') return [];
+    const q = debouncedSearch.toLowerCase();
+    const todayKey = dateFilter === 'today' ? getLocalDateString(new Date()) : '';
+
+    return sales.filter(tx => {
+      if (originFilter === 'Live' && tx.is_historical_import) return false;
+      if (originFilter === 'Imported' && !tx.is_historical_import) return false;
+
+      if (dateFilter === 'today') {
+        const txDateKey = extractDateKey(tx.date_time || (tx as any).timestamp);
+        if (txDateKey !== todayKey) return false;
+      }
+
+      if (terminalFilter !== 'All') {
+        const matchTerminal = tx.pos_terminal_id === terminalFilter || Boolean(tx.payment_splits?.some(s => s.pos_terminal_id === terminalFilter));
+        if (!matchTerminal) return false;
+      }
+
       if (paymentFilter !== 'All') {
+        let matchPayment = true;
         if (paymentFilter === 'Split Payment') {
           matchPayment = tx.payment_method === 'Split Payment' || Boolean(tx.payment_splits && tx.payment_splits.length > 0);
         } else if (paymentFilter === 'Cash') {
@@ -124,73 +215,152 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
         } else {
           matchPayment = tx.payment_method === paymentFilter;
         }
+        if (!matchPayment) return false;
       }
 
-      let matchTerminal = true;
-      if (terminalFilter !== 'All') {
-        matchTerminal = tx.pos_terminal_id === terminalFilter || Boolean(tx.payment_splits?.some(s => s.pos_terminal_id === terminalFilter));
-      }
+      if (!q) return true;
 
-      let matchDate = true;
-      if (dateFilter === 'today') {
-        const todayKey = getLocalDateString(new Date());
-        const txDateKey = extractDateKey(tx.date_time || (tx as any).timestamp);
-        matchDate = txDateKey === todayKey;
-      }
-
-      let matchOrigin = true;
-      if (originFilter === 'Live') {
-        matchOrigin = !tx.is_historical_import;
-      } else if (originFilter === 'Imported') {
-        matchOrigin = !!tx.is_historical_import;
-      }
-
-      return matchSearch && matchPayment && matchTerminal && matchDate && matchOrigin;
+      const custName = customerMap.get(tx.customer_id)?.full_name?.toLowerCase() || '';
+      return (
+        tx.transaction_id.toLowerCase().includes(q) ||
+        tx.customer_id.toLowerCase().includes(q) ||
+        custName.includes(q) ||
+        Boolean(tx.item_name && tx.item_name.toLowerCase().includes(q)) ||
+        Boolean(tx.items && tx.items.some(it => (it.item_name || '').toLowerCase().includes(q))) ||
+        Boolean(tx.pos_terminal_name && tx.pos_terminal_name.toLowerCase().includes(q)) ||
+        Boolean(tx.bank_name && tx.bank_name.toLowerCase().includes(q)) ||
+        Boolean(tx.payment_reference && tx.payment_reference.toLowerCase().includes(q))
+      );
     });
-  }, [sales, search, paymentFilter, terminalFilter, dateFilter, originFilter]);
+  }, [activeTab, sales, debouncedSearch, paymentFilter, terminalFilter, dateFilter, originFilter, customerMap]);
+
+  const useServerSales = Boolean(serverPageData && pageSize !== 'All' && activeTab === 'sales');
+  const totalSalesCount = useServerSales ? serverPageData!.total : filteredSales.length;
+
+  const totalPages = useMemo(() => {
+    if (useServerSales) return serverPageData!.totalPages;
+    if (pageSize === 'All' || filteredSales.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredSales.length / pageSize));
+  }, [useServerSales, serverPageData, filteredSales.length, pageSize]);
+
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  const paginatedSales = useMemo(() => {
+    if (useServerSales) return serverPageData!.sales;
+    if (pageSize === 'All') return filteredSales;
+    const startIdx = (safeCurrentPage - 1) * pageSize;
+    return filteredSales.slice(startIdx, startIdx + pageSize);
+  }, [useServerSales, serverPageData, filteredSales, safeCurrentPage, pageSize]);
+
+  // Filtered & paginated Refunds (O(1) lookup + memoized)
+  const filteredRefunds = useMemo(() => {
+    if (activeTab !== 'refunds') return [];
+    const q = debouncedSearch.toLowerCase();
+    if (!q) return refunds;
+    return refunds.filter(ref => {
+      const custName = customerMap.get(ref.customer_id)?.full_name?.toLowerCase() || '';
+      return (
+        (ref.refund_id || '').toLowerCase().includes(q) ||
+        (ref.original_transaction_id || '').toLowerCase().includes(q) ||
+        (ref.customer_id || '').toLowerCase().includes(q) ||
+        custName.includes(q) ||
+        (ref.item_name || '').toLowerCase().includes(q) ||
+        (ref.reason || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeTab, refunds, debouncedSearch, customerMap]);
+
+  const refundsTotalPages = useMemo(() => {
+    if (pageSize === 'All' || filteredRefunds.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredRefunds.length / pageSize));
+  }, [filteredRefunds.length, pageSize]);
+
+  const safeRefundsPage = Math.min(refundsPage, refundsTotalPages);
+
+  const paginatedRefunds = useMemo(() => {
+    if (pageSize === 'All') return filteredRefunds;
+    const startIdx = (safeRefundsPage - 1) * pageSize;
+    return filteredRefunds.slice(startIdx, startIdx + pageSize);
+  }, [filteredRefunds, safeRefundsPage, pageSize]);
+
+  // Filtered & paginated Voided Orders (memoized instead of inline filter)
+  const filteredVoidedOrders = useMemo(() => {
+    if (activeTab !== 'voided') return [];
+    const s = debouncedSearch.toLowerCase();
+    return voidedOrders.filter(v => {
+      const matchesSearch = !s ||
+        (v.void_id || '').toLowerCase().includes(s) ||
+        (v.order_label || '').toLowerCase().includes(s) ||
+        (v.customer_name || '').toLowerCase().includes(s) ||
+        (v.void_reason || '').toLowerCase().includes(s) ||
+        (v.items || []).some(i => (i.item_name || '').toLowerCase().includes(s));
+
+      let matchesReason = true;
+      if (voidReasonFilter !== 'All') {
+        matchesReason = (v.void_reason || '').toLowerCase().includes(voidReasonFilter.toLowerCase());
+      }
+      return matchesSearch && matchesReason;
+    });
+  }, [activeTab, voidedOrders, debouncedSearch, voidReasonFilter]);
+
+  const voidsTotalPages = useMemo(() => {
+    if (pageSize === 'All' || filteredVoidedOrders.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredVoidedOrders.length / pageSize));
+  }, [filteredVoidedOrders.length, pageSize]);
+
+  const safeVoidsPage = Math.min(voidsPage, voidsTotalPages);
+
+  const paginatedVoidedOrders = useMemo(() => {
+    if (pageSize === 'All') return filteredVoidedOrders;
+    const startIdx = (safeVoidsPage - 1) * pageSize;
+    return filteredVoidedOrders.slice(startIdx, startIdx + pageSize);
+  }, [filteredVoidedOrders, safeVoidsPage, pageSize]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
       {/* Top Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-slate-900 flex items-center flex-wrap gap-2.5">
             <span>Sales Transactions & Audit Log</span>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono font-bold">
-              {sales.length} Transactions
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-mono font-bold">
+              {sales.length.toLocaleString()} Transactions
             </span>
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Complete immutable ledger of all counter sales, payment modes, manager discount authorizations, and customer returns.
           </p>
         </div>
 
-        <div className="flex items-center space-x-2 flex-wrap gap-y-2">
-          <div className="flex items-center space-x-2 bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+        <div className="flex items-center flex-wrap gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
             <button
+              type="button"
               onClick={() => setActiveTab('sales')}
-              className={`px-3 py-1.5 rounded-md transition-all ${
+              className={`px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                 activeTab === 'sales'
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-white text-slate-900 font-bold shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Sales Log ({sales.length})
+              Sales Log ({sales.length.toLocaleString()})
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('refunds')}
-              className={`px-3 py-1.5 rounded-md transition-all ${
+              className={`px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                 activeTab === 'refunds'
-                  ? 'bg-white text-rose-700 shadow-xs'
+                  ? 'bg-white text-rose-700 font-bold shadow-xs'
                   : 'text-slate-600 hover:text-rose-700'
               }`}
             >
               Refunds & Returns ({refunds.length})
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('voided')}
-              className={`px-3 py-1.5 rounded-md transition-all flex items-center space-x-1.5 ${
+              className={`px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === 'voided'
                   ? 'bg-white text-rose-700 shadow-xs font-bold'
                   : 'text-slate-600 hover:text-rose-700'
@@ -198,7 +368,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
             >
               <span>Voided Orders</span>
               {voidedOrders.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 text-[10px] font-mono font-bold">
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-mono font-bold">
                   {voidedOrders.length}
                 </span>
               )}
@@ -206,15 +376,18 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
           </div>
 
           {['Manager', 'Admin', 'Super Admin'].includes(activeStaff.role) && (
-            <button
-              type="button"
-              onClick={openMigrationModal}
-              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-              title="Import Legacy / Third-Party Sales Data into SQLite"
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>Import Legacy Sales</span>
-            </button>
+            <>
+              <div className="hidden sm:block h-6 w-px bg-slate-200" />
+              <button
+                type="button"
+                onClick={openMigrationModal}
+                className="h-9 inline-flex items-center gap-2 px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                title="Import Legacy / Third-Party Sales Data into SQLite"
+              >
+                <Database className="w-4 h-4 text-indigo-600" />
+                <span>Import Legacy Sales</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -255,8 +428,8 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 text-xs">
           
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -346,16 +519,16 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {filteredSales.length === 0 ? (
+                {paginatedSales.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="py-12 text-center text-slate-400">
-                      No sales records found matching filter.
+                      {isLoadingPage ? 'Loading sales page from SQLite...' : 'No sales records found matching filter.'}
                     </td>
                   </tr>
                 ) : (
-                  filteredSales.map(tx => {
-                    const customer = customers.find(c => c.customer_id === tx.customer_id);
-                    const staff = employees.find(e => e.staff_id === tx.staff_id);
+                  paginatedSales.map(tx => {
+                    const customer = customerMap.get(tx.customer_id);
+                    const staff = staffMap.get(tx.staff_id);
 
                     return (
                       <tr key={tx.transaction_id} className="hover:bg-slate-50 transition-colors">
@@ -364,7 +537,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                           <div className="font-mono font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                             <span>{tx.transaction_id}</span>
                             {tx.is_historical_import && (
-                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 border border-indigo-200" title={`Historical Migration Batch: ${tx.migration_batch_id || 'Legacy Archive'}`}>
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200" title={`Historical Migration Batch: ${tx.migration_batch_id || 'Legacy Archive'}`}>
                                 📦 Migrated
                               </span>
                             )}
@@ -569,6 +742,62 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
               </tbody>
             </table>
           </div>
+
+          {/* Fast Pagination Control Footer */}
+          {totalSalesCount > 0 && (
+            <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+              <div className="flex items-center space-x-2">
+                <span>
+                  Showing <strong>{pageSize === 'All' ? 1 : (safeCurrentPage - 1) * pageSize + 1}</strong>–
+                  <strong>{pageSize === 'All' ? totalSalesCount : Math.min(safeCurrentPage * pageSize, totalSalesCount)}</strong> of{' '}
+                  <strong>{totalSalesCount.toLocaleString()}</strong> transactions
+                  {isLoadingPage && <span className="ml-2 text-emerald-600 font-semibold">Refreshing...</span>}
+                </span>
+                <span className="text-slate-300">|</span>
+                <label className="flex items-center space-x-1">
+                  <span>Rows:</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPageSize(val === 'All' ? 'All' : Number(val));
+                      setCurrentPage(1);
+                    }}
+                    className="px-2 py-1 bg-white border border-slate-300 rounded font-semibold text-slate-800"
+                  >
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                    <option value={250}>250</option>
+                    <option value="All">All</option>
+                  </select>
+                </label>
+              </div>
+
+              {pageSize !== 'All' && totalPages > 1 && (
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage <= 1}
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    ← Prev
+                  </button>
+                  <span className="px-2 font-mono font-bold text-slate-800">
+                    Page {safeCurrentPage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage >= totalPages}
+                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                    className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -593,22 +822,22 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {refunds.length === 0 ? (
+                {paginatedRefunds.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="py-12 text-center text-slate-400">
-                      No customer refunds recorded.
+                      No customer refunds recorded matching filter.
                     </td>
                   </tr>
                 ) : (
-                  refunds.map(ref => {
-                    const staff = employees.find(e => e.staff_id === ref.staff_id);
-                    const authorizer = ref.authorized_by ? employees.find(e => e.staff_id === ref.authorized_by) : null;
+                  paginatedRefunds.map(ref => {
+                    const staff = staffMap.get(ref.staff_id);
+                    const authorizer = ref.authorized_by ? staffMap.get(ref.authorized_by) : null;
                     return (
                       <tr key={ref.refund_id} className="hover:bg-rose-50/20 transition-colors">
                         <td className="py-3 px-4 font-mono font-bold text-rose-700">
                           <div>{ref.refund_id}</div>
                           {ref.is_full_refund && (
-                            <span className="inline-block mt-0.5 px-1.5 py-0.2 text-[9px] font-bold uppercase rounded bg-rose-100 text-rose-800 border border-rose-200">
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-rose-100 text-rose-800 border border-rose-200">
                               Full Return
                             </span>
                           )}
@@ -620,7 +849,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                           {ref.date_time}
                         </td>
                         <td className="py-3 px-4 font-semibold text-slate-800">
-                          {customers.find(c => c.customer_id === ref.customer_id)?.full_name || ref.customer_id}
+                          {customerMap.get(ref.customer_id)?.full_name || ref.customer_id}
                         </td>
                         <td className="py-3 px-4">
                           {ref.items && ref.items.length > 0 ? (
@@ -684,6 +913,36 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
               </tbody>
             </table>
           </div>
+          {filteredRefunds.length > 0 && pageSize !== 'All' && refundsTotalPages > 1 && (
+            <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Showing <strong>{(safeRefundsPage - 1) * pageSize + 1}</strong>–
+                <strong>{Math.min(safeRefundsPage * pageSize, filteredRefunds.length)}</strong> of{' '}
+                <strong>{filteredRefunds.length.toLocaleString()}</strong> refunds
+              </span>
+              <div className="flex items-center space-x-1.5">
+                <button
+                  type="button"
+                  disabled={safeRefundsPage <= 1}
+                  onClick={() => setRefundsPage(p => Math.max(1, p - 1))}
+                  className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                >
+                  ← Prev
+                </button>
+                <span className="px-2 font-mono font-bold text-slate-800">
+                  Page {safeRefundsPage} of {refundsTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeRefundsPage >= refundsTotalPages}
+                  onClick={() => setRefundsPage(p => Math.min(refundsTotalPages, p + 1))}
+                  className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -782,31 +1041,14 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
-                  {voidedOrders.length === 0 ? (
+                  {paginatedVoidedOrders.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-12 text-center text-slate-400">
-                        No canceled or voided orders on record.
+                        No canceled or voided orders matching filter.
                       </td>
                     </tr>
                   ) : (
-                    voidedOrders
-                      .filter(v => {
-                        const s = search.toLowerCase();
-                        const matchesSearch = 
-                          v.void_id.toLowerCase().includes(s) ||
-                          v.order_label.toLowerCase().includes(s) ||
-                          v.customer_name.toLowerCase().includes(s) ||
-                          v.void_reason.toLowerCase().includes(s) ||
-                          v.items.some(i => i.item_name.toLowerCase().includes(s));
-                        
-                        let matchesReason = true;
-                        if (voidReasonFilter !== 'All') {
-                          matchesReason = v.void_reason.toLowerCase().includes(voidReasonFilter.toLowerCase());
-                        }
-
-                        return matchesSearch && matchesReason;
-                      })
-                      .map(v => (
+                    paginatedVoidedOrders.map(v => (
                         <tr key={v.void_id} className="hover:bg-rose-50/20 transition-colors">
                           <td className="py-3 px-4 font-mono font-bold text-rose-700">
                             {v.void_id}
@@ -869,6 +1111,36 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 </tbody>
               </table>
             </div>
+            {filteredVoidedOrders.length > 0 && pageSize !== 'All' && voidsTotalPages > 1 && (
+              <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  Showing <strong>{(safeVoidsPage - 1) * pageSize + 1}</strong>–
+                  <strong>{Math.min(safeVoidsPage * pageSize, filteredVoidedOrders.length)}</strong> of{' '}
+                  <strong>{filteredVoidedOrders.length.toLocaleString()}</strong> voided orders
+                </span>
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    disabled={safeVoidsPage <= 1}
+                    onClick={() => setVoidsPage(p => Math.max(1, p - 1))}
+                    className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    ← Prev
+                  </button>
+                  <span className="px-2 font-mono font-bold text-slate-800">
+                    Page {safeVoidsPage} of {voidsTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeVoidsPage >= voidsTotalPages}
+                    onClick={() => setVoidsPage(p => Math.min(voidsTotalPages, p + 1))}
+                    className="px-3 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

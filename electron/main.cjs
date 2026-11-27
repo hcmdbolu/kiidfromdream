@@ -248,6 +248,36 @@ ipcMain.handle('print-receipt', async (event, options = {}) => {
   });
 });
 
+// Native Save Report / Document as PDF Soft Copy
+ipcMain.handle('save-pdf', async (_event, options = {}) => {
+  if (!mainWindow) return { success: false, error: 'No active application window' };
+  try {
+    const pdfBuffer = await mainWindow.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      landscape: Boolean(options.landscape),
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+    });
+
+    const defaultName = options.filename || `smartsales_report_${new Date().toISOString().slice(0, 10)}.pdf`;
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Download Report as PDF (Soft Copy)',
+      defaultPath: defaultName,
+      filters: [{ name: 'PDF Document (*.pdf)', extensions: ['pdf'] }],
+    });
+
+    if (canceled || !filePath) {
+      return { canceled: true };
+    }
+
+    fs.writeFileSync(filePath, pdfBuffer);
+    return { success: true, filePath };
+  } catch (err) {
+    console.error('[ELECTRON] save-pdf error:', err);
+    return { success: false, error: err.message };
+  }
+});
+
 ipcMain.handle('toggle-fullscreen', () => {
   if (!mainWindow) return false;
   const isFullScreen = mainWindow.isFullScreen();

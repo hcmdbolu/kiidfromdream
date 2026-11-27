@@ -5,7 +5,21 @@
 }
 
 @media print {
-  body:not(.printing-report):not(.printing-customers-directory):not(.printing-suppliers-directory):not(.printing-inventory-stock):not(.printing-inventory-expired) * {
+  body:not(:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  )) * {
     visibility: hidden;
   }
   #printable-receipt, #printable-receipt * {
@@ -37,112 +51,197 @@
     font-size: 10px;
   }
 
-  /* Clean multi-page executive & sales report printing */
-  body.printing-report,
-  body.printing-report html,
-  body.printing-report #root,
-  body.printing-report .h-screen,
-  body.printing-report main {
+  /* Shared multi-page A4 print & PDF reset for all report modes */
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ),
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) :is(html, #root, .h-screen, main) {
     height: auto !important;
     min-height: 0 !important;
     overflow: visible !important;
     background: white !important;
   }
-  body.printing-report aside,
-  body.printing-report header,
-  body.printing-report .no-print {
+
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) :is(aside, header, .no-print) {
     display: none !important;
   }
-  body.printing-report #printable-daily-report {
-    position: static !important;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 16px !important;
-    border: none !important;
-    box-shadow: none !important;
-    background: white !important;
-    color: black !important;
-  }
-  body.printing-report table {
+
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) table {
     width: 100%;
     border-collapse: collapse;
   }
-  body.printing-report thead {
+
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) thead {
     display: table-header-group;
   }
-  body.printing-report tr,
-  body.printing-customers-directory tr,
-  body.printing-suppliers-directory tr,
-  body.printing-inventory-stock tr,
-  body.printing-inventory-expired tr {
+
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) tfoot {
+    display: table-footer-group;
+  }
+
+  body:is(
+    .printing-report,
+    .printing-profitability-matrix,
+    .printing-customers-directory,
+    .printing-statement-of-account,
+    .printing-repayment-slip,
+    .printing-suppliers-directory,
+    .printing-grn-document,
+    .printing-inventory-stock,
+    .printing-inventory-expired,
+    .printing-cycle-count-report,
+    .printing-cycle-count-slip,
+    .printing-stock-count-sheet,
+    .printing-exec-discrepancy
+  ) tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  /* Multi-page directory & inventory print modes */
-  body.printing-customers-directory,
-  body.printing-customers-directory html,
-  body.printing-customers-directory #root,
-  body.printing-customers-directory .h-screen,
-  body.printing-customers-directory main,
-  body.printing-suppliers-directory,
-  body.printing-suppliers-directory html,
-  body.printing-suppliers-directory #root,
-  body.printing-suppliers-directory .h-screen,
-  body.printing-suppliers-directory main,
-  body.printing-inventory-stock,
-  body.printing-inventory-stock html,
-  body.printing-inventory-stock #root,
-  body.printing-inventory-stock .h-screen,
-  body.printing-inventory-stock main,
-  body.printing-inventory-expired,
-  body.printing-inventory-expired html,
-  body.printing-inventory-expired #root,
-  body.printing-inventory-expired .h-screen,
-  body.printing-inventory-expired main {
-    height: auto !important;
-    min-height: 0 !important;
-    overflow: visible !important;
-    background: white !important;
-  }
-
-  body.printing-customers-directory aside,
-  body.printing-customers-directory header,
-  body.printing-customers-directory .no-print,
+  /* Isolate each specific printable container */
+  body.printing-report .max-w-7xl > *:not(#printable-daily-report),
+  body.printing-profitability-matrix .max-w-7xl > *:not(#printable-profitability-matrix),
   body.printing-customers-directory .max-w-7xl > *:not(#printable-customers-directory),
-  body.printing-suppliers-directory aside,
-  body.printing-suppliers-directory header,
-  body.printing-suppliers-directory .no-print,
+  body.printing-statement-of-account .max-w-7xl > *:not(#printable-statement-of-account),
+  body.printing-repayment-slip .max-w-7xl > *:not(#printable-repayment-slip),
   body.printing-suppliers-directory .max-w-7xl > *:not(#printable-suppliers-directory),
-  body.printing-inventory-stock aside,
-  body.printing-inventory-stock header,
-  body.printing-inventory-stock .no-print,
+  body.printing-grn-document .max-w-7xl > *:not(.grn-modal-wrapper),
   body.printing-inventory-stock .max-w-7xl > *:not(#printable-inventory-stock),
-  body.printing-inventory-expired aside,
-  body.printing-inventory-expired header,
-  body.printing-inventory-expired .no-print,
-  body.printing-inventory-expired .max-w-7xl > *:not(#printable-inventory-expired) {
+  body.printing-inventory-expired .max-w-7xl > *:not(#printable-inventory-expired),
+  body.printing-cycle-count-report .max-w-7xl > *:not(#printable-cycle-count-report),
+  body.printing-cycle-count-slip .max-w-7xl > *:not(#printable-cycle-count-slip),
+  body.printing-stock-count-sheet .max-w-7xl > *:not(#printable-stock-count-sheet),
+  body.printing-exec-discrepancy .max-w-7xl > *:not(#printable-exec-discrepancy) {
     display: none !important;
   }
 
+  body.printing-cycle-count-slip .cycle-slip-modal-wrapper {
+    position: static !important;
+    background: white !important;
+    padding: 0 !important;
+  }
+
+  body.printing-cycle-count-slip main:not(:has(#printable-cycle-count-slip)) {
+    display: none !important;
+  }
+
+  body.printing-grn-document .grn-modal-wrapper,
+  body.printing-grn-document .grn-modal-card {
+    position: static !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: white !important;
+    overflow: visible !important;
+  }
+
+  body.printing-report #printable-daily-report,
+  body.printing-profitability-matrix #printable-profitability-matrix,
   body.printing-customers-directory #printable-customers-directory,
+  body.printing-statement-of-account #printable-statement-of-account,
+  body.printing-repayment-slip #printable-repayment-slip,
   body.printing-suppliers-directory #printable-suppliers-directory,
+  body.printing-grn-document #printable-grn-document,
   body.printing-inventory-stock #printable-inventory-stock,
-  body.printing-inventory-expired #printable-inventory-expired {
+  body.printing-inventory-expired #printable-inventory-expired,
+  body.printing-cycle-count-report #printable-cycle-count-report,
+  body.printing-cycle-count-slip #printable-cycle-count-slip,
+  body.printing-stock-count-sheet #printable-stock-count-sheet,
+  body.printing-exec-discrepancy #printable-exec-discrepancy {
     display: block !important;
     position: static !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 12px !important;
+    border: none !important;
+    box-shadow: none !important;
     background: white !important;
     color: black !important;
-  }
-
-  body.printing-customers-directory thead,
-  body.printing-suppliers-directory thead,
-  body.printing-inventory-stock thead,
-  body.printing-inventory-expired thead {
-    display: table-header-group;
   }
 }
 

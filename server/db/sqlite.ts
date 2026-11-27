@@ -132,6 +132,7 @@ export const DEFAULT_CATEGORIES = [
 export class PosDatabase {
   private db: DatabaseSync;
   private dbPath: string;
+  private suppressVersionTouch = false;
 
   constructor(dataDir?: string) {
     const defaultDataDir = process.env.POS_DATA_DIR || (
@@ -153,6 +154,8 @@ export class PosDatabase {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA cache_size = -16000;');
 
     this.createDailyBackup(resolvedDataDir);
     this.initSchema();
@@ -452,6 +455,10 @@ export class PosDatabase {
       CREATE INDEX IF NOT EXISTS idx_sales_timestamp ON sales(timestamp);
       CREATE INDEX IF NOT EXISTS idx_sales_cashier ON sales(cashier_id);
       CREATE INDEX IF NOT EXISTS idx_sales_terminal ON sales(pos_terminal_id);
+      CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales(customer_id);
+      CREATE INDEX IF NOT EXISTS idx_sales_payment ON sales(payment_method);
+      CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status);
+      CREATE INDEX IF NOT EXISTS idx_sales_invoice ON sales(invoice_number);
 
       CREATE TABLE IF NOT EXISTS refunds (
         refund_id TEXT PRIMARY KEY,
@@ -463,6 +470,7 @@ export class PosDatabase {
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_refunds_orig_tx ON refunds(original_transaction_id);
+      CREATE INDEX IF NOT EXISTS idx_refunds_date ON refunds(date_time);
 
       CREATE TABLE IF NOT EXISTS audit_logs (
         id TEXT PRIMARY KEY,
@@ -482,6 +490,8 @@ export class PosDatabase {
         item_sn TEXT,
         data TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_cycle_counts_date ON cycle_counts(date_time);
+      CREATE INDEX IF NOT EXISTS idx_cycle_counts_item ON cycle_counts(item_sn);
 
       CREATE TABLE IF NOT EXISTS stock_transfers (
         transfer_id TEXT PRIMARY KEY,
@@ -504,6 +514,8 @@ export class PosDatabase {
         cashier_id TEXT,
         data TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_voided_date ON voided_orders(voided_at);
+      CREATE INDEX IF NOT EXISTS idx_voided_cashier ON voided_orders(cashier_id);
 
       CREATE TABLE IF NOT EXISTS pos_terminals (
         id TEXT PRIMARY KEY,
@@ -974,6 +986,9 @@ export class PosDatabase {
   }
 
   public touchVersion(): number {
+    if (this.suppressVersionTouch) {
+      return this.getMetadata().version || 1;
+    }
     const meta = this.getMetadata();
     meta.version = (meta.version || 0) + 1;
     meta.lastUpdated = new Date().toISOString();
@@ -986,7 +1001,7 @@ export class PosDatabase {
    */
   public getTable<T = any>(tableName: string): T[] {
     if (tableName === 'sales') {
-      const rows = this.db.prepare('SELECT timestamp, data FROM sales').all() as Array<{ timestamp: string; data: string }>;
+      const rows = this.db.prepare('SELECT timestamp, data FROM sales ORDER BY timestamp DESC, rowid DESC').all() as Array<{ timestamp: string; data: string }>;
       return rows.map(r => {
         try {
           const item = JSON.parse(r.data);
@@ -1004,7 +1019,7 @@ export class PosDatabase {
     }
 
     if (tableName === 'refunds') {
-      const rows = this.db.prepare('SELECT date_time, data FROM refunds').all() as Array<{ date_time: string; data: string }>;
+      const rows = this.db.prepare('SELECT date_time, data FROM refunds ORDER BY date_time DESC, rowid DESC').all() as Array<{ date_time: string; data: string }>;
       return rows.map(r => {
         try {
           const item = JSON.parse(r.data);
@@ -1039,6 +1054,30 @@ export class PosDatabase {
           if (item.category === 'REFUNDS') item.category = 'Refunds';
           if (item.category === 'CUSTOMERS') item.category = 'Customer';
           return item as T;
+        } catch {
+          return null as any;
+        }
+      }).filter(Boolean);
+    }
+
+    if (tableName === 'cycle_counts') {
+      const ccRows = this.db.prepare('SELECT date_time, data FROM cycle_counts ORDER BY date_time DESC, rowid DESC').all() as Array<{ date_time: string; data: string }>;
+      return ccRows.map(r => {
+        try {
+          const item = JSON.parse(r.data);
+          if (!item.date_time && r.date_time) item.date_time = r.date_time;
+          return item as T;
+        } catch {
+          return null as any;
+        }
+      }).filter(Boolean);
+    }
+
+    if (tableName === 'voided_orders') {
+      const vRows = this.db.prepare('SELECT data FROM voided_orders ORDER BY voided_at DESC, rowid DESC').all() as Array<{ data: string }>;
+      return vRows.map(r => {
+        try {
+          return JSON.parse(r.data) as T;
         } catch {
           return null as any;
         }
@@ -1710,12 +1749,12 @@ export class PosDatabase {
     const params: any[] = [];
 
     if (filters?.startDate) {
-      conditions.push('substr(timestamp, 1, 10) >= ?');
+      conditions.push('timestamp >= ?');
       params.push(filters.startDate);
     }
     if (filters?.endDate) {
-      conditions.push('substr(timestamp, 1, 10) <= ?');
-      params.push(filters.endDate);
+      conditions.push('timestamp <= ?');
+      params.push(`${filters.endDate}\uffff`);
     }
     if (filters?.paymentMethod && filters.paymentMethod !== 'All') {
       conditions.push('payment_method = ?');
@@ -1735,6 +1774,93 @@ export class PosDatabase {
         return null;
       }
     }).filter(Boolean);
+  }
+
+  /**
+   * High-speed paginated SQLite query for Sales & Void Log
+   */
+  public getSalesPaginated(options?: {
+    page?: number;
+    limit?: number;
+    startDate?: string;
+    endDate?: string;
+    paymentMethod?: string;
+    terminalId?: string;
+    cashierId?: string;
+    origin?: 'All' | 'Live' | 'Imported';
+    search?: string;
+  }): { sales: any[]; total: number; page: number; limit: number; totalPages: number } {
+    const page = Math.max(1, Number(options?.page) || 1);
+    const limit = Math.max(1, Math.min(500, Number(options?.limit) || 50));
+    const offset = (page - 1) * limit;
+
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    if (options?.startDate) {
+      conditions.push('timestamp >= ?');
+      params.push(options.startDate);
+    }
+    if (options?.endDate) {
+      conditions.push('timestamp <= ?');
+      params.push(`${options.endDate}\uffff`);
+    }
+    if (options?.cashierId && options.cashierId !== 'All') {
+      conditions.push('cashier_id = ?');
+      params.push(options.cashierId);
+    }
+    if (options?.paymentMethod && options.paymentMethod !== 'All') {
+      if (options.paymentMethod === 'Split Payment') {
+        conditions.push('(payment_method = ? OR data LIKE ?)');
+        params.push('Split Payment', '%"payment_splits":[{%');
+      } else if (options.paymentMethod === 'POS') {
+        conditions.push("(payment_method IN ('POS', 'Debit/Credit Card') OR data LIKE ? OR data LIKE ?)");
+        params.push('%"method":"POS"%', '%"method":"Debit/Credit Card"%');
+      } else if (options.paymentMethod === 'Cash' || options.paymentMethod === 'Bank Transfer') {
+        conditions.push('(payment_method = ? OR data LIKE ?)');
+        params.push(options.paymentMethod, `%"method":"${options.paymentMethod}"%`);
+      } else {
+        conditions.push('payment_method = ?');
+        params.push(options.paymentMethod);
+      }
+    }
+    if (options?.terminalId && options.terminalId !== 'All') {
+      conditions.push('(pos_terminal_id = ? OR data LIKE ?)');
+      params.push(options.terminalId, `%"pos_terminal_id":"${options.terminalId}"%`);
+    }
+    if (options?.origin === 'Live') {
+      conditions.push('(data NOT LIKE ?)');
+      params.push('%"is_historical_import":true%');
+    } else if (options?.origin === 'Imported') {
+      conditions.push('(data LIKE ?)');
+      params.push('%"is_historical_import":true%');
+    }
+    if (options?.search && options.search.trim()) {
+      const pattern = `%${options.search.trim()}%`;
+      conditions.push('(transaction_id LIKE ? OR invoice_number LIKE ? OR customer_id LIKE ? OR data LIKE ?)');
+      params.push(pattern, pattern, pattern, pattern);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const countRow = this.db.prepare(`SELECT COUNT(*) as total FROM sales ${whereClause}`).get(...params) as { total: number };
+    const total = countRow?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const safeOffset = (safePage - 1) * limit;
+
+    const rows = this.db.prepare(`SELECT timestamp, data FROM sales ${whereClause} ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?`).all(...params, limit, safeOffset) as Array<{ timestamp: string; data: string }>;
+    const sales = rows.map(r => {
+      try {
+        const item = JSON.parse(r.data);
+        if (!item.date_time && r.timestamp) item.date_time = r.timestamp;
+        if (!item.timestamp && (item.date_time || r.timestamp)) item.timestamp = item.date_time || r.timestamp;
+        return item;
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+
+    return { sales, total, page: safePage, limit, totalPages };
   }
 
   /**
@@ -2342,6 +2468,134 @@ export class PosDatabase {
   }
 
   /**
+   * Query cycle counts sorted by date_time DESC with optional date & variance filters
+   */
+  public getCycleCounts(filters?: {
+    startDate?: string;
+    endDate?: string;
+    varianceType?: 'ALL' | 'DISCREPANCY' | 'SHORTAGE' | 'SURPLUS' | 'MATCH' | 'RECONCILED';
+    search?: string;
+  }): any[] {
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    if (filters?.startDate) {
+      conditions.push('date_time >= ?');
+      params.push(filters.startDate);
+    }
+    if (filters?.endDate) {
+      conditions.push('date_time <= ?');
+      params.push(`${filters.endDate}\uffff`);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.db.prepare(`SELECT date_time, data FROM cycle_counts ${whereClause} ORDER BY date_time DESC, rowid DESC`).all(...params) as Array<{ date_time: string; data: string }>;
+    let records = rows.map(r => {
+      try {
+        const item = JSON.parse(r.data);
+        if (!item.date_time && r.date_time) item.date_time = r.date_time;
+        return item;
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+
+    if (filters?.varianceType && filters.varianceType !== 'ALL') {
+      records = records.filter(c => {
+        const diff = Number(c.discrepancy) || 0;
+        if (filters.varianceType === 'DISCREPANCY') return diff !== 0;
+        if (filters.varianceType === 'SHORTAGE') return diff < 0;
+        if (filters.varianceType === 'SURPLUS') return diff > 0;
+        if (filters.varianceType === 'MATCH') return diff === 0;
+        if (filters.varianceType === 'RECONCILED') return Boolean(c.adjusted);
+        return true;
+      });
+    }
+
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      records = records.filter(c =>
+        String(c.count_id || '').toLowerCase().includes(q) ||
+        String(c.item_sn || '').toLowerCase().includes(q) ||
+        String(c.item_name || '').toLowerCase().includes(q) ||
+        String(c.staff_name || '').toLowerCase().includes(q) ||
+        String(c.reason || '').toLowerCase().includes(q)
+      );
+    }
+
+    return records;
+  }
+
+  /**
+   * Atomically record a batch of physical stock counts & reconcile products in one SQLite WAL transaction
+   */
+  public recordBatchCycleCounts(countRecords: any[], adjustStock: boolean) {
+    if (!Array.isArray(countRecords) || countRecords.length === 0) return;
+
+    const runTransaction = this.transaction(() => {
+      this.suppressVersionTouch = true;
+      try {
+        let discrepancyCount = 0;
+        let totalVarianceCost = 0;
+        for (const rec of countRecords) {
+          const id = rec.count_id || `CC-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+          rec.count_id = id;
+          const effectiveDate = rec.date_time || new Date().toISOString();
+          rec.date_time = effectiveDate;
+
+          const countedQty = Number(rec.counted_qty ?? rec.counted_quantity ?? 0);
+          const systemQty = Number(rec.system_qty ?? 0);
+          const variance = Math.round((countedQty - systemQty) * 1000) / 1000;
+          rec.counted_qty = countedQty;
+          rec.discrepancy = variance;
+          rec.abs_discrepancy = Math.abs(variance);
+
+          if (variance !== 0) discrepancyCount++;
+          totalVarianceCost += Number(rec.variance_cost || 0);
+
+          this.addCycleCount(rec);
+
+          if (adjustStock && rec.item_sn) {
+            const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(rec.item_sn) as { data: string } | undefined;
+            if (prodRow) {
+              const prod = JSON.parse(prodRow.data);
+              prod.quantity = Math.max(0, countedQty);
+              this.db.prepare('UPDATE products SET quantity = ?, data = ? WHERE item_sn = ?')
+                .run(prod.quantity, JSON.stringify(prod), rec.item_sn);
+            }
+          }
+        }
+
+        const first = countRecords[0];
+        this.addAuditLog({
+          id: `AUD-CC-BATCH-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          timestamp: first.date_time || new Date().toISOString(),
+          user_id: first.staff_id || 'SUPERVISOR',
+          staff_id: first.staff_id || 'SUPERVISOR',
+          staff_name: first.staff_name || 'Supervisor',
+          role: first.role || 'Supervisor',
+          category: 'CycleCount',
+          action: 'CYCLE_COUNT_RECONCILED',
+          severity: discrepancyCount > 0 ? 'WARNING' : 'INFO',
+          details: `Batch Physical Stocktake completed (${countRecords.length} items counted, ${discrepancyCount} discrepancies found, net cost impact: ₦${Math.round(totalVarianceCost).toLocaleString()}). Stock reconciled: ${adjustStock ? 'YES' : 'NO'}. Inspector: ${first.staff_name || 'Supervisor'}.`,
+          metadata: {
+            batchSize: countRecords.length,
+            discrepancyCount,
+            totalVarianceCost: Math.round(totalVarianceCost),
+            adjustStock,
+          },
+        });
+      } finally {
+        this.suppressVersionTouch = false;
+      }
+    });
+
+    runTransaction();
+    this.touchVersion();
+    this.checkpoint('PASSIVE');
+  }
+
+  /**
    * Add stock transfer
    */
   public addStockTransfer(st: any) {
@@ -2902,7 +3156,7 @@ export class PosDatabase {
   /**
    * Returns a complete centralized snapshot of all tables
    */
-  public getSnapshot(): any {
+  public getSnapshot(options?: { auditLogLimit?: number }): any {
     const meta = this.getMetadata();
     return {
       version: meta.version,
@@ -2914,7 +3168,9 @@ export class PosDatabase {
       purchaseOrders: this.getTable('purchase_orders'),
       sales: this.getTable('sales'),
       refunds: this.getTable('refunds'),
-      auditLogs: this.getTable('audit_logs'),
+      auditLogs: options?.auditLogLimit
+        ? this.getAuditLogs({ limit: options.auditLogLimit })
+        : this.getTable('audit_logs'),
       cycleCounts: this.getTable('cycle_counts'),
       stockTransfers: this.getTable('stock_transfers'),
       parkedOrders: this.getParkedOrders(),
@@ -2972,6 +3228,8 @@ export class PosDatabase {
    */
   public importSnapshot(snapshot: any) {
     const importTx = this.transaction(() => {
+      this.suppressVersionTouch = true;
+      try {
       if (Array.isArray(snapshot.products)) {
         this.syncProducts(snapshot.products);
       }
@@ -3051,6 +3309,9 @@ export class PosDatabase {
       }
       if (Array.isArray(snapshot.discountRules)) {
         this.syncDiscountRules(snapshot.discountRules);
+      }
+      } finally {
+        this.suppressVersionTouch = false;
       }
     });
 

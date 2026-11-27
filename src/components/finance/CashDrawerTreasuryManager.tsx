@@ -453,54 +453,51 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
   };
 
   return (
-    <div className="p-4 md:p-6 space-y-6 max-w-7xl mx-auto">
+    <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Header Row */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center space-x-2.5">
-            <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-600/20">
-              <Banknote className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl md:text-2xl font-black text-slate-900 tracking-tight flex items-center space-x-2">
-                <span>Cash Drawer & Treasury / Bank Management</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                  Unified Module
-                </span>
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Centralized financial management: track live till balances, commercial bank vaults, POS terminal collections, and authorize bidirectional fund transfers with SQLite WAL audit persistence.
-              </p>
-            </div>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-600/20 shrink-0 mt-0.5">
+            <Banknote className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center flex-wrap gap-2.5">
+              <span>Cash Drawer & Treasury / Bank Management</span>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                Unified Module
+              </span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Track live till balances, commercial bank vaults, POS terminal collections, and authorize bidirectional fund transfers.
+            </p>
           </div>
         </div>
 
-        {/* Primary Action Buttons */}
-        <div className="flex items-center flex-wrap gap-2">
-          {/* Add Bank or POS Device */}
+        {/* Clean Hierarchical Action Buttons */}
+        <div className="flex items-center flex-wrap gap-3 shrink-0">
           <button
             type="button"
             onClick={() => handleOpenAddTerminalModal('BANK_TRANSFER_ACCOUNT')}
-            className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-all shadow-xs cursor-pointer active:scale-95"
+            className="h-9 inline-flex items-center gap-2 px-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold text-xs transition-all shadow-xs cursor-pointer"
           >
-            <Plus className="w-4 h-4 text-emerald-400" />
+            <Plus className="w-4 h-4 text-emerald-600" />
             <span>Add Bank / POS</span>
           </button>
 
-          {/* Replenish Float Button */}
           <button
             type="button"
             onClick={() => {
               const eligibleCashier = employees.find(e => e.role === 'Cashier') || employees[0];
               if (eligibleCashier) handleOpenTransferModal(eligibleCashier, 'BANK_TO_POS');
             }}
-            className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-all shadow-sm shadow-blue-600/20 cursor-pointer active:scale-95"
+            className="h-9 inline-flex items-center gap-2 px-3.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-semibold text-xs transition-all shadow-xs cursor-pointer"
           >
-            <ArrowDownLeft className="w-4 h-4" />
-            <span>Replenish Cash Float</span>
+            <ArrowDownLeft className="w-4 h-4 text-blue-600" />
+            <span>Replenish Float</span>
           </button>
 
-          {/* Transfer Cash to Bank Button */}
+          <div className="hidden sm:block h-6 w-px bg-slate-200" />
+
           <button
             type="button"
             onClick={() => {
@@ -508,7 +505,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 employees.find(e => e.role === 'Cashier') || employees[0];
               if (eligibleCashier) handleOpenTransferModal(eligibleCashier, 'POS_TO_BANK');
             }}
-            className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-all shadow-sm shadow-emerald-600/20 cursor-pointer active:scale-95"
+            className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-all shadow-sm cursor-pointer"
           >
             <ArrowUpRight className="w-4 h-4" />
             <span>Clear Cash to Bank</span>
@@ -517,7 +514,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       </div>
 
       {/* KPI Stats Cards (Aware of Date Filter) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* Total Cash In Hand */}
         <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-xs flex flex-col justify-between hover:border-amber-300 transition-all">
           <div className="flex items-center justify-between text-slate-500">
@@ -594,71 +591,76 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
         </div>
       </div>
 
-      {/* Unified Date Range Engine & Tabs Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          {/* Navigation Tabs */}
-          <div className="flex items-center flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('drawers')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
-                activeTab === 'drawers'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <Wallet className="w-4 h-4 text-amber-400" />
-              <span>Cashier Drawers ({drawerSummaries.length})</span>
-              {stats.activeHoldingCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px]">
-                  {stats.activeHoldingCount} active
-                </span>
-              )}
-            </button>
+      {/* Unified Tabs & Date Range Control Card (Clean Two-Row Separation) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+        {/* Row 1: Module View Tabs */}
+        <div className="flex items-center flex-wrap gap-2.5 pb-4 border-b border-slate-100">
+          <button
+            type="button"
+            onClick={() => setActiveTab('drawers')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+              activeTab === 'drawers'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/70'
+            }`}
+          >
+            <Wallet className="w-4 h-4 text-amber-400" />
+            <span>Cashier Drawers ({drawerSummaries.length})</span>
+            {stats.activeHoldingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px] font-bold">
+                {stats.activeHoldingCount} active
+              </span>
+            )}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('terminals_banks')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
-                activeTab === 'terminals_banks'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <Building2 className="w-4 h-4 text-blue-400" />
-              <span>Bank Accounts & POS Terminals ({posTerminals.length})</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('terminals_banks')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+              activeTab === 'terminals_banks'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/70'
+            }`}
+          >
+            <Building2 className="w-4 h-4 text-blue-500" />
+            <span>Bank Accounts & POS Terminals ({posTerminals.length})</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('transfers')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
-                activeTab === 'transfers'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <FileText className="w-4 h-4 text-emerald-400" />
-              <span>Fund Transfer Audit Log ({filteredTransfers.length})</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('transfers')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+              activeTab === 'transfers'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/70'
+            }`}
+          >
+            <FileText className="w-4 h-4 text-emerald-500" />
+            <span>Fund Transfer Audit Log ({filteredTransfers.length})</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
-                activeTab === 'analytics'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <TrendingUp className="w-4 h-4 text-purple-400" />
-              <span>Treasury Analytics</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('analytics')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+              activeTab === 'analytics'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/70'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4 text-purple-500" />
+            <span>Treasury Analytics</span>
+          </button>
+        </div>
+
+        {/* Row 2: Dedicated Reconciliation Period Filter Strip */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+            <Calendar className="w-4 h-4 text-emerald-600" />
+            <span>Reconciliation Period:</span>
           </div>
 
-          {/* Date Range Chips */}
-          <div className="flex items-center flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
+          <div className="flex items-center flex-wrap gap-2 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
             {[
               { id: 'all', label: 'All Time' },
               { id: 'today', label: 'Today' },
@@ -669,8 +671,9 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
             ].map(chip => (
               <button
                 key={chip.id}
+                type="button"
                 onClick={() => setDateRange(chip.id as any)}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   dateRange === chip.id
                     ? 'bg-white text-slate-900 font-bold shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -731,7 +734,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {/* ========================================================================= */}
       {activeTab === 'drawers' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {drawerSummaries.map(summary => {
               const cashierStaff = employees.find(e => e.staff_id === summary.staff_id);
               const isHoldingCash = summary.current_cash_in_hand > 0;
@@ -843,7 +846,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                   </div>
 
                   {/* Actions for this Cashier */}
-                  <div className="mt-5 pt-3 border-t border-slate-100 flex items-center space-x-2">
+                  <div className="mt-5 pt-4 border-t border-slate-100 flex items-center gap-3">
                     <button
                       type="button"
                       onClick={() => cashierStaff && handleOpenTransferModal(cashierStaff, 'BANK_TO_POS')}
@@ -880,13 +883,14 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {activeTab === 'terminals_banks' && (
         <div className="space-y-4">
           {/* Sub-Filters & Controls */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200">
-            <div className="flex items-center space-x-2">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex items-center flex-wrap gap-2.5">
               {(['ALL', 'BANK_TRANSFER_ACCOUNT', 'POS_TERMINAL'] as const).map(type => (
                 <button
                   key={type}
+                  type="button"
                   onClick={() => setTerminalFilterType(type)}
-                  className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all ${
+                  className={`px-3.5 py-2 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                     terminalFilterType === type
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -899,31 +903,20 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               ))}
             </div>
 
-            <div className="flex items-center space-x-2">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search bank, account, TID..."
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                  className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 focus:bg-white focus:ring-1 focus:ring-slate-900 outline-none w-48 sm:w-64"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleOpenAddTerminalModal('BANK_TRANSFER_ACCOUNT')}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors flex items-center space-x-1 shadow-xs cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Account</span>
-              </button>
+            <div className="relative w-full lg:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search bank, account number, TID..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="w-full h-9 pl-10 pr-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 outline-none"
+              />
             </div>
           </div>
 
           {/* Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredLedgers.map(term => {
               const isBank = term.type === 'BANK_TRANSFER_ACCOUNT';
               const pColor = PROVIDER_COLORS[term.provider] || PROVIDER_COLORS.Other;
