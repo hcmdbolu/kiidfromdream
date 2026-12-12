@@ -206,6 +206,8 @@ export class PosDatabase {
       this.safeAddColumn('sales', 'status', "TEXT DEFAULT 'COMPLETED'");
       this.safeAddColumn('sales', 'is_historical_import', 'INTEGER DEFAULT 0');
       this.safeAddColumn('sales', 'migration_batch_id', 'TEXT');
+      this.safeAddColumn('sales', 'date_key', 'TEXT');
+      this.safeAddColumn('sales', 'sort_ts', 'INTEGER DEFAULT 0');
 
       // 3. Refunds table migrations
       this.safeAddColumn('refunds', 'payment_method', "TEXT DEFAULT 'Cash'");
@@ -279,10 +281,98 @@ export class PosDatabase {
         console.warn('[SQLITE] Non-fatal notice during v3.0 rebranding auto-sync:', e.message);
       }
 
+      // 10. Normalized date_key (YYYY-MM-DD) & sort_ts (epoch ms) indexes + backfill for sales
+      try {
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_sales_date_key ON sales(date_key);');
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_sales_sort_ts ON sales(sort_ts);');
+        const missing = this.db
+          .prepare("SELECT transaction_id, timestamp, data FROM sales WHERE date_key IS NULL OR date_key = '' OR sort_ts IS NULL OR sort_ts = 0")
+          .all() as Array<{ transaction_id: string; timestamp: string; data: string }>;
+        if (missing.length > 0) {
+          const updateStmt = this.db.prepare('UPDATE sales SET date_key = ?, sort_ts = ? WHERE transaction_id = ?');
+          this.transaction(() => {
+            for (const row of missing) {
+              let rawTs = row.timestamp;
+              if (!rawTs && row.data) {
+                try {
+                  const parsed = JSON.parse(row.data);
+                  rawTs = parsed.date_time || parsed.timestamp || '';
+                } catch {}
+              }
+              const { dateKey, sortTs } = this.parseDateMetadata(rawTs);
+              updateStmt.run(dateKey, sortTs, row.transaction_id);
+            }
+          })();
+          console.log(`[SQLITE] Backfilled normalized date_key & sort_ts for ${missing.length} sales records.`);
+        }
+      } catch (e: any) {
+        console.warn('[SQLITE] Non-fatal warning backfilling sales date_key:', e.message);
+      }
+
       console.log('[SQLITE] Automated schema migrations completed successfully.');
     } catch (err: any) {
       console.warn('[SQLITE] Non-fatal warning during schema auto-migration:', err.message);
     }
+  }
+
+  /**
+   * Parses mixed POS date strings (US "12/12/2026, 05:40 PM", UK "27/11/2026 14:30", or ISO "2026-12-12T...")
+   * into normalized YYYY-MM-DD date_key and numeric epoch sort_ts for indexed range queries & sorting.
+   */
+  private parseDateMetadata(rawDate?: string | null): { dateKey: string; sortTs: number } {
+    if (!rawDate || typeof rawDate !== 'string') return { dateKey: '', sortTs: 0 };
+    const trimmed = rawDate.trim();
+    if (!trimmed) return { dateKey: '', sortTs: 0 };
+
+    const pad = (n: number) => String(n).padStart(2, '0');
+
+    // 1. ISO format: YYYY-MM-DD[T| ]HH:mm...
+    const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?)?/i);
+    if (isoMatch) {
+      const y = parseInt(isoMatch[1], 10);
+      const m = parseInt(isoMatch[2], 10);
+      const d = parseInt(isoMatch[3], 10);
+      const dateKey = `${y}-${pad(m)}-${pad(d)}`;
+      const nativeParsed = Date.parse(trimmed);
+      if (!isNaN(nativeParsed)) {
+        return { dateKey, sortTs: nativeParsed };
+      }
+      let h = isoMatch[4] ? parseInt(isoMatch[4], 10) : 0;
+      const min = isoMatch[5] ? parseInt(isoMatch[5], 10) : 0;
+      const sec = isoMatch[6] ? parseInt(isoMatch[6], 10) : 0;
+      const ampm = isoMatch[7]?.toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return { dateKey, sortTs: new Date(y, m - 1, d, h, min, sec).getTime() || 0 };
+    }
+
+    // 2. Slash format: MM/DD/YYYY (live POS toLocaleString('en-US')) or DD/MM/YYYY (when part1 > 12)
+    const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+    if (slashMatch) {
+      const p1 = parseInt(slashMatch[1], 10);
+      const p2 = parseInt(slashMatch[2], 10);
+      const y = parseInt(slashMatch[3], 10);
+      const m = p1 > 12 ? p2 : p1;
+      const d = p1 > 12 ? p1 : p2;
+      let h = slashMatch[4] ? parseInt(slashMatch[4], 10) : 0;
+      const min = slashMatch[5] ? parseInt(slashMatch[5], 10) : 0;
+      const sec = slashMatch[6] ? parseInt(slashMatch[6], 10) : 0;
+      const ampm = slashMatch[7]?.toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      const dateKey = `${y}-${pad(m)}-${pad(d)}`;
+      const sortTs = new Date(y, m - 1, d, h, min, sec).getTime() || 0;
+      return { dateKey, sortTs };
+    }
+
+    // 3. Fallback native parser
+    const parsed = new Date(trimmed);
+    if (!isNaN(parsed.getTime())) {
+      const dateKey = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
+      return { dateKey, sortTs: parsed.getTime() };
+    }
+
+    return { dateKey: trimmed.split(/[\s,T]+/)[0] || '', sortTs: 0 };
   }
 
   /**
@@ -450,6 +540,8 @@ export class PosDatabase {
         final_amount REAL,
         payment_method TEXT,
         status TEXT,
+        date_key TEXT,
+        sort_ts INTEGER DEFAULT 0,
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_sales_timestamp ON sales(timestamp);
@@ -1001,7 +1093,7 @@ export class PosDatabase {
    */
   public getTable<T = any>(tableName: string): T[] {
     if (tableName === 'sales') {
-      const rows = this.db.prepare('SELECT timestamp, data FROM sales ORDER BY timestamp DESC, rowid DESC').all() as Array<{ timestamp: string; data: string }>;
+      const rows = this.db.prepare('SELECT timestamp, data FROM sales ORDER BY sort_ts DESC, rowid DESC').all() as Array<{ timestamp: string; data: string }>;
       return rows.map(r => {
         try {
           const item = JSON.parse(r.data);
@@ -1650,14 +1742,18 @@ export class PosDatabase {
       transaction.date_time = effectiveDate;
       transaction.timestamp = effectiveDate;
 
+      const { dateKey, sortTs } = this.parseDateMetadata(effectiveDate);
+
       // Insert sale record
       const stmt = this.db.prepare(`
         INSERT INTO sales (
           transaction_id, invoice_number, timestamp, cashier_id,
-          pos_terminal_id, customer_id, final_amount, payment_method, status, data
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          pos_terminal_id, customer_id, final_amount, payment_method, status, date_key, sort_ts, data
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(transaction_id) DO UPDATE SET
           status = excluded.status,
+          date_key = excluded.date_key,
+          sort_ts = excluded.sort_ts,
           data = excluded.data
       `);
 
@@ -1671,6 +1767,8 @@ export class PosDatabase {
         Number(transaction.final_amount) || 0,
         transaction.payment_method || 'Cash',
         transaction.status || 'Completed',
+        dateKey,
+        sortTs,
         JSON.stringify(transaction)
       );
 
@@ -1749,12 +1847,12 @@ export class PosDatabase {
     const params: any[] = [];
 
     if (filters?.startDate) {
-      conditions.push('timestamp >= ?');
-      params.push(filters.startDate);
+      conditions.push('date_key >= ?');
+      params.push(filters.startDate.slice(0, 10));
     }
     if (filters?.endDate) {
-      conditions.push('timestamp <= ?');
-      params.push(`${filters.endDate}\uffff`);
+      conditions.push('date_key <= ?');
+      params.push(filters.endDate.slice(0, 10));
     }
     if (filters?.paymentMethod && filters.paymentMethod !== 'All') {
       conditions.push('payment_method = ?');
@@ -1766,7 +1864,7 @@ export class PosDatabase {
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const rows = this.db.prepare(`SELECT data FROM sales ${whereClause} ORDER BY timestamp DESC, rowid DESC`).all(...params) as Array<{ data: string }>;
+    const rows = this.db.prepare(`SELECT data FROM sales ${whereClause} ORDER BY sort_ts DESC, rowid DESC`).all(...params) as Array<{ data: string }>;
     return rows.map((r) => {
       try {
         return JSON.parse(r.data);
@@ -1798,12 +1896,12 @@ export class PosDatabase {
     const params: any[] = [];
 
     if (options?.startDate) {
-      conditions.push('timestamp >= ?');
-      params.push(options.startDate);
+      conditions.push('date_key >= ?');
+      params.push(options.startDate.slice(0, 10));
     }
     if (options?.endDate) {
-      conditions.push('timestamp <= ?');
-      params.push(`${options.endDate}\uffff`);
+      conditions.push('date_key <= ?');
+      params.push(options.endDate.slice(0, 10));
     }
     if (options?.cashierId && options.cashierId !== 'All') {
       conditions.push('cashier_id = ?');
@@ -1848,7 +1946,7 @@ export class PosDatabase {
     const safePage = Math.min(page, totalPages);
     const safeOffset = (safePage - 1) * limit;
 
-    const rows = this.db.prepare(`SELECT timestamp, data FROM sales ${whereClause} ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?`).all(...params, limit, safeOffset) as Array<{ timestamp: string; data: string }>;
+    const rows = this.db.prepare(`SELECT timestamp, data FROM sales ${whereClause} ORDER BY sort_ts DESC, rowid DESC LIMIT ? OFFSET ?`).all(...params, limit, safeOffset) as Array<{ timestamp: string; data: string }>;
     const sales = rows.map(r => {
       try {
         const item = JSON.parse(r.data);
@@ -1871,11 +1969,13 @@ export class PosDatabase {
     transaction.date_time = effectiveDate;
     transaction.timestamp = effectiveDate;
 
+    const { dateKey, sortTs } = this.parseDateMetadata(effectiveDate);
+
     const stmt = this.db.prepare(`
       INSERT INTO sales (
         transaction_id, invoice_number, timestamp, cashier_id,
-        pos_terminal_id, customer_id, final_amount, payment_method, status, data
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        pos_terminal_id, customer_id, final_amount, payment_method, status, date_key, sort_ts, data
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(transaction_id) DO UPDATE SET
         invoice_number = excluded.invoice_number,
         timestamp = excluded.timestamp,
@@ -1885,6 +1985,8 @@ export class PosDatabase {
         final_amount = excluded.final_amount,
         payment_method = excluded.payment_method,
         status = excluded.status,
+        date_key = excluded.date_key,
+        sort_ts = excluded.sort_ts,
         data = excluded.data
     `);
 
@@ -1898,6 +2000,8 @@ export class PosDatabase {
       Number(transaction.final_amount) || 0,
       transaction.payment_method || 'Cash',
       transaction.status || 'Completed',
+      dateKey,
+      sortTs,
       JSON.stringify(transaction)
     );
   }
@@ -1957,8 +2061,8 @@ export class PosDatabase {
       const saleStmt = this.db.prepare(`
         INSERT INTO sales (
           transaction_id, invoice_number, timestamp, cashier_id,
-          pos_terminal_id, customer_id, final_amount, payment_method, status, data
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          pos_terminal_id, customer_id, final_amount, payment_method, status, date_key, sort_ts, data
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(transaction_id) DO UPDATE SET
           invoice_number = excluded.invoice_number,
           timestamp = excluded.timestamp,
@@ -1967,6 +2071,8 @@ export class PosDatabase {
           final_amount = excluded.final_amount,
           payment_method = excluded.payment_method,
           status = excluded.status,
+          date_key = excluded.date_key,
+          sort_ts = excluded.sort_ts,
           data = excluded.data
       `);
 
@@ -1975,6 +2081,7 @@ export class PosDatabase {
         sale.date_time = effectiveDate;
         sale.timestamp = effectiveDate;
         sale.is_historical_import = true;
+        const { dateKey, sortTs } = this.parseDateMetadata(effectiveDate);
 
         saleStmt.run(
           sale.transaction_id,
@@ -1986,6 +2093,8 @@ export class PosDatabase {
           Number(sale.final_amount) || 0,
           sale.payment_method || 'Cash',
           sale.status || 'Completed',
+          dateKey,
+          sortTs,
           JSON.stringify(sale)
         );
 

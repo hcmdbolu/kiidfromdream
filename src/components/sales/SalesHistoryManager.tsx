@@ -105,7 +105,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return `${y}-${m}-${day}`;
   };
 
-  const extractDateKey = (dateTimeStr?: string | null): string => {
+  const extractDateKey = (dateTimeStr?: string | null, preferDayFirst = false): string => {
     if (!dateTimeStr || typeof dateTimeStr !== 'string') return '';
     const trimmed = dateTimeStr.trim();
     if (!trimmed) return '';
@@ -123,6 +123,12 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
       if (part1 > 12) {
         return `${y}-${String(part2).padStart(2, '0')}-${String(part1).padStart(2, '0')}`;
       }
+      if (part2 > 12) {
+        return `${y}-${String(part1).padStart(2, '0')}-${String(part2).padStart(2, '0')}`;
+      }
+      if (preferDayFirst) {
+        return `${y}-${String(part2).padStart(2, '0')}-${String(part1).padStart(2, '0')}`;
+      }
       return `${y}-${String(part1).padStart(2, '0')}-${String(part2).padStart(2, '0')}`;
     }
 
@@ -134,6 +140,41 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     } catch {}
 
     return trimmed.split(/[\s,T]+/)[0] || '';
+  };
+
+  const getDateRangeBounds = (filter: string): { startDate: string; endDate: string } | null => {
+    if (!filter || filter === 'All') return null;
+    const now = new Date();
+    const todayKey = getLocalDateString(now);
+
+    if (filter === 'today') {
+      return { startDate: todayKey, endDate: todayKey };
+    }
+    if (filter === 'yesterday') {
+      const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      const yKey = getLocalDateString(y);
+      return { startDate: yKey, endDate: yKey };
+    }
+    if (filter === 'week') {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      return { startDate: getLocalDateString(start), endDate: todayKey };
+    }
+    if (filter === 'month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { startDate: getLocalDateString(start), endDate: todayKey };
+    }
+    return null;
+  };
+
+  const matchesDateRange = (
+    dateTimeStr: string | null | undefined,
+    range: { startDate: string; endDate: string } | null,
+    preferDayFirst = false
+  ): boolean => {
+    if (!range) return true;
+    const key = extractDateKey(dateTimeStr, preferDayFirst);
+    if (!key) return false;
+    return key >= range.startDate && key <= range.endDate;
   };
 
   // Fast SQLite-backed paginated sales query (avoids client-side scans on 10,000+ sales)
@@ -151,12 +192,15 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     if (terminalFilter !== 'All') params.set('terminalId', terminalFilter);
     if (originFilter !== 'All') params.set('origin', originFilter);
     if (debouncedSearch) params.set('search', debouncedSearch);
-    if (dateFilter === 'today') {
-      const todayKey = getLocalDateString(new Date());
-      params.set('startDate', todayKey);
-      params.set('endDate', todayKey);
+
+    const dateBounds = getDateRangeBounds(dateFilter);
+    if (dateBounds) {
+      params.set('startDate', dateBounds.startDate);
+      params.set('endDate', dateBounds.endDate);
     }
 
+    // Clear stale server cache immediately when querying a new filter so local filteredSales mirrors accurately while loading
+    setServerPageData(null);
     setIsLoadingPage(true);
     fetch(`/api/sales?${params.toString()}`, { signal: controller.signal })
       .then(res => (res.ok ? res.json() : null))
@@ -184,15 +228,14 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
   const filteredSales = useMemo(() => {
     if (activeTab !== 'sales') return [];
     const q = debouncedSearch.toLowerCase();
-    const todayKey = dateFilter === 'today' ? getLocalDateString(new Date()) : '';
+    const dateRange = getDateRangeBounds(dateFilter);
 
     return sales.filter(tx => {
       if (originFilter === 'Live' && tx.is_historical_import) return false;
       if (originFilter === 'Imported' && !tx.is_historical_import) return false;
 
-      if (dateFilter === 'today') {
-        const txDateKey = extractDateKey(tx.date_time || (tx as any).timestamp);
-        if (txDateKey !== todayKey) return false;
+      if (dateRange && !matchesDateRange(tx.date_time || (tx as any).timestamp, dateRange, false)) {
+        return false;
       }
 
       if (terminalFilter !== 'All') {
@@ -252,12 +295,16 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return filteredSales.slice(startIdx, startIdx + pageSize);
   }, [useServerSales, serverPageData, filteredSales, safeCurrentPage, pageSize]);
 
-  // Filtered & paginated Refunds (O(1) lookup + memoized)
+  // Filtered & paginated Refunds (O(1) lookup + date filter + memoized)
   const filteredRefunds = useMemo(() => {
     if (activeTab !== 'refunds') return [];
     const q = debouncedSearch.toLowerCase();
-    if (!q) return refunds;
+    const dateRange = getDateRangeBounds(dateFilter);
     return refunds.filter(ref => {
+      if (dateRange && !matchesDateRange(ref.date_time || (ref as any).timestamp, dateRange, false)) {
+        return false;
+      }
+      if (!q) return true;
       const custName = customerMap.get(ref.customer_id)?.full_name?.toLowerCase() || '';
       return (
         (ref.refund_id || '').toLowerCase().includes(q) ||
@@ -268,7 +315,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
         (ref.reason || '').toLowerCase().includes(q)
       );
     });
-  }, [activeTab, refunds, debouncedSearch, customerMap]);
+  }, [activeTab, refunds, debouncedSearch, dateFilter, customerMap]);
 
   const refundsTotalPages = useMemo(() => {
     if (pageSize === 'All' || filteredRefunds.length === 0) return 1;
@@ -283,11 +330,15 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return filteredRefunds.slice(startIdx, startIdx + pageSize);
   }, [filteredRefunds, safeRefundsPage, pageSize]);
 
-  // Filtered & paginated Voided Orders (memoized instead of inline filter)
+  // Filtered & paginated Voided Orders (memoized with date range support)
   const filteredVoidedOrders = useMemo(() => {
     if (activeTab !== 'voided') return [];
     const s = debouncedSearch.toLowerCase();
+    const dateRange = getDateRangeBounds(dateFilter);
     return voidedOrders.filter(v => {
+      if (dateRange && !matchesDateRange(v.date_time || (v as any).voided_at || (v as any).timestamp, dateRange, true)) {
+        return false;
+      }
       const matchesSearch = !s ||
         (v.void_id || '').toLowerCase().includes(s) ||
         (v.order_label || '').toLowerCase().includes(s) ||
@@ -301,7 +352,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
       }
       return matchesSearch && matchesReason;
     });
-  }, [activeTab, voidedOrders, debouncedSearch, voidReasonFilter]);
+  }, [activeTab, voidedOrders, debouncedSearch, dateFilter, voidReasonFilter]);
 
   const voidsTotalPages = useMemo(() => {
     if (pageSize === 'All' || filteredVoidedOrders.length === 0) return 1;
@@ -480,6 +531,9 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
             >
               <option value="All">All Dates</option>
               <option value="today">Today Only ({new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })})</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="week">Last 7 Days</option>
+              <option value="month">This Month ({new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })})</option>
             </select>
           </div>
 
@@ -953,20 +1007,20 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
               <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-                Total Voided Orders
+                {dateFilter !== 'All' ? 'Voided Orders (Filtered)' : 'Total Voided Orders'}
               </span>
               <div className="text-xl font-bold font-mono text-slate-900 mt-1">
-                {voidedOrders.length}
+                {filteredVoidedOrders.length}
               </div>
               <span className="text-[10px] text-slate-400 mt-0.5 block">Aborted walk-in checkouts</span>
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
               <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-                Total Aborted Value
+                {dateFilter !== 'All' ? 'Aborted Value (Filtered)' : 'Total Aborted Value'}
               </span>
               <div className="text-xl font-bold font-mono text-rose-600 mt-1">
-                ₦{voidedOrders.reduce((sum, v) => sum + v.total_amount, 0).toLocaleString()}
+                ₦{filteredVoidedOrders.reduce((sum, v) => sum + v.total_amount, 0).toLocaleString()}
               </div>
               <span className="text-[10px] text-slate-400 mt-0.5 block">Excluded from gross revenue</span>
             </div>
@@ -987,7 +1041,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 Top Abort Reason
               </span>
               <div className="text-sm font-bold text-slate-800 mt-1 truncate">
-                {voidedOrders.length > 0 ? voidedOrders[0].void_reason : 'None'}
+                {filteredVoidedOrders.length > 0 ? filteredVoidedOrders[0].void_reason : 'None'}
               </div>
               <span className="text-[10px] text-slate-400 mt-0.5 block">Logged in audit ledger</span>
             </div>

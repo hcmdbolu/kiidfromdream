@@ -33,6 +33,8 @@ import {
   Building2,
   Copy,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Download,
   Upload
@@ -51,11 +53,19 @@ export interface DebtAgingInfo {
   earliestUnpaidTxnId?: string;
 }
 
+export interface UnifiedLedgerLineItem {
+  item_name: string;
+  quantity_sold: number;
+  unit: string;
+  unit_price: number;
+  total_amount: number;
+}
+
 export interface UnifiedCustomerLedgerEntry {
   id: string;
   date_time: string;
   timestamp: number;
-  type: 'OPENING_BALANCE' | 'CREDIT_INVOICE' | 'DOWN_PAYMENT' | 'DEBT_REPAYMENT' | 'RETURN_CREDIT';
+  type: 'OPENING_BALANCE' | 'PAID_SALE' | 'CREDIT_INVOICE' | 'DOWN_PAYMENT' | 'DEBT_REPAYMENT' | 'RETURN_CREDIT' | 'SALE_REFUND';
   ref_number: string;
   description: string;
   channel: string;
@@ -64,9 +74,165 @@ export interface UnifiedCustomerLedgerEntry {
   debit: number;
   credit: number;
   running_balance: number;
+  items?: UnifiedLedgerLineItem[];
+  subtotal?: number;
+  discount_applied?: number;
+  discount_reason?: string;
+  amount_billed?: number;
+  amount_paid?: number;
+  refund_amount?: number;
+  is_credit_related?: boolean;
   sale_raw?: SaleTransaction;
   repayment_raw?: CustomerDebtRepayment;
+  refund_raw?: RefundRecord;
 }
+
+const parseLedgerTimestamp = (rawDate?: string | null): number => {
+  if (!rawDate || typeof rawDate !== 'string') return 0;
+  const trimmed = rawDate.trim();
+  if (!trimmed) return 0;
+
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?)?/i);
+  if (isoMatch) {
+    const nativeParsed = Date.parse(trimmed);
+    if (!isNaN(nativeParsed)) return nativeParsed;
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    let h = isoMatch[4] ? parseInt(isoMatch[4], 10) : 0;
+    const min = isoMatch[5] ? parseInt(isoMatch[5], 10) : 0;
+    const sec = isoMatch[6] ? parseInt(isoMatch[6], 10) : 0;
+    const ampm = isoMatch[7]?.toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    return new Date(y, m - 1, d, h, min, sec).getTime() || 0;
+  }
+
+  const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+  if (slashMatch) {
+    const p1 = parseInt(slashMatch[1], 10);
+    const p2 = parseInt(slashMatch[2], 10);
+    const y = parseInt(slashMatch[3], 10);
+    const m = p1 > 12 ? p2 : p1;
+    const d = p1 > 12 ? p1 : p2;
+    let h = slashMatch[4] ? parseInt(slashMatch[4], 10) : 0;
+    const min = slashMatch[5] ? parseInt(slashMatch[5], 10) : 0;
+    const sec = slashMatch[6] ? parseInt(slashMatch[6], 10) : 0;
+    const ampm = slashMatch[7]?.toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    return new Date(y, m - 1, d, h, min, sec).getTime() || 0;
+  }
+
+  const parsed = Date.parse(trimmed);
+  return isNaN(parsed) ? 0 : parsed;
+};
+
+const extractSaleLineItems = (sale: SaleTransaction): UnifiedLedgerLineItem[] => {
+  if (Array.isArray(sale.items) && sale.items.length > 0) {
+    return sale.items.map(it => {
+      const qty = Number(it.quantity_sold) || 0;
+      const unitPrice = Number(it.unit_price) || 0;
+      const lineTotal = Number(it.total_amount) || Math.round(qty * unitPrice * 100) / 100;
+      return {
+        item_name: it.item_name || 'Item',
+        quantity_sold: qty,
+        unit: String(it.unit || 'PCS'),
+        unit_price: unitPrice,
+        total_amount: lineTotal,
+      };
+    });
+  }
+  if (sale.item_name) {
+    const qty = Number(sale.quantity_sold) || 1;
+    const total = Number(sale.final_amount) || Number(sale.total_amount) || 0;
+    const unitPrice = Number(sale.unit_price) || (qty > 0 ? Math.round((total / qty) * 100) / 100 : total);
+    return [{
+      item_name: sale.item_name,
+      quantity_sold: qty,
+      unit: 'PCS',
+      unit_price: unitPrice,
+      total_amount: total,
+    }];
+  }
+  return [];
+};
+
+const extractRefundLineItems = (ref: RefundRecord): UnifiedLedgerLineItem[] => {
+  if (Array.isArray(ref.items) && ref.items.length > 0) {
+    return ref.items.map(it => {
+      const qty = Number(it.quantity_refunded) || 0;
+      const unitPrice = Number(it.unit_price) || 0;
+      const lineTotal = Number(it.refund_amount) || Math.round(qty * unitPrice * 100) / 100;
+      return {
+        item_name: it.item_name || 'Returned Item',
+        quantity_sold: qty,
+        unit: String(it.unit || 'PCS'),
+        unit_price: unitPrice,
+        total_amount: lineTotal,
+      };
+    });
+  }
+  if (ref.item_name) {
+    const qty = Number(ref.quantity_refunded) || 1;
+    const total = Number(ref.refund_amount) || 0;
+    return [{
+      item_name: ref.item_name,
+      quantity_sold: qty,
+      unit: 'PCS',
+      unit_price: qty > 0 ? Math.round((total / qty) * 100) / 100 : total,
+      total_amount: total,
+    }];
+  }
+  return [];
+};
+
+const formatPaidSaleChannel = (s: SaleTransaction): string => {
+  if (s.payment_method === 'Split Payment' && Array.isArray(s.payment_splits) && s.payment_splits.length > 0) {
+    return `Split: ${s.payment_splits.map(sp => `${sp.method} ₦${(Number(sp.amount) || 0).toLocaleString()}`).join(' + ')}`;
+  }
+  if (s.payment_method === 'POS' || s.payment_method === 'Debit/Credit Card') {
+    let details = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
+    if (s.payment_reference) details += ` (RRN: ${s.payment_reference})`;
+    return details;
+  }
+  if (s.payment_method === 'Bank Transfer') {
+    let details = s.bank_name ? `Bank: ${s.bank_name}` : 'Bank Transfer';
+    if (s.bank_account_number) details += ` (${s.bank_account_number})`;
+    if (s.payment_reference) details += ` (Ref: ${s.payment_reference})`;
+    return details;
+  }
+  if (s.payment_method === 'Cash') {
+    const tendered = Number(s.amount_paid) || 0;
+    const finalAmt = Number(s.final_amount) || 0;
+    const change = Number(s.change_due) || Math.max(0, tendered - finalAmt);
+    if (tendered > finalAmt && change > 0) {
+      return `Cash Drawer (Tendered ₦${tendered.toLocaleString()}, Change ₦${change.toLocaleString()})`;
+    }
+    return 'Cash Drawer (Paid in Full)';
+  }
+  return `${s.payment_method || 'Paid in Full'}${s.payment_reference ? ` (Ref: ${s.payment_reference})` : ''}`;
+};
+
+const getLedgerEntryTypeMeta = (type: UnifiedCustomerLedgerEntry['type']): { label: string; badgeClass: string } => {
+  switch (type) {
+    case 'PAID_SALE':
+      return { label: 'Paid Sale', badgeClass: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
+    case 'CREDIT_INVOICE':
+      return { label: 'Credit Sale', badgeClass: 'bg-blue-100 text-blue-800 border border-blue-200' };
+    case 'DOWN_PAYMENT':
+      return { label: 'Deposit', badgeClass: 'bg-purple-100 text-purple-800 border border-purple-200' };
+    case 'DEBT_REPAYMENT':
+      return { label: 'Repayment', badgeClass: 'bg-teal-100 text-teal-800 border border-teal-200' };
+    case 'RETURN_CREDIT':
+      return { label: 'Return Credit', badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200' };
+    case 'SALE_REFUND':
+      return { label: 'Refund', badgeClass: 'bg-rose-100 text-rose-800 border border-rose-200' };
+    case 'OPENING_BALANCE':
+    default:
+      return { label: 'Opening', badgeClass: 'bg-slate-200 text-slate-800 border border-slate-300' };
+  }
+};
 
 export const getCustomerDebtAging = (
   customer: Customer,
@@ -79,7 +245,7 @@ export const getCustomerDebtAging = (
   // Credit sales for this customer, sorted chronologically ascending
   const creditSales = allSales
     .filter(s => s.customer_id === customer.customer_id && s.payment_method === 'Credit / Pay Later')
-    .sort((a, b) => new Date(a.date_time).getTime() - new Date(b.date_time).getTime());
+    .sort((a, b) => parseLedgerTimestamp(a.date_time) - parseLedgerTimestamp(b.date_time));
 
   // Repayments for this customer
   const repayments = allRepayments
@@ -106,13 +272,13 @@ export const getCustomerDebtAging = (
 
   let diffDays = 0;
   if (earliestUnpaidDate) {
-    const invoiceTime = new Date(earliestUnpaidDate).getTime();
-    if (!isNaN(invoiceTime)) {
+    const invoiceTime = parseLedgerTimestamp(earliestUnpaidDate);
+    if (invoiceTime > 0) {
       diffDays = Math.max(0, Math.floor((Date.now() - invoiceTime) / (1000 * 60 * 60 * 24)));
     }
   } else if (customer.last_purchase_date) {
-    const lastTime = new Date(customer.last_purchase_date).getTime();
-    if (!isNaN(lastTime)) {
+    const lastTime = parseLedgerTimestamp(customer.last_purchase_date);
+    if (lastTime > 0) {
       diffDays = Math.max(0, Math.floor((Date.now() - lastTime) / (1000 * 60 * 60 * 24)));
     }
   }
@@ -168,80 +334,117 @@ export const buildCustomerUnifiedLedger = (
   customer: Customer,
   allSales: SaleTransaction[],
   allRepayments: CustomerDebtRepayment[],
-  allRefunds: RefundRecord[] = []
+  allRefunds: RefundRecord[] = [],
+  options?: { creditOnly?: boolean; staffNameMap?: Map<string, string> }
 ): UnifiedCustomerLedgerEntry[] => {
-  const creditSales = allSales.filter(s => s.customer_id === customer.customer_id && s.payment_method === 'Credit / Pay Later');
+  const creditOnly = Boolean(options?.creditOnly);
+  const resolveStaff = (id?: string) => (id && options?.staffNameMap?.get(id)) || id || '';
+
+  const customerAllSales = allSales.filter(s => s.customer_id === customer.customer_id);
+  const isCreditSaleFn = (s: SaleTransaction) =>
+    s.payment_method === 'Credit / Pay Later' || Number(s.credit_amount || 0) > 0;
+
   const repayments = allRepayments.filter(r => r.customer_id === customer.customer_id);
 
-  interface RawEvent {
-    id: string;
-    date_time: string;
-    timestamp: number;
-    type: 'OPENING_BALANCE' | 'CREDIT_INVOICE' | 'DOWN_PAYMENT' | 'DEBT_REPAYMENT' | 'RETURN_CREDIT';
-    ref_number: string;
-    description: string;
-    channel: string;
-    channel_details?: string;
-    staff_name?: string;
-    debit: number;
-    credit: number;
-    sale_raw?: SaleTransaction;
-    repayment_raw?: CustomerDebtRepayment;
-  }
-
+  type RawEvent = Omit<UnifiedCustomerLedgerEntry, 'running_balance'>;
   const events: RawEvent[] = [];
 
-  creditSales.forEach(s => {
-    const baseTime = new Date(s.date_time).getTime() || 0;
+  customerAllSales.forEach(s => {
+    const isCredit = isCreditSaleFn(s);
+    if (creditOnly && !isCredit) return;
 
-    // Invoice Gross Entry
-    events.push({
-      id: `INV-${s.transaction_id}`,
-      date_time: s.date_time,
-      timestamp: baseTime,
-      type: 'CREDIT_INVOICE',
-      ref_number: s.transaction_id,
-      description: `Credit Sale: ${s.items?.length || 1} item(s) purchased`,
-      channel: 'Credit / Pay Later',
-      channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}`,
-      staff_name: s.staff_id,
-      debit: Number(s.final_amount) || 0,
-      credit: 0,
-      sale_raw: s,
-    });
+    const baseTime = parseLedgerTimestamp(s.date_time || (s as any).timestamp);
+    const items = extractSaleLineItems(s);
+    const itemCount = items.length || 1;
+    const finalAmt = Number(s.final_amount) || 0;
+    const subAmt = Number(s.total_amount) || finalAmt;
+    const discAmt = Number(s.discount_applied) || 0;
+    const staffLabel = resolveStaff(s.staff_id);
 
-    // Down payment entry if deposited at checkout
-    const depAmt = Number(s.deposit_amount) || 0;
-    if (depAmt > 0) {
-      let channelDetails = 'Cash Drawer';
-      if (s.deposit_payment_method === 'POS') {
-        channelDetails = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
-        if (s.payment_reference) channelDetails += ` (RRN: ${s.payment_reference})`;
-      } else if (s.deposit_payment_method === 'Bank Transfer') {
-        channelDetails = s.bank_name ? `Bank: ${s.bank_name}` : 'Bank Transfer';
-        if (s.bank_account_number) channelDetails += ` (${s.bank_account_number})`;
-        if (s.payment_reference) channelDetails += ` (Ref: ${s.payment_reference})`;
-      }
-
+    if (isCredit) {
+      // Credit Invoice Gross Entry
       events.push({
-        id: `DEP-${s.transaction_id}`,
+        id: `INV-${s.transaction_id}`,
         date_time: s.date_time,
-        timestamp: baseTime + 1,
-        type: 'DOWN_PAYMENT',
-        ref_number: s.payment_reference || `DEP-${s.transaction_id}`,
-        description: `Counter Down Payment on ${s.transaction_id}`,
-        channel: s.deposit_payment_method || 'Cash',
-        channel_details: channelDetails,
-        staff_name: s.staff_id,
-        debit: 0,
-        credit: depAmt,
+        timestamp: baseTime,
+        type: 'CREDIT_INVOICE',
+        ref_number: s.transaction_id,
+        description: `Credit Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
+        channel: 'Credit / Pay Later',
+        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ₦${Number(s.deposit_amount).toLocaleString()} paid` : ' • ₦0 deposit'}`,
+        staff_name: staffLabel,
+        debit: finalAmt,
+        credit: 0,
+        items,
+        subtotal: subAmt,
+        discount_applied: discAmt,
+        discount_reason: s.discount_reason,
+        amount_billed: finalAmt,
+        amount_paid: Number(s.deposit_amount) || 0,
+        is_credit_related: true,
+        sale_raw: s,
+      });
+
+      // Down payment entry if deposited at checkout
+      const depAmt = Number(s.deposit_amount) || 0;
+      if (depAmt > 0) {
+        let channelDetails = 'Cash Drawer';
+        if (s.deposit_payment_method === 'POS') {
+          channelDetails = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
+          if (s.payment_reference) channelDetails += ` (RRN: ${s.payment_reference})`;
+        } else if (s.deposit_payment_method === 'Bank Transfer') {
+          channelDetails = s.bank_name ? `Bank: ${s.bank_name}` : 'Bank Transfer';
+          if (s.bank_account_number) channelDetails += ` (${s.bank_account_number})`;
+          if (s.payment_reference) channelDetails += ` (Ref: ${s.payment_reference})`;
+        }
+
+        events.push({
+          id: `DEP-${s.transaction_id}`,
+          date_time: s.date_time,
+          timestamp: baseTime + 1,
+          type: 'DOWN_PAYMENT',
+          ref_number: s.payment_reference || `DEP-${s.transaction_id}`,
+          description: `Counter Down Payment on ${s.transaction_id}`,
+          channel: String(s.deposit_payment_method || 'Cash'),
+          channel_details: channelDetails,
+          staff_name: staffLabel,
+          debit: 0,
+          credit: depAmt,
+          amount_billed: 0,
+          amount_paid: depAmt,
+          is_credit_related: true,
+          sale_raw: s,
+        });
+      }
+    } else {
+      // Paid-in-Full Sale (Cash, Bank Transfer, POS, Split Payment, etc.)
+      // Both debit = finalAmt (Amount Billed) and credit = finalAmt (Amount Paid) so running debt balance impact is ₦0.
+      events.push({
+        id: `SALE-${s.transaction_id}`,
+        date_time: s.date_time,
+        timestamp: baseTime,
+        type: 'PAID_SALE',
+        ref_number: s.transaction_id,
+        description: `${s.payment_method} Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
+        channel: s.payment_method,
+        channel_details: formatPaidSaleChannel(s),
+        staff_name: staffLabel,
+        debit: finalAmt,
+        credit: finalAmt,
+        items,
+        subtotal: subAmt,
+        discount_applied: discAmt,
+        discount_reason: s.discount_reason,
+        amount_billed: finalAmt,
+        amount_paid: finalAmt,
+        is_credit_related: false,
         sale_raw: s,
       });
     }
   });
 
   repayments.forEach(r => {
-    const repTime = new Date(r.date_time).getTime() || 0;
+    const repTime = parseLedgerTimestamp(r.date_time);
     let channelDetails = 'Cash Drawer';
     if (r.payment_method === 'POS') {
       channelDetails = r.pos_terminal_name ? `POS: ${r.pos_terminal_name}` : 'POS Terminal';
@@ -252,6 +455,7 @@ export const buildCustomerUnifiedLedger = (
       if (r.reference_number) channelDetails += ` (Ref: ${r.reference_number})`;
     }
 
+    const paid = Number(r.amount_paid) || 0;
     events.push({
       id: `REP-${r.repayment_id}`,
       date_time: r.date_time,
@@ -261,52 +465,80 @@ export const buildCustomerUnifiedLedger = (
       description: `Debt Settlement Receipt ${r.repayment_id}${r.notes ? ` (${r.notes})` : ''}`,
       channel: r.payment_method,
       channel_details: channelDetails,
-      staff_name: r.staff_name,
+      staff_name: r.staff_name || resolveStaff(r.staff_id),
       debit: 0,
-      credit: Number(r.amount_paid) || 0,
+      credit: paid,
+      amount_billed: 0,
+      amount_paid: paid,
+      is_credit_related: true,
       repayment_raw: r,
     });
   });
 
-  // Credit sale return reversals (netting off returned goods from customer balance)
-  const creditSaleIds = new Set(creditSales.map(s => s.transaction_id));
-  const creditRefunds = allRefunds.filter(r => creditSaleIds.has(r.original_transaction_id));
-  creditRefunds.forEach(ref => {
-    const refTime = new Date(ref.date_time || (ref as any).timestamp || 0).getTime() || 0;
-    const reversedAmt = Number((ref as any).credit_reversed_amount ?? ref.refund_amount) || 0;
-    if (reversedAmt <= 0) return;
-    events.push({
-      id: `RET-${ref.refund_id}`,
-      date_time: ref.date_time,
-      timestamp: refTime,
-      type: 'RETURN_CREDIT',
-      ref_number: ref.refund_id,
-      description: `Goods Returned Credit (${ref.original_transaction_id}): ${ref.reason || 'Return'}`,
-      channel: 'Credit Return Reversal',
-      channel_details: `Restocked: ${ref.item_name}`,
-      staff_name: ref.authorized_by || ref.staff_id,
-      debit: 0,
-      credit: reversedAmt,
-    });
+  // Refunds & Credit Sale Return Reversals
+  const customerSaleMap = new Map(customerAllSales.map(s => [s.transaction_id, s]));
+  const customerRefunds = allRefunds.filter(
+    r => r.customer_id === customer.customer_id || customerSaleMap.has(r.original_transaction_id)
+  );
+
+  customerRefunds.forEach(ref => {
+    const refTime = parseLedgerTimestamp(ref.date_time || (ref as any).timestamp);
+    const origSale = customerSaleMap.get(ref.original_transaction_id);
+    const isCreditRefund = Boolean(origSale && isCreditSaleFn(origSale)) || Number((ref as any).credit_reversed_amount || 0) > 0;
+    const refItems = extractRefundLineItems(ref);
+
+    if (isCreditRefund) {
+      const reversedAmt = Number((ref as any).credit_reversed_amount ?? ref.refund_amount) || 0;
+      if (reversedAmt <= 0) return;
+      events.push({
+        id: `RET-${ref.refund_id}`,
+        date_time: ref.date_time,
+        timestamp: refTime,
+        type: 'RETURN_CREDIT',
+        ref_number: ref.refund_id,
+        description: `Goods Returned Credit (${ref.original_transaction_id}): ${ref.reason || 'Return'}`,
+        channel: 'Credit Return Reversal',
+        channel_details: `Restocked: ${ref.item_name} • Netted off customer debt`,
+        staff_name: resolveStaff(ref.authorized_by || ref.staff_id),
+        debit: 0,
+        credit: reversedAmt,
+        items: refItems,
+        refund_amount: Number(ref.refund_amount) || reversedAmt,
+        is_credit_related: true,
+        refund_raw: ref,
+      });
+    } else if (!creditOnly) {
+      const refundAmt = Number(ref.refund_amount) || 0;
+      if (refundAmt <= 0) return;
+      const targetChannel =
+        ref.payment_method === 'Cash'
+          ? 'Cash Drawer Float'
+          : ref.pos_terminal_name || ref.bank_name || ref.payment_method || 'Settlement Account';
+      events.push({
+        id: `REF-${ref.refund_id}`,
+        date_time: ref.date_time,
+        timestamp: refTime,
+        type: 'SALE_REFUND',
+        ref_number: ref.refund_id,
+        description: `Sale Refund (${ref.original_transaction_id}): ${ref.reason || 'Return'}`,
+        channel: ref.payment_method || 'Refund',
+        channel_details: `Refunded via ${targetChannel} • Stock restored`,
+        staff_name: resolveStaff(ref.authorized_by || ref.staff_id),
+        debit: 0,
+        credit: 0,
+        items: refItems,
+        refund_amount: refundAmt,
+        is_credit_related: false,
+        refund_raw: ref,
+      });
+    }
   });
 
-  // Sort chronologically ascending
-  events.sort((a, b) => a.timestamp - b.timestamp);
-
-  // Compute running balance
-  let running = 0;
-  const ledger: UnifiedCustomerLedgerEntry[] = events.map(entry => {
-    running += (entry.debit - entry.credit);
-    return {
-      ...entry,
-      running_balance: running
-    };
-  });
-
-  // Handle case of legacy balance before system sales
+  // Handle case of migrated / legacy opening debt balance before recorded credit events
   const currentCustomerBalance = Number(customer.balance) || 0;
-  if (currentCustomerBalance > 0 && ledger.length === 0) {
-    ledger.push({
+  const hasCreditEvents = events.some(e => e.is_credit_related);
+  if (currentCustomerBalance > 0 && !hasCreditEvents) {
+    events.push({
       id: `INIT-${customer.customer_id}`,
       date_time: customer.registration_date || 'Initial',
       timestamp: 0,
@@ -318,9 +550,24 @@ export const buildCustomerUnifiedLedger = (
       staff_name: 'System Admin',
       debit: currentCustomerBalance,
       credit: 0,
-      running_balance: currentCustomerBalance,
+      amount_billed: currentCustomerBalance,
+      amount_paid: 0,
+      is_credit_related: true,
     });
   }
+
+  // Sort chronologically ascending
+  events.sort((a, b) => a.timestamp - b.timestamp);
+
+  // Compute running debt balance
+  let running = 0;
+  const ledger: UnifiedCustomerLedgerEntry[] = events.map(entry => {
+    running = Math.round((running + (entry.debit - entry.credit)) * 100) / 100;
+    return {
+      ...entry,
+      running_balance: running
+    };
+  });
 
   return ledger;
 };
@@ -334,6 +581,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     customers,
     sales,
     refunds,
+    employees,
     customerDebtRepayments,
     posTerminals,
     addCustomer,
@@ -350,6 +598,16 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [selectedType, setSelectedType] = useState<string>('All');
   const [selectedCustomerForDrawer, setSelectedCustomerForDrawer] = useState<Customer | null>(null);
   const [drawerTab, setDrawerTab] = useState<'overview' | 'sales' | 'debt_history'>('overview');
+  const [ledgerScope, setLedgerScope] = useState<'all' | 'credit_only'>('all');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [expandedLedgerRows, setExpandedLedgerRows] = useState<Record<string, boolean>>({});
+  const [statementScope, setStatementScope] = useState<'all' | 'credit_only'>('all');
+
+  const staffNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    (employees || []).forEach(e => map.set(e.staff_id, e.staff_name));
+    return map;
+  }, [employees]);
 
   // Add Customer Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -746,11 +1004,41 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     return customerDebtRepayments.filter(r => r.customer_id === selectedCustomerForDrawer.customer_id);
   }, [customerDebtRepayments, selectedCustomerForDrawer]);
 
-  // Customer Unified Financial Ledger (combining credit invoices, deposits, repayments with running balance)
-  const customerUnifiedLedger = useMemo(() => {
+  // Customer Unified Financial Ledger (all sales, deposits, repayments, returns & running balance)
+  const fullCustomerUnifiedLedger = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
-    return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds);
-  }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds]);
+    return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, {
+      creditOnly: false,
+      staffNameMap,
+    });
+  }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
+
+  const creditOnlyCustomerUnifiedLedger = useMemo(() => {
+    if (!selectedCustomerForDrawer) return [];
+    return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, {
+      creditOnly: true,
+      staffNameMap,
+    });
+  }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
+
+  const customerUnifiedLedger = useMemo(() => {
+    return ledgerScope === 'credit_only' ? creditOnlyCustomerUnifiedLedger : fullCustomerUnifiedLedger;
+  }, [ledgerScope, creditOnlyCustomerUnifiedLedger, fullCustomerUnifiedLedger]);
+
+  const filteredCustomerUnifiedLedger = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    if (!q) return customerUnifiedLedger;
+    return customerUnifiedLedger.filter(entry => {
+      if ((entry.ref_number || '').toLowerCase().includes(q)) return true;
+      if ((entry.description || '').toLowerCase().includes(q)) return true;
+      if ((entry.channel || '').toLowerCase().includes(q)) return true;
+      if ((entry.channel_details || '').toLowerCase().includes(q)) return true;
+      if ((entry.staff_name || '').toLowerCase().includes(q)) return true;
+      if ((entry.date_time || '').toLowerCase().includes(q)) return true;
+      if (entry.items && entry.items.some(it => it.item_name.toLowerCase().includes(q))) return true;
+      return false;
+    });
+  }, [customerUnifiedLedger, ledgerSearch]);
 
   // Customer Aging Details for drawer header
   const selectedCustomerDrawerAging = useMemo(() => {
@@ -1203,6 +1491,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                             onClick={() => {
                               setSelectedCustomerForDrawer(customer);
                               setDrawerTab('overview');
+                              setLedgerSearch('');
+                              setExpandedLedgerRows({});
                             }}
                             className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold"
                           >
@@ -1651,7 +1941,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       {/* Customer Details & History Modal */}
       {selectedCustomerForDrawer && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
+          <div className={`bg-white rounded-2xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8 transition-all duration-200 ${drawerTab === 'debt_history' ? 'max-w-5xl' : 'max-w-2xl'}`}>
             <div className="bg-slate-900 text-white p-5 flex items-center justify-between">
               <div>
                 <div className="flex items-center space-x-2">
@@ -1681,6 +1971,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <button
                   type="button"
                   onClick={() => {
+                    setStatementScope(ledgerScope);
                     setCustomerForStatement(selectedCustomerForDrawer);
                     setIsStatementModalOpen(true);
                   }}
@@ -1691,7 +1982,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   <span>Statement</span>
                 </button>
                 <button
-                  onClick={() => setSelectedCustomerForDrawer(null)}
+                  onClick={() => {
+                    setSelectedCustomerForDrawer(null);
+                    setLedgerSearch('');
+                    setExpandedLedgerRows({});
+                  }}
                   className="p-1 text-slate-400 hover:text-white rounded"
                 >
                   <X className="w-4 h-4" />
@@ -1731,7 +2026,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
               >
                 <span>Unified Financial Ledger</span>
                 <span className="text-[10px] px-1.5 rounded-full bg-slate-200 text-slate-700 font-mono">
-                  {customerUnifiedLedger.length}
+                  {fullCustomerUnifiedLedger.length}
                 </span>
                 {(Number(selectedCustomerForDrawer.balance) || 0) > 0 && (
                   <span className="w-2 h-2 rounded-full bg-rose-600"></span>
@@ -1832,7 +2127,18 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 </div>
               )}
 
-              {drawerTab === 'debt_history' && (
+              {drawerTab === 'debt_history' && (() => {
+                const totalBilled = customerUnifiedLedger.reduce((sum, i) => sum + i.debit, 0);
+                const totalPaidOrCredited = customerUnifiedLedger.reduce((sum, i) => sum + i.credit, 0);
+                const totalReturnedRefunds = customerUnifiedLedger.reduce(
+                  (sum, i) => sum + (i.type === 'RETURN_CREDIT' || i.type === 'SALE_REFUND' ? (i.refund_amount || i.credit || 0) : 0),
+                  0
+                );
+                const salesEntriesCount = customerUnifiedLedger.filter(
+                  i => i.type === 'PAID_SALE' || i.type === 'CREDIT_INVOICE'
+                ).length;
+
+                return (
                 <div className="space-y-4">
                   {/* Balance & Financial Position Summary */}
                   <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
@@ -1840,7 +2146,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       <div>
                         <div className="text-[10px] uppercase font-bold text-slate-500">Current Outstanding Debt</div>
                         <div className="flex items-center space-x-2 mt-0.5">
-                          <span className="text-2xl font-black text-rose-700 font-mono">
+                          <span className={`text-2xl font-black font-mono ${(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                             ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
                           </span>
                           {selectedCustomerDrawerAging && (
@@ -1861,10 +2167,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         <button
                           type="button"
                           onClick={() => {
+                            setStatementScope(ledgerScope);
                             setCustomerForStatement(selectedCustomerForDrawer);
                             setIsStatementModalOpen(true);
                           }}
-                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors"
+                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5" />
                           <span>Print Statement</span>
@@ -1874,7 +2181,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           <button
                             type="button"
                             onClick={() => handleOpenSettleDebt(selectedCustomerForDrawer)}
-                            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors"
+                            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
                           >
                             <Wallet className="w-3.5 h-3.5" />
                             <span>Settle Debt Now</span>
@@ -1884,43 +2191,101 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                     </div>
 
                     {/* Quick KPI stats strip */}
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-center font-mono">
-                      <div className="p-2 bg-white rounded-lg border border-slate-200">
-                        <span className="text-[9px] text-slate-500 font-sans block uppercase font-bold">Total Invoiced</span>
-                        <span className="text-xs font-bold text-slate-800">
-                          ₦{customerUnifiedLedger.reduce((sum, i) => sum + i.debit, 0).toLocaleString()}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2.5 border-t border-slate-200 text-center font-mono">
+                      <div className="p-2.5 bg-white rounded-lg border border-slate-200">
+                        <span className="text-[9px] text-slate-500 font-sans block uppercase font-bold">
+                          {ledgerScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}
                         </span>
-                      </div>
-                      <div className="p-2 bg-white rounded-lg border border-slate-200">
-                        <span className="text-[9px] text-emerald-700 font-sans block uppercase font-bold">Total Settled / Paid</span>
-                        <span className="text-xs font-bold text-emerald-700">
-                          ₦{customerUnifiedLedger.reduce((sum, i) => sum + i.credit, 0).toLocaleString()}
+                        <span className="text-sm font-bold text-slate-900">
+                          ₦{totalBilled.toLocaleString()}
                         </span>
+                        <span className="text-[9px] text-slate-400 font-sans block">{salesEntriesCount} sale{salesEntriesCount === 1 ? '' : 's'}</span>
                       </div>
-                      <div className="p-2 bg-white rounded-lg border border-slate-200">
+                      <div className="p-2.5 bg-white rounded-lg border border-slate-200">
+                        <span className="text-[9px] text-emerald-700 font-sans block uppercase font-bold">
+                          {ledgerScope === 'credit_only' ? 'Total Settled / Credited' : 'Total Paid / Credited'}
+                        </span>
+                        <span className="text-sm font-bold text-emerald-700">
+                          ₦{totalPaidOrCredited.toLocaleString()}
+                        </span>
+                        <span className="text-[9px] text-slate-400 font-sans block">Payments, deposits & credits</span>
+                      </div>
+                      <div className="p-2.5 bg-white rounded-lg border border-slate-200">
+                        <span className="text-[9px] text-amber-700 font-sans block uppercase font-bold">Returns & Refunds</span>
+                        <span className="text-sm font-bold text-amber-700">
+                          ₦{totalReturnedRefunds.toLocaleString()}
+                        </span>
+                        <span className="text-[9px] text-slate-400 font-sans block">Reversed / refunded value</span>
+                      </div>
+                      <div className="p-2.5 bg-white rounded-lg border border-slate-200">
                         <span className="text-[9px] text-rose-700 font-sans block uppercase font-bold">Balance Remaining</span>
-                        <span className="text-xs font-black text-rose-700">
+                        <span className={`text-sm font-black ${(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                           ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
+                        </span>
+                        <span className="text-[9px] text-slate-400 font-sans block">
+                          {(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'Outstanding debt' : 'Account clear'}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Unified Chronological Ledger Table */}
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <h5 className="font-bold text-slate-900 flex items-center space-x-1.5">
-                        <History className="w-4 h-4 text-emerald-600" />
-                        <span>Unified Financial Ledger & Timeline ({customerUnifiedLedger.length} events)</span>
-                      </h5>
-                      <span className="text-[10px] text-slate-500">
-                        Chronological sequence with real-time running balance
-                      </span>
+                  {/* Unified Chronological Ledger Controls & Table */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                      <div>
+                        <h5 className="font-bold text-slate-900 flex items-center space-x-1.5">
+                          <History className="w-4 h-4 text-emerald-600" />
+                          <span>Unified Financial Ledger & Itemized Purchases ({filteredCustomerUnifiedLedger.length} of {customerUnifiedLedger.length})</span>
+                        </h5>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          Shows exact goods purchased, quantities, unit prices, discounts, amounts paid, payment mode, and running balance due.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200 text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setLedgerScope('all')}
+                            className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${ledgerScope === 'all'
+                              ? 'bg-white text-slate-900 shadow-xs font-bold'
+                              : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            All Transactions ({fullCustomerUnifiedLedger.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLedgerScope('credit_only')}
+                            className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${ledgerScope === 'credit_only'
+                              ? 'bg-white text-blue-700 shadow-xs font-bold'
+                              : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Credit & Debt Only ({creditOnlyCustomerUnifiedLedger.length})
+                          </button>
+                        </div>
+
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={ledgerSearch}
+                            onChange={(e) => setLedgerSearch(e.target.value)}
+                            placeholder="Search item, ref, mode..."
+                            className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500 w-48"
+                          />
+                        </div>
+                      </div>
                     </div>
 
-                    {customerUnifiedLedger.length === 0 ? (
+                    {filteredCustomerUnifiedLedger.length === 0 ? (
                       <div className="p-8 text-center text-slate-400 bg-slate-50 rounded-xl border border-slate-200">
-                        No credit purchases or debt repayments recorded for this customer yet.
+                        {ledgerSearch.trim()
+                          ? 'No transactions match your search filter.'
+                          : ledgerScope === 'credit_only'
+                            ? 'No credit purchases or debt repayments recorded for this customer yet.'
+                            : 'No sales, payments, or credit activity recorded for this customer yet.'}
                       </div>
                     ) : (
                       <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
@@ -1928,62 +2293,142 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           <table className="w-full text-left text-xs">
                             <thead className="bg-slate-100 text-slate-600 font-semibold text-[10px] uppercase border-b border-slate-200">
                               <tr>
-                                <th className="py-2.5 px-3">Date & Time</th>
+                                <th className="py-2.5 px-3">Date & Staff</th>
                                 <th className="py-2.5 px-3">Type & Ref</th>
-                                <th className="py-2.5 px-3">Particulars & Channel</th>
-                                <th className="py-2.5 px-3 text-right">Debit (+)</th>
-                                <th className="py-2.5 px-3 text-right">Credit (-)</th>
+                                <th className="py-2.5 px-3">Items Bought & Payment Details</th>
+                                <th className="py-2.5 px-3 text-right">Amount / Debit (+)</th>
+                                <th className="py-2.5 px-3 text-right">Paid / Credit (-)</th>
                                 <th className="py-2.5 px-3 text-right">Balance Due</th>
-                                <th className="py-2.5 px-3 text-center">Receipt</th>
+                                <th className="py-2.5 px-3 text-center">Slip</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
-                              {customerUnifiedLedger.map((entry) => {
+                              {filteredCustomerUnifiedLedger.map((entry) => {
+                                const typeMeta = getLedgerEntryTypeMeta(entry.type);
+                                const items = entry.items || [];
+                                const isExpanded = Boolean(expandedLedgerRows[entry.id]);
+                                const visibleItems = isExpanded ? items : items.slice(0, 3);
+                                const hiddenCount = Math.max(0, items.length - 3);
+
                                 return (
-                                  <tr key={entry.id} className="hover:bg-slate-50 transition-colors">
-                                    <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
-                                      {entry.date_time}
-                                    </td>
-                                    <td className="py-2 px-3 whitespace-nowrap">
-                                      <div className="flex items-center space-x-1">
-                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${entry.type === 'CREDIT_INVOICE'
-                                            ? 'bg-blue-100 text-blue-800'
-                                            : entry.type === 'DOWN_PAYMENT'
-                                              ? 'bg-purple-100 text-purple-800'
-                                              : entry.type === 'DEBT_REPAYMENT'
-                                                ? 'bg-emerald-100 text-emerald-800'
-                                                : 'bg-slate-200 text-slate-800'
-                                          }`}>
-                                          {entry.type === 'CREDIT_INVOICE' ? 'Invoice' : entry.type === 'DOWN_PAYMENT' ? 'Deposit' : entry.type === 'DEBT_REPAYMENT' ? 'Repayment' : 'Opening'}
-                                        </span>
-                                        <span className="font-bold text-slate-800">{entry.ref_number}</span>
-                                      </div>
-                                    </td>
-                                    <td className="py-2 px-3 font-sans text-slate-700">
-                                      <div className="font-medium text-slate-900">{entry.description}</div>
-                                      {entry.channel_details && (
-                                        <div className="text-[10px] text-slate-500 font-mono">{entry.channel_details}</div>
+                                  <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors align-top">
+                                    <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                                      <div className="font-medium text-slate-700">{entry.date_time}</div>
+                                      {entry.staff_name && (
+                                        <div className="text-[10px] text-slate-400 font-sans mt-0.5">
+                                          Staff: {entry.staff_name}
+                                        </div>
                                       )}
                                     </td>
-                                    <td className="py-2 px-3 text-right font-bold text-rose-700 whitespace-nowrap">
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold font-sans ${typeMeta.badgeClass}`}>
+                                        {typeMeta.label}
+                                      </span>
+                                      <div className="font-bold text-slate-800 mt-1">{entry.ref_number}</div>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-sans text-slate-700 min-w-[260px]">
+                                      <div className="flex items-center flex-wrap gap-1.5">
+                                        <span className="font-semibold text-slate-900">{entry.description}</span>
+                                        {entry.channel && (
+                                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-semibold">
+                                            {entry.channel}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {items.length > 0 && (
+                                        <div className="mt-1.5 bg-slate-50/90 border border-slate-200/80 rounded-lg px-2.5 py-1.5 space-y-1">
+                                          {visibleItems.map((it, idx) => (
+                                            <div key={idx} className="flex items-baseline justify-between gap-3 text-[11px]">
+                                              <span className="text-slate-800">
+                                                <span className="font-mono font-bold text-slate-900">{it.quantity_sold} {it.unit}</span>
+                                                {' × '}
+                                                <span className="font-medium">{it.item_name}</span>
+                                                {it.unit_price > 0 && (
+                                                  <span className="text-slate-400 font-mono text-[10px] ml-1">
+                                                    @ ₦{it.unit_price.toLocaleString()}
+                                                  </span>
+                                                )}
+                                              </span>
+                                              <span className="font-mono font-semibold text-slate-700 shrink-0">
+                                                ₦{it.total_amount.toLocaleString()}
+                                              </span>
+                                            </div>
+                                          ))}
+                                          {hiddenCount > 0 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setExpandedLedgerRows(prev => ({
+                                                  ...prev,
+                                                  [entry.id]: !prev[entry.id],
+                                                }))
+                                              }
+                                              className="text-[10px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-0.5 pt-0.5 cursor-pointer"
+                                            >
+                                              {isExpanded ? (
+                                                <>
+                                                  <ChevronUp className="w-3 h-3" />
+                                                  <span>Show fewer items</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <ChevronDown className="w-3 h-3" />
+                                                  <span>Show all {items.length} items (+{hiddenCount} more)</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {(entry.discount_applied || 0) > 0 && (
+                                        <div className="text-[10px] text-emerald-700 font-semibold mt-1">
+                                          Discount Applied: -₦{(entry.discount_applied || 0).toLocaleString()}
+                                          {entry.discount_reason ? ` (${entry.discount_reason})` : ''}
+                                          {entry.subtotal && entry.subtotal > (entry.amount_billed || 0)
+                                            ? ` • Subtotal ₦${entry.subtotal.toLocaleString()}`
+                                            : ''}
+                                        </div>
+                                      )}
+
+                                      {entry.channel_details && (
+                                        <div className="text-[10px] text-slate-500 font-mono mt-1">{entry.channel_details}</div>
+                                      )}
+                                    </td>
+                                    <td className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${entry.type === 'PAID_SALE' ? 'text-slate-800' : 'text-rose-700'}`}>
                                       {entry.debit > 0 ? `₦${entry.debit.toLocaleString()}` : '—'}
                                     </td>
-                                    <td className="py-2 px-3 text-right font-bold text-emerald-700 whitespace-nowrap">
-                                      {entry.credit > 0 ? `₦${entry.credit.toLocaleString()}` : '—'}
+                                    <td className="py-2.5 px-3 text-right font-bold whitespace-nowrap">
+                                      {entry.credit > 0 ? (
+                                        <span className="text-emerald-700">₦{entry.credit.toLocaleString()}</span>
+                                      ) : entry.type === 'SALE_REFUND' && (entry.refund_amount || 0) > 0 ? (
+                                        <span className="text-rose-600">-₦{(entry.refund_amount || 0).toLocaleString()} Refunded</span>
+                                      ) : (
+                                        <span className="text-slate-300">—</span>
+                                      )}
                                     </td>
-                                    <td className="py-2 px-3 text-right font-black text-slate-900 whitespace-nowrap">
+                                    <td className={`py-2.5 px-3 text-right font-black whitespace-nowrap ${entry.running_balance > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
                                       ₦{entry.running_balance.toLocaleString()}
                                     </td>
-                                    <td className="py-2 px-3 text-center whitespace-nowrap">
+                                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
                                       {entry.repayment_raw ? (
                                         <button
                                           type="button"
                                           onClick={() => handlePrintSlip(entry.repayment_raw!)}
-                                          className="p-1 text-slate-500 hover:text-emerald-700 transition-colors"
+                                          className="p-1 text-slate-500 hover:text-emerald-700 transition-colors cursor-pointer"
                                           title="Print repayment receipt slip"
                                         >
                                           <Printer className="w-3.5 h-3.5 inline" />
                                         </button>
+                                      ) : entry.type === 'PAID_SALE' ? (
+                                        <span className="text-[9px] font-sans font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                          Paid
+                                        </span>
+                                      ) : entry.type === 'RETURN_CREDIT' || entry.type === 'SALE_REFUND' ? (
+                                        <span className="text-[9px] font-sans font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                          Returned
+                                        </span>
                                       ) : (
                                         <span className="text-slate-300 text-[10px]">—</span>
                                       )}
@@ -1998,7 +2443,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Action buttons */}
               <div className="pt-3 border-t border-slate-200 flex justify-between items-center">
@@ -2016,7 +2462,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <div className="flex space-x-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedCustomerForDrawer(null)}
+                    onClick={() => {
+                      setSelectedCustomerForDrawer(null);
+                      setLedgerSearch('');
+                      setExpandedLedgerRows({});
+                    }}
                     className="px-4 py-2 border border-slate-200 rounded-lg font-medium text-slate-700 hover:bg-slate-50"
                   >
                     Close
@@ -2027,6 +2477,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       onClick={() => {
                         const id = selectedCustomerForDrawer.customer_id;
                         setSelectedCustomerForDrawer(null);
+                        setLedgerSearch('');
+                        setExpandedLedgerRows({});
                         onSelectCustomerForSale(id);
                       }}
                       className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold shadow-sm"
@@ -2442,7 +2894,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       {/* Official Customer Statement of Account Modal */}
       {isStatementModalOpen && customerForStatement && (() => {
-        const statementLedger = buildCustomerUnifiedLedger(customerForStatement, sales, customerDebtRepayments, refunds);
+        const statementLedger = buildCustomerUnifiedLedger(customerForStatement, sales, customerDebtRepayments, refunds, {
+          creditOnly: statementScope === 'credit_only',
+          staffNameMap,
+        });
         const statementAging = getCustomerDebtAging(customerForStatement, sales, customerDebtRepayments);
         const totalInvoiced = statementLedger.reduce((sum, e) => sum + e.debit, 0);
         const totalSettled = statementLedger.reduce((sum, e) => sum + e.credit, 0);
@@ -2450,10 +2905,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
+            <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
 
               {/* Modal Top Header */}
-              <div className="bg-slate-900 text-white p-4 flex items-center justify-between">
+              <div className="bg-slate-900 text-white p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center space-x-2">
                   <FileText className="w-5 h-5 text-blue-400" />
                   <div>
@@ -2463,12 +2918,28 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex items-center flex-wrap gap-2">
+                  <div className="inline-flex bg-slate-800 p-0.5 rounded-lg border border-slate-700 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setStatementScope('all')}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementScope === 'all' ? 'bg-white text-slate-900 font-bold' : 'text-slate-300 hover:text-white'}`}
+                    >
+                      All Transactions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatementScope('credit_only')}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementScope === 'credit_only' ? 'bg-white text-slate-900 font-bold' : 'text-slate-300 hover:text-white'}`}
+                    >
+                      Credit Only
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => handlePrintStatement(customerForStatement)}
                     disabled={isPrinting}
-                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors"
+                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     <span>{isPrinting ? 'Printing...' : 'Print Statement'}</span>
@@ -2478,7 +2949,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       setIsStatementModalOpen(false);
                       setCustomerForStatement(null);
                     }}
-                    className="p-1 text-slate-400 hover:text-white rounded"
+                    className="p-1 text-slate-400 hover:text-white rounded cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -2561,11 +3032,15 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 {/* Financial Summary KPI Cards */}
                 <div className="grid grid-cols-3 gap-3">
                   <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-200 text-center font-mono">
-                    <span className="text-[10px] uppercase font-bold text-blue-900 font-sans block">Total Credit Invoiced</span>
+                    <span className="text-[10px] uppercase font-bold text-blue-900 font-sans block">
+                      {statementScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}
+                    </span>
                     <span className="text-base font-bold text-blue-950">₦{totalInvoiced.toLocaleString()}</span>
                   </div>
                   <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 text-center font-mono">
-                    <span className="text-[10px] uppercase font-bold text-emerald-900 font-sans block">Total Settlements Received</span>
+                    <span className="text-[10px] uppercase font-bold text-emerald-900 font-sans block">
+                      {statementScope === 'credit_only' ? 'Total Settlements Received' : 'Total Paid / Credited'}
+                    </span>
                     <span className="text-base font-bold text-emerald-950">₦{totalSettled.toLocaleString()}</span>
                   </div>
                   <div className={`p-3 rounded-xl border text-center font-mono ${currentBalance > 0 ? 'bg-rose-50/70 border-rose-300' : 'bg-slate-50 border-slate-200'}`}>
@@ -2582,7 +3057,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <div className="space-y-2">
                   <div className="font-bold text-slate-900 flex items-center space-x-1.5">
                     <History className="w-4 h-4 text-slate-600" />
-                    <span>Statement Transaction Ledger ({statementLedger.length} items)</span>
+                    <span>Statement Transaction Ledger ({statementLedger.length} items • {statementScope === 'credit_only' ? 'Credit & Debt Only' : 'All Transactions'})</span>
                   </div>
 
                   <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
@@ -2591,9 +3066,9 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         <tr>
                           <th className="py-2.5 px-3">Date & Time</th>
                           <th className="py-2.5 px-3">Type & Ref</th>
-                          <th className="py-2.5 px-3">Particulars / Details</th>
-                          <th className="py-2.5 px-3 text-right">Debit (+)</th>
-                          <th className="py-2.5 px-3 text-right">Credit (-)</th>
+                          <th className="py-2.5 px-3">Items & Payment Details</th>
+                          <th className="py-2.5 px-3 text-right">Amount / Debit (+)</th>
+                          <th className="py-2.5 px-3 text-right">Paid / Credit (-)</th>
                           <th className="py-2.5 px-3 text-right">Balance Due</th>
                         </tr>
                       </thead>
@@ -2601,34 +3076,56 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         {statementLedger.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="py-6 text-center text-slate-400 font-sans">
-                              No credit activity recorded for this customer.
+                              No transaction activity recorded for this customer under the selected filter.
                             </td>
                           </tr>
                         ) : (
-                          statementLedger.map((item) => (
-                            <tr key={item.id} className="hover:bg-slate-50">
-                              <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{item.date_time}</td>
-                              <td className="py-2 px-3 whitespace-nowrap">
-                                <span className="font-bold text-slate-800">{item.ref_number}</span>
-                                <span className="text-[10px] text-slate-400 block font-sans">{item.type.replace('_', ' ')}</span>
-                              </td>
-                              <td className="py-2 px-3 font-sans text-slate-700">
-                                <div>{item.description}</div>
-                                {item.channel_details && (
-                                  <div className="text-[10px] text-slate-400 font-mono">{item.channel_details}</div>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-right text-rose-700 font-bold whitespace-nowrap">
-                                {item.debit > 0 ? `₦${item.debit.toLocaleString()}` : '—'}
-                              </td>
-                              <td className="py-2 px-3 text-right text-emerald-700 font-bold whitespace-nowrap">
-                                {item.credit > 0 ? `₦${item.credit.toLocaleString()}` : '—'}
-                              </td>
-                              <td className="py-2 px-3 text-right font-black text-slate-900 whitespace-nowrap">
-                                ₦{item.running_balance.toLocaleString()}
-                              </td>
-                            </tr>
-                          ))
+                          statementLedger.map((item) => {
+                            const typeMeta = getLedgerEntryTypeMeta(item.type);
+                            return (
+                              <tr key={item.id} className="hover:bg-slate-50 align-top">
+                                <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{item.date_time}</td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  <span className="font-bold text-slate-800">{item.ref_number}</span>
+                                  <span className="text-[10px] text-slate-500 block font-sans">{typeMeta.label}</span>
+                                </td>
+                                <td className="py-2 px-3 font-sans text-slate-700">
+                                  <div className="font-medium text-slate-900">{item.description}</div>
+                                  {item.items && item.items.length > 0 && (
+                                    <div className="mt-1 space-y-0.5 text-[10px] text-slate-600">
+                                      {item.items.map((li, idx) => (
+                                        <div key={idx} className="flex justify-between gap-2">
+                                          <span>• {li.quantity_sold} {li.unit} × {li.item_name} @ ₦{li.unit_price.toLocaleString()}</span>
+                                          <span className="font-mono font-semibold text-slate-700">₦{li.total_amount.toLocaleString()}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {(item.discount_applied || 0) > 0 && (
+                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                                      Discount: -₦{(item.discount_applied || 0).toLocaleString()}
+                                    </div>
+                                  )}
+                                  {item.channel_details && (
+                                    <div className="text-[10px] text-slate-400 font-mono mt-0.5">{item.channel_details}</div>
+                                  )}
+                                </td>
+                                <td className={`py-2 px-3 text-right font-bold whitespace-nowrap ${item.type === 'PAID_SALE' ? 'text-slate-800' : 'text-rose-700'}`}>
+                                  {item.debit > 0 ? `₦${item.debit.toLocaleString()}` : '—'}
+                                </td>
+                                <td className="py-2 px-3 text-right text-emerald-700 font-bold whitespace-nowrap">
+                                  {item.credit > 0
+                                    ? `₦${item.credit.toLocaleString()}`
+                                    : item.type === 'SALE_REFUND' && (item.refund_amount || 0) > 0
+                                      ? <span className="text-rose-600">-₦{(item.refund_amount || 0).toLocaleString()}</span>
+                                      : '—'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-black text-slate-900 whitespace-nowrap">
+                                  ₦{item.running_balance.toLocaleString()}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -2723,7 +3220,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       {/* Hidden Printable Statement of Account for Native / Browser Print & PDF Download */}
       {(statementToPrint || customerForStatement) && (() => {
         const targetCust = (statementToPrint || customerForStatement)!;
-        const statementLedger = buildCustomerUnifiedLedger(targetCust, sales, customerDebtRepayments, refunds);
+        const statementLedger = buildCustomerUnifiedLedger(targetCust, sales, customerDebtRepayments, refunds, {
+          creditOnly: statementScope === 'credit_only',
+          staffNameMap,
+        });
         const statementAging = getCustomerDebtAging(targetCust, sales, customerDebtRepayments);
         const totalInvoiced = statementLedger.reduce((sum, e) => sum + e.debit, 0);
         const totalSettled = statementLedger.reduce((sum, e) => sum + e.credit, 0);
@@ -2745,7 +3245,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <div className="text-sm font-bold uppercase border border-black px-2 py-1 inline-block">
                   STATEMENT OF ACCOUNT
                 </div>
-                <div className="text-[11px] mt-1 font-mono">Date: {new Date().toLocaleDateString('en-GB')}</div>
+                <div className="text-[10px] mt-1 font-semibold uppercase">
+                  {statementScope === 'credit_only' ? 'Credit & Debt Ledger' : 'Full Transaction Ledger'}
+                </div>
+                <div className="text-[11px] mt-0.5 font-mono">Date: {new Date().toLocaleDateString('en-GB')}</div>
                 <div className="text-[11px] font-mono">Ref: SOA-{targetCust.customer_id}</div>
               </div>
             </div>
@@ -2761,8 +3264,14 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
               </div>
               <div>
                 <div className="font-bold text-xs uppercase mb-1">Financial Standing:</div>
-                <div>Total Credit Invoiced: <span className="font-bold font-mono">₦{totalInvoiced.toLocaleString()}</span></div>
-                <div>Total Settlements: <span className="font-bold font-mono">₦{totalSettled.toLocaleString()}</span></div>
+                <div>
+                  {statementScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}:{' '}
+                  <span className="font-bold font-mono">₦{totalInvoiced.toLocaleString()}</span>
+                </div>
+                <div>
+                  {statementScope === 'credit_only' ? 'Total Settlements' : 'Total Paid / Credited'}:{' '}
+                  <span className="font-bold font-mono">₦{totalSettled.toLocaleString()}</span>
+                </div>
                 <div className="font-bold text-sm mt-1">
                   CURRENT BALANCE DUE: <span className="font-mono">₦{currentBalance.toLocaleString()}</span>
                 </div>
@@ -2781,22 +3290,46 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <thead>
                   <tr className="border-b border-black text-[10px] uppercase font-bold">
                     <th className="py-1 px-1">Date</th>
-                    <th className="py-1 px-1">Ref</th>
-                    <th className="py-1 px-1">Particulars</th>
-                    <th className="py-1 px-1 text-right">Debit (+)</th>
-                    <th className="py-1 px-1 text-right">Credit (-)</th>
+                    <th className="py-1 px-1">Type / Ref</th>
+                    <th className="py-1 px-1">Items & Particulars</th>
+                    <th className="py-1 px-1 text-right">Amount (+)</th>
+                    <th className="py-1 px-1 text-right">Paid (-)</th>
                     <th className="py-1 px-1 text-right">Balance Due</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-300 font-mono text-[11px]">
                   {statementLedger.map((row) => (
-                    <tr key={row.id}>
-                      <td className="py-1 px-1">{row.date_time}</td>
-                      <td className="py-1 px-1 font-bold">{row.ref_number}</td>
-                      <td className="py-1 px-1 font-sans">{row.description} {row.channel_details ? `(${row.channel_details})` : ''}</td>
-                      <td className="py-1 px-1 text-right">{row.debit > 0 ? `₦${row.debit.toLocaleString()}` : '—'}</td>
-                      <td className="py-1 px-1 text-right">{row.credit > 0 ? `₦${row.credit.toLocaleString()}` : '—'}</td>
-                      <td className="py-1 px-1 text-right font-bold">₦{row.running_balance.toLocaleString()}</td>
+                    <tr key={row.id} className="align-top">
+                      <td className="py-1.5 px-1 whitespace-nowrap">{row.date_time}</td>
+                      <td className="py-1.5 px-1 whitespace-nowrap">
+                        <div className="font-bold">{row.ref_number}</div>
+                        <div className="text-[9px] font-sans">{getLedgerEntryTypeMeta(row.type).label}</div>
+                      </td>
+                      <td className="py-1.5 px-1 font-sans">
+                        <div className="font-semibold">{row.description}</div>
+                        {row.items && row.items.length > 0 && (
+                          <div className="mt-0.5 text-[10px] space-y-0.5">
+                            {row.items.map((li, idx) => (
+                              <div key={idx}>
+                                • {li.quantity_sold} {li.unit} × {li.item_name} @ ₦{li.unit_price.toLocaleString()} = ₦{li.total_amount.toLocaleString()}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {(row.discount_applied || 0) > 0 && (
+                          <div className="text-[10px]">Discount: -₦{(row.discount_applied || 0).toLocaleString()}</div>
+                        )}
+                        {row.channel_details && <div className="text-[10px] font-mono">({row.channel_details})</div>}
+                      </td>
+                      <td className="py-1.5 px-1 text-right whitespace-nowrap">{row.debit > 0 ? `₦${row.debit.toLocaleString()}` : '—'}</td>
+                      <td className="py-1.5 px-1 text-right whitespace-nowrap">
+                        {row.credit > 0
+                          ? `₦${row.credit.toLocaleString()}`
+                          : row.type === 'SALE_REFUND' && (row.refund_amount || 0) > 0
+                            ? `-₦${(row.refund_amount || 0).toLocaleString()}`
+                            : '—'}
+                      </td>
+                      <td className="py-1.5 px-1 text-right font-bold whitespace-nowrap">₦{row.running_balance.toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>
