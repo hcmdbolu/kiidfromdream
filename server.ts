@@ -22,8 +22,9 @@ import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { randomBytes } from 'crypto';
 import { PosDatabase } from './server/db/sqlite.ts';
-import { verifyPin, hashPin, isHashedPin, createSessionToken, verifySessionToken } from './src/utils/security.ts';
+import { verifyPin, hashPin, isHashedPin, createSessionToken, verifySessionToken, sha256 } from './src/utils/security.ts';
 
 // Resolve ESM equivalents of CommonJS __filename and __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -47,6 +48,26 @@ const SEED_FILE = process.env.POS_SEED_FILE || path.resolve(__dirname, 'src', 'd
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
+// Per-installation session-signing secret: generated once, stored in the data folder, and exported
+// to the token helpers. Replaces the old hard-coded constant so session tokens cannot be forged.
+if (!process.env.SESSION_SECRET) {
+  const secretPath = path.resolve(DATA_DIR, 'session_secret.key');
+  try {
+    if (fs.existsSync(secretPath)) {
+      process.env.SESSION_SECRET = fs.readFileSync(secretPath, 'utf-8').trim();
+    }
+    if (!process.env.SESSION_SECRET) {
+      const generated = randomBytes(32).toString('hex');
+      fs.writeFileSync(secretPath, generated, { encoding: 'utf-8', mode: 0o600 });
+      process.env.SESSION_SECRET = generated;
+    }
+  } catch (err: any) {
+    // Last resort: a random in-memory secret (sessions reset on restart but are still unforgeable)
+    process.env.SESSION_SECRET = randomBytes(32).toString('hex');
+    console.warn('[SERVER] Could not persist session secret, using in-memory secret:', err?.message);
+  }
 }
 
 /**
@@ -266,8 +287,13 @@ function requireAuth(req: Request, res: Response, next: any) {
   if (token) {
     const verified = verifySessionToken(token);
     if (verified.valid) {
-      (req as any).user = verified;
-      return next();
+      // Re-check the live staff record so deactivated/removed staff lose access immediately
+      // and the role always reflects the current database (not what was signed at login).
+      const emp = (db?.employees || []).find((e: any) => e.staff_id === verified.staffId);
+      if (emp && String(emp.status || '').toLowerCase() !== 'inactive') {
+        (req as any).user = { ...verified, role: emp.role };
+        return next();
+      }
     }
   }
 
@@ -283,11 +309,26 @@ function requireAuth(req: Request, res: Response, next: any) {
  * Role-based access control middleware factory. Restricts a route to callers
  * whose verified session role appears in `allowedRoles` (while allowing direct
  * local desktop requests without an attached token), returning HTTP 403 otherwise.
+ * Unlike `requireAuth` it resolves the token itself, so it can be used on its own.
  */
 function requireRole(...allowedRoles: string[]) {
   return (req: Request, res: Response, next: any) => {
-    const user = (req as any).user;
+    const authHeader = req.headers['authorization'];
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-session-token'] as string);
     const isLocal = req.ip === '127.0.0.1' || req.ip === '::1' || req.ip === '::ffff:127.0.0.1';
+
+    let user = (req as any).user;
+    if (!user && token) {
+      const verified = verifySessionToken(token);
+      if (verified.valid) {
+        const emp = (db?.employees || []).find((e: any) => e.staff_id === verified.staffId);
+        if (emp && String(emp.status || '').toLowerCase() !== 'inactive') {
+          user = { ...verified, role: emp.role };
+          (req as any).user = user;
+        }
+      }
+    }
+
     if (isLocal && !user) {
       return next();
     }
@@ -295,6 +336,50 @@ function requireRole(...allowedRoles: string[]) {
       return next();
     }
     return res.status(403).json({ success: false, error: `Forbidden: Requires ${allowedRoles.join(' or ')} permission` });
+  };
+}
+
+/**
+ * Builds a tamper-evident server audit log entry chained via SHA-256 to the
+ * previous audit entry's hash (`previous_hash`), replacing legacy fake hashes.
+ */
+function buildServerAuditEntry(fields: {
+  idPrefix?: string;
+  timestamp?: string;
+  staff_id: string;
+  staff_name: string;
+  role?: string;
+  staff_role?: string;
+  category: string;
+  action: string;
+  details: string;
+  severity?: 'INFO' | 'WARNING' | 'CRITICAL' | 'SUCCESS';
+  metadata?: any;
+  data?: any;
+}) {
+  const ts = fields.timestamp || new Date().toISOString();
+  const prevLog = Array.isArray(db?.auditLogs) && db.auditLogs.length > 0 ? db.auditLogs[0] : null;
+  const previousHash = prevLog?.hash || prevLog?.tamper_hash || 'GENESIS_0000000000000000';
+  const id = `${fields.idPrefix || 'AUDIT'}-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+  const role = fields.staff_role || fields.role || 'Staff';
+  const payload = `${id}|${ts}|${fields.staff_id}|${fields.category}|${fields.action}|${fields.details}|${previousHash}`;
+  const hash = sha256(payload);
+  return {
+    id,
+    timestamp: ts,
+    staff_id: fields.staff_id,
+    staff_name: fields.staff_name,
+    role,
+    staff_role: role,
+    category: fields.category,
+    action: fields.action,
+    details: fields.details,
+    severity: fields.severity || 'INFO',
+    ...(fields.metadata !== undefined ? { metadata: fields.metadata } : {}),
+    ...(fields.data !== undefined ? { data: fields.data } : {}),
+    previous_hash: previousHash,
+    hash,
+    tamper_hash: hash,
   };
 }
 
@@ -461,7 +546,7 @@ app.post('/api/auth/unlock', (req: Request, res: Response) => {
 // Super-Admin-only Factory Data Reset:
 // Requires the exact "RESET" keyword plus verified Super Admin credentials before
 // permanently wiping operational SQLite tables and broadcasting a clean slate to terminals.
-app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
+app.post('/api/admin/factory-reset', requireRole('Super Admin'), (req: Request, res: Response) => {
   try {
     const { adminPin, resetKeyword } = req.body;
 
@@ -489,9 +574,10 @@ app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
       'Boluwatife'
     );
 
+    // Only the real Super Admin credential is accepted (the old hard-coded fallback code was removed)
     const isMatch = superAdminRow
-      ? (verifyPin(cleanPin, superAdminRow.pin) || (superAdminRow.password && verifyPin(cleanPin, superAdminRow.password)) || cleanPin === '2030170611')
-      : (cleanPin === '2030170611');
+      ? Boolean(verifyPin(cleanPin, superAdminRow.pin) || (superAdminRow.password && verifyPin(cleanPin, superAdminRow.password)))
+      : false;
 
     if (!isMatch) {
       console.warn('[SERVER] Unauthorized Factory Data Reset attempt with invalid password/PIN');
@@ -501,7 +587,8 @@ app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
       });
     }
 
-    // 3. Execute permanent SQLite wipe across all modules
+    // 3. Take a safety snapshot first so an accidental reset can be undone, then wipe all modules
+    try { sqliteDb.createMigrationBackup('pre-factory-reset'); } catch (e: any) { console.warn('[SERVER] Pre-reset backup failed:', e?.message); }
     const { version, lastUpdated } = sqliteDb.factoryReset();
 
     // 4. Synchronize in-memory database representation & backup file
@@ -536,12 +623,7 @@ app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
   }
 });
 
-// 1. Health & Server Status
-// Lightweight liveness probe returning server status and current database version
-app.get('/api/health', (req: Request, res: Response) => {
-  res.json({ status: 'ok', version: db.version });
-});
-
+// 1. Server Status (note: `/api/health` is registered above prior to auth middleware)
 // Diagnostic overview returning server timestamp, version, connected terminal count, and record counts
 app.get('/api/status', (req: Request, res: Response) => {
   res.json({
@@ -613,7 +695,7 @@ app.get('/api/db', (req: Request, res: Response) => {
 
 // 4b. Hardware Barcode Scanner Ingest & SSE Broadcast
 // Accepts barcode scans posted by external/USB HID scanner bridges and pushes them to active screens
-app.post('/api/hardware/scan', (req: Request, res: Response) => {
+app.post('/api/hardware/scan', requireAuth, (req: Request, res: Response) => {
   try {
     const { barcode, source = 'hardware-hid', terminalId } = req.body;
     if (!barcode || typeof barcode !== 'string') {
@@ -652,7 +734,7 @@ app.get('/api/audit-logs', (req: Request, res: Response) => {
 });
 
 // Appends a new audit trail entry to SQLite and the 500-item in-memory buffer, then notifies connected terminals
-app.post('/api/audit-logs', (req: Request, res: Response) => {
+app.post('/api/audit-logs', requireAuth, (req: Request, res: Response) => {
   try {
     const entry = req.body;
     if (!entry || !entry.action || !entry.details) {
@@ -724,8 +806,16 @@ app.get('/api/sales', (req: Request, res: Response) => {
 // Validates discount/total integrity, prevents duplicate retries, persists the sale
 // atomically to SQLite, deducts stock in base units, updates customer spend/credit
 // debt ledger, records an audit log, and broadcasts live updates to all terminals.
-app.post('/api/sales', (req: Request, res: Response) => {
+app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
   try {
+    const reqUser = (req as any).user;
+    if (reqUser && reqUser.role === 'Super Admin') {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Denied: Super Admin accounts are restricted from POS floor sales.',
+      });
+    }
+
     const { transaction } = req.body;
     if (!transaction || !transaction.transaction_id) {
       return res.status(400).json({ success: false, error: 'Transaction payload is required' });
@@ -762,6 +852,78 @@ app.post('/api/sales', (req: Request, res: Response) => {
         success: false,
         error: `Mathematical discrepancy: final_amount (₦${finalAmount}) does not match total - discount (₦${expectedFinal})`
       });
+    }
+
+    // Credit / Pay Later sales must be attached to a registered customer account
+    const preCreditAmt = Number(transaction.credit_amount || 0);
+    const preIsCredit = transaction.payment_method === 'Credit / Pay Later' || preCreditAmt > 0;
+    const preEffectiveCredit = preIsCredit
+      ? (preCreditAmt > 0 ? preCreditAmt : Math.max(0, finalAmount - (Number(transaction.deposit_amount) || 0)))
+      : 0;
+    if (preIsCredit && preEffectiveCredit > 0) {
+      if (!transaction.customer_id || transaction.customer_id === 'Walk-in') {
+        return res.status(400).json({
+          success: false,
+          error: 'Credit / Pay Later sales require a registered customer account.',
+        });
+      }
+      const creditCustomer = db.customers.find(c => c.customer_id === transaction.customer_id);
+      if (!creditCustomer) {
+        return res.status(404).json({
+          success: false,
+          error: `Customer "${transaction.customer_id}" was not found for this credit sale.`,
+        });
+      }
+    }
+
+    // Validate split-payment sums match the non-credit tender due (within ₦1 rounding tolerance)
+    if (Array.isArray(transaction.payment_splits) && transaction.payment_splits.length > 0) {
+      let splitSum = 0;
+      for (const sp of transaction.payment_splits) {
+        const spAmt = Number(sp?.amount);
+        if (!Number.isFinite(spAmt) || spAmt < 0) {
+          return res.status(400).json({ success: false, error: 'Split payment amounts must be valid non-negative numbers.' });
+        }
+        splitSum += spAmt;
+      }
+      const expectedTender = Math.max(0, finalAmount - preEffectiveCredit);
+      if (Math.abs(splitSum - expectedTender) > 1) {
+        return res.status(400).json({
+          success: false,
+          error: `Split payment total (₦${splitSum.toLocaleString()}) does not match amount due (₦${expectedTender.toLocaleString()}).`,
+        });
+      }
+    }
+
+    // Validate stock sufficiency in Base Units unless a Manager/Admin explicitly overrides
+    const allowNegativeOverride = Boolean(transaction.allow_negative_override) &&
+      (!reqUser || ['Manager', 'Admin'].includes(reqUser.role));
+    if (!allowNegativeOverride) {
+      const requestedBySku: Record<string, { qty: number; name: string }> = {};
+      const saleLines = Array.isArray(transaction.items) && transaction.items.length > 0
+        ? transaction.items
+        : (transaction.item_sn ? [transaction] : []);
+      for (const line of saleLines) {
+        if (!line?.item_sn) continue;
+        const factor = Number(line.conversion_factor) || 1;
+        const baseQty = Number(line.base_quantity_deducted) || (Number(line.quantity_sold ?? line.quantity ?? 0) * factor);
+        if (!Number.isFinite(baseQty) || baseQty < 0) {
+          return res.status(400).json({ success: false, error: `Invalid quantity for item ${line.item_name || line.item_sn}.` });
+        }
+        if (!requestedBySku[line.item_sn]) {
+          requestedBySku[line.item_sn] = { qty: 0, name: line.item_name || line.item_sn };
+        }
+        requestedBySku[line.item_sn].qty += baseQty;
+      }
+      for (const [sku, reqInfo] of Object.entries(requestedBySku)) {
+        const prod = db.products.find(p => p.item_sn === sku);
+        if (prod && reqInfo.qty > (Number(prod.quantity) || 0) + 0.005) {
+          return res.status(400).json({
+            success: false,
+            error: `Insufficient stock for ${prod.item_name || reqInfo.name}: requested ${Math.round(reqInfo.qty * 1000) / 1000}, available ${Number(prod.quantity) || 0}.`,
+          });
+        }
+      }
     }
 
     // Ensure date_time and timestamp are always synchronized
@@ -832,19 +994,17 @@ app.post('/api/sales', (req: Request, res: Response) => {
       }
     }
 
-    // 4. Log audit entry
-    const auditEntry = {
-      id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    // 4. Log tamper-evident chained audit entry
+    const auditEntry = buildServerAuditEntry({
       timestamp: transaction.date_time || new Date().toISOString(),
-      staff_id: transaction.staff_id || 'STAFF-UNKNOWN',
-      staff_name: transaction.staff_id,
-      role: 'Cashier',
+      staff_id: reqUser?.staffId || transaction.staff_id || 'STAFF-UNKNOWN',
+      staff_name: transaction.staff_name || transaction.staff_id || 'Staff',
+      role: reqUser?.role || 'Cashier',
       category: 'Sales',
       action: 'SALE_COMPLETED',
       details: `Sale ${transaction.transaction_id} finalized for ₦${transaction.final_amount?.toLocaleString()} (${transaction.payment_method})`,
       severity: 'INFO',
-      tamper_hash: `hash_${Date.now()}`,
-    };
+    });
     db.auditLogs.unshift(auditEntry);
     sqliteDb.addAuditLog(auditEntry);
 
@@ -872,7 +1032,7 @@ app.post('/api/sales', (req: Request, res: Response) => {
 // Legacy Sales Migration & Import Endpoint (Atomic SQLite WAL Transaction)
 // Bulk-imports historical sales batches (with optional product/customer creation and
 // optional stock deduction), logs a consolidated migration audit entry, and refreshes memory.
-app.post('/api/migration/import-sales', (req: Request, res: Response) => {
+app.post('/api/migration/import-sales', requireRole('Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { batch, config, staffId, staffName } = req.body;
     if (!batch || !Array.isArray(batch.sales) || batch.sales.length === 0) {
@@ -944,7 +1104,7 @@ app.post('/api/migration/import-sales', (req: Request, res: Response) => {
 // Handles full and partial returns: blocks over-refunds and excess return quantities,
 // checks manager/supervisor authorization, restocks inventory in base units, marks the
 // original sale REFUNDED/PARTIALLY_REFUNDED, reverses credit debt if applicable, and audits.
-app.post('/api/refunds', (req: Request, res: Response) => {
+app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { refund } = req.body;
     if (!refund || !refund.refund_id) {
@@ -1026,20 +1186,27 @@ app.post('/api/refunds', (req: Request, res: Response) => {
       }
     }
 
-    // 4. Verify Authorization Role
-    const authorizerId = refund.authorized_by || refund.staff_id;
+    // 4. Verify Authorization Role (prefer authenticated session user; reject unknown authorizers)
+    const reqUser = (req as any).user;
+    const allowedRefundRoles = ['Manager', 'Admin', 'Super Admin', 'Supervisor'];
+    const authorizerId = refund.authorized_by || reqUser?.staffId || refund.staff_id;
     if (authorizerId) {
       const staffMember = db.employees.find(
-        e => e.staff_id === authorizerId || (e.username && e.username.toLowerCase() === authorizerId.toLowerCase())
+        e => e.staff_id === authorizerId ||
+          (e.username && e.username.toLowerCase() === String(authorizerId).toLowerCase()) ||
+          (e.staff_name && e.staff_name.toLowerCase() === String(authorizerId).toLowerCase())
       );
-      if (staffMember) {
-        const allowedRoles = ['Manager', 'Admin', 'Super Admin', 'Supervisor'];
-        if (!allowedRoles.includes(staffMember.role)) {
-          return res.status(403).json({
-            success: false,
-            error: `Access Denied: ${staffMember.role} ${staffMember.staff_name} cannot authorize customer returns.`,
-          });
-        }
+      if (!staffMember && !reqUser) {
+        return res.status(403).json({
+          success: false,
+          error: `Access Denied: Unknown refund authorizer "${authorizerId}".`,
+        });
+      }
+      if (staffMember && !allowedRefundRoles.includes(staffMember.role)) {
+        return res.status(403).json({
+          success: false,
+          error: `Access Denied: ${staffMember.role} ${staffMember.staff_name} cannot authorize customer returns.`,
+        });
       }
     }
 
@@ -1079,7 +1246,7 @@ app.post('/api/refunds', (req: Request, res: Response) => {
     if (!originalTx.refund_history) originalTx.refund_history = [];
     originalTx.refund_history.push(refund.refund_id);
 
-    // 9. Deduct refunded amount from Customer's total_spent & reverse credit debt if credit sale
+    // 9. Deduct refunded amount from Customer's total_spent & reverse credit debt (capped to THIS sale's unpaid credit)
     const customerId = originalTx.customer_id || refund.customer_id;
     const isCreditSale = originalTx.payment_method === 'Credit / Pay Later' || Number(originalTx.credit_amount || 0) > 0;
     if (customerId && customerId !== 'Walk-in') {
@@ -1087,8 +1254,16 @@ app.post('/api/refunds', (req: Request, res: Response) => {
       if (cust) {
         cust.total_spent = Math.max(0, Math.round(((cust.total_spent || 0) - requestedAmount) * 100) / 100);
         if (isCreditSale && requestedAmount > 0) {
+          const origCredit = Number(originalTx.credit_amount || 0) > 0
+            ? Number(originalTx.credit_amount)
+            : Math.max(0, (Number(originalTx.final_amount) || 0) - (Number(originalTx.deposit_amount) || 0));
+          const priorCreditReversed = existingRefunds.reduce(
+            (sum, r) => sum + (Number(r.credit_reversed_amount) || 0),
+            0
+          );
+          const maxReversibleForTx = Math.max(0, Math.round((origCredit - priorCreditReversed) * 100) / 100);
           const currentBal = Number(cust.balance) || 0;
-          const creditToReverse = Math.min(currentBal, requestedAmount);
+          const creditToReverse = Math.min(currentBal, requestedAmount, maxReversibleForTx);
           cust.balance = Math.max(0, Math.round((currentBal - creditToReverse) * 100) / 100);
           refund.credit_reversed_amount = creditToReverse;
           if (!Array.isArray(cust.credit_history)) cust.credit_history = [];
@@ -1117,18 +1292,16 @@ app.post('/api/refunds', (req: Request, res: Response) => {
           ? `Bank Account: ${refund.bank_name}`
           : refund.payment_method || 'Payment Account';
 
-    const refundAuditEntry = {
-      id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    const refundAuditEntry = buildServerAuditEntry({
       timestamp: refund.date_time || new Date().toISOString(),
-      staff_id: refund.staff_id || 'STAFF',
+      staff_id: reqUser?.staffId || refund.staff_id || 'STAFF',
       staff_name: staffName,
-      role: 'Manager',
+      role: reqUser?.role || 'Manager',
       category: 'Refunds',
       action: 'REFUND_PROCESSED',
-      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refund.refund_id} for ₦${requestedAmount.toLocaleString()} on Txn ${refund.original_transaction_id}. Restocked: ${refund.quantity_refunded}KG. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
+      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refund.refund_id} for ₦${requestedAmount.toLocaleString()} on Txn ${refund.original_transaction_id}. Restocked: ${refund.quantity_refunded} units. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
       severity: 'WARNING',
-      tamper_hash: `hash_${Date.now()}`,
-    };
+    });
     db.auditLogs.unshift(refundAuditEntry);
     sqliteDb.addAuditLog(refundAuditEntry);
 
@@ -1156,7 +1329,7 @@ app.post('/api/refunds', (req: Request, res: Response) => {
 
 // 6b. Park or Update Held Order
 // Saves, updates, resumes, or removes a held cart so cashiers can pause checkout and continue later
-app.post('/api/orders/park', (req: Request, res: Response) => {
+app.post('/api/orders/park', requireAuth, (req: Request, res: Response) => {
   try {
     const { order, action } = req.body;
     if (!order || (!order.order_id && !order.id)) {
@@ -1215,18 +1388,16 @@ app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
     sqliteDb.addVoidedOrder(voidRecord);
 
     // Audit log
-    const auditEntry = {
-      id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    const auditEntry = buildServerAuditEntry({
       timestamp: voidRecord.date_time || new Date().toISOString(),
-      staff_id: voidRecord.voided_by_staff_id || 'STAFF',
+      staff_id: (req as any).user?.staffId || voidRecord.voided_by_staff_id || 'STAFF',
       staff_name: voidRecord.voided_by_staff_name || 'Staff',
-      staff_role: voidRecord.voided_by_role || 'Cashier',
+      staff_role: (req as any).user?.role || voidRecord.voided_by_role || 'Cashier',
       category: 'Sales',
       action: 'ORDER_VOIDED',
       details: `Voided order ${voidRecord.order_label} (₦${voidRecord.total_amount?.toLocaleString()}). Reason: ${voidRecord.void_reason}. Notes: ${voidRecord.void_notes || 'None'}`,
       severity: 'WARNING',
-      hash: `hash_${Date.now()}`,
-    };
+    });
     db.auditLogs.unshift(auditEntry);
     sqliteDb.addAuditLog(auditEntry);
 
@@ -1253,7 +1424,7 @@ app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
 
 // 7. Update Customer Discount Rate (Admin / Manager)
 // Updates a customer's standing discount percentage and notes, writes an audit entry, and broadcasts
-app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
+app.post('/api/customers/:id/discount', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const customerId = req.params.id;
     const { discount_percent, discount_notes, authorized_by } = req.body;
@@ -1263,22 +1434,24 @@ app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
       return res.status(404).json({ success: false, error: 'Customer not found' });
     }
 
-    cust.discount_percent = Number(discount_percent) || 0;
+    const parsedDiscount = Number(discount_percent);
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0 || parsedDiscount > 100) {
+      return res.status(400).json({ success: false, error: 'Discount percentage must be between 0 and 100.' });
+    }
+
+    cust.discount_percent = parsedDiscount;
     cust.discount_notes = discount_notes || '';
 
     // Audit log
-    const custDiscEntry = {
-      id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      timestamp: new Date().toISOString(),
-      staff_id: authorized_by || 'MANAGER',
+    const custDiscEntry = buildServerAuditEntry({
+      staff_id: (req as any).user?.staffId || authorized_by || 'MANAGER',
       staff_name: authorized_by || 'Manager',
-      role: 'Manager',
+      role: (req as any).user?.role || 'Manager',
       category: 'Customer',
       action: 'DISCOUNT_APPLIED',
       details: `Customer ${cust.full_name} (${cust.customer_id}) discount rate set to ${cust.discount_percent}% by ${authorized_by}`,
       severity: 'INFO',
-      tamper_hash: `hash_${Date.now()}`,
-    };
+    });
     db.auditLogs.unshift(custDiscEntry);
     sqliteDb.addAuditLog(custDiscEntry);
 
@@ -1302,7 +1475,7 @@ app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
 
     // 8. Add or Update Customer (protects authoritative debt balance & financial history on profile updates)
     // Creates, updates, or deletes a customer while preserving server-side balances and ledgers on edits
-app.post('/api/customers', (req: Request, res: Response) => {
+app.post('/api/customers', requireAuth, (req: Request, res: Response) => {
   try {
     const { customer, action } = req.body;
     if (!customer || !customer.customer_id) {
@@ -1311,6 +1484,17 @@ app.post('/api/customers', (req: Request, res: Response) => {
 
     const idx = db.customers.findIndex(c => c.customer_id === customer.customer_id);
     if (action === 'DELETE') {
+      const reqUser = (req as any).user;
+      if (reqUser && !['Manager', 'Admin', 'Super Admin'].includes(reqUser.role)) {
+        return res.status(403).json({ success: false, error: 'Forbidden: Manager or Admin permission required to delete customers.' });
+      }
+      const existingCust = idx !== -1 ? db.customers[idx] : sqliteDb.getById<any>('customers', 'customer_id', customer.customer_id);
+      if (existingCust && (Number(existingCust.balance) || 0) > 0.01) {
+        return res.status(400).json({
+          success: false,
+          error: `Cannot delete customer "${existingCust.full_name || customer.customer_id}" while they have an unpaid debt balance of ₦${Number(existingCust.balance).toLocaleString()}.`,
+        });
+      }
       db.customers = db.customers.filter(c => c.customer_id !== customer.customer_id);
       sqliteDb.deleteCustomer(customer.customer_id);
     } else {
@@ -1351,7 +1535,7 @@ app.post('/api/customers', (req: Request, res: Response) => {
 
 // 8b. Bulk Import / Upsert Customers
 // Creates a pre-import migration backup snapshot in SQLite before bulk-upserting customer records
-app.post('/api/customers/bulk', (req: Request, res: Response) => {
+app.post('/api/customers/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { customers: newCustomers, updateExisting = true } = req.body;
     if (!Array.isArray(newCustomers) || newCustomers.length === 0) {
@@ -1380,9 +1564,9 @@ app.post('/api/customers/bulk', (req: Request, res: Response) => {
 
 // 9. Add or Update Product
 // Creates, updates, or deletes a single inventory SKU in SQLite and memory, then broadcasts to terminals
-app.post('/api/products', (req: Request, res: Response) => {
+app.post('/api/products', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
-    const { product, action } = req.body;
+    const { product, action, preserveServerQuantity } = req.body;
     if (!product || !product.item_sn) {
       return res.status(400).json({ success: false, error: 'Product data required' });
     }
@@ -1391,6 +1575,12 @@ app.post('/api/products', (req: Request, res: Response) => {
       db.products = db.products.filter(p => p.item_sn !== product.item_sn);
       sqliteDb.deleteProduct(product.item_sn);
     } else {
+      // Stock is owned by the server (sales, refunds, receiving, counts). Edits that do not
+      // explicitly modify stock must never overwrite live stock with a stale client copy.
+      const existingProd = db.products.find(p => p.item_sn === product.item_sn);
+      if (existingProd && (preserveServerQuantity || product.quantity === undefined || product.quantity === null)) {
+        product.quantity = existingProd.quantity;
+      }
       sqliteDb.upsertProduct(product);
       const idx = db.products.findIndex(p => p.item_sn === product.item_sn);
       if (idx !== -1) {
@@ -1416,7 +1606,7 @@ app.post('/api/products', (req: Request, res: Response) => {
 
 // 9b. Bulk Add or Update Products
 // Batch-upserts an array of inventory products (e.g., from CSV/Excel import) and broadcasts the refreshed catalog
-app.post('/api/products/bulk', (req: Request, res: Response) => {
+app.post('/api/products/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { products: newProducts } = req.body;
     if (!Array.isArray(newProducts) || newProducts.length === 0) {
@@ -1425,8 +1615,11 @@ app.post('/api/products/bulk', (req: Request, res: Response) => {
 
     for (const prod of newProducts) {
       if (!prod || !prod.item_sn) continue;
-      sqliteDb.upsertProduct(prod);
       const idx = db.products.findIndex(p => p.item_sn === prod.item_sn);
+      if (idx !== -1 && (prod.quantity === undefined || prod.quantity === null)) {
+        prod.quantity = db.products[idx].quantity;
+      }
+      sqliteDb.upsertProduct(prod);
       if (idx !== -1) {
         db.products[idx] = { ...db.products[idx], ...prod };
       } else {
@@ -1484,11 +1677,24 @@ app.get('/api/cycle-counts', (req: Request, res: Response) => {
 
 // 10b-batch. Batch Physical Stocktake Reconciliation (multiple items in one atomic transaction)
 // Saves multiple counted SKUs together and optionally reconciles live product stock to match counted quantities
-app.post('/api/cycle-counts/batch', (req: Request, res: Response) => {
+app.post('/api/cycle-counts/batch', requireRole('Supervisor', 'Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { countRecords, adjustStock } = req.body;
     if (!Array.isArray(countRecords) || countRecords.length === 0) {
       return res.status(400).json({ success: false, error: 'Non-empty countRecords array is required' });
+    }
+
+    for (const rec of countRecords) {
+      const rawQty = rec?.counted_qty ?? rec?.counted_quantity;
+      const parsedQty = Number(rawQty);
+      if (rawQty === undefined || rawQty === null || rawQty === '' || !Number.isFinite(parsedQty) || parsedQty < 0) {
+        return res.status(400).json({
+          success: false,
+          error: `Valid non-negative counted quantity is required for item ${rec?.item_name || rec?.item_sn || 'unknown'}.`,
+        });
+      }
+      rec.counted_qty = parsedQty;
+      rec.counted_quantity = parsedQty;
     }
 
     sqliteDb.recordBatchCycleCounts(countRecords, Boolean(adjustStock));
@@ -1519,14 +1725,18 @@ app.post('/api/cycle-counts/batch', (req: Request, res: Response) => {
 
 // 10b. Cycle Count Adjustment & Reconciliation (Supervisor / Manager / Admin)
 // Records a single physical stock count, optionally updates product on-hand quantity, checkpoints WAL, and broadcasts
-app.post('/api/cycle-counts', (req: Request, res: Response) => {
+app.post('/api/cycle-counts', requireRole('Supervisor', 'Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { countRecord, adjustStock } = req.body;
     if (!countRecord || !countRecord.count_id) {
       return res.status(400).json({ success: false, error: 'Count record required' });
     }
 
-    const countedQty = Number(countRecord.counted_qty ?? countRecord.counted_quantity ?? 0);
+    const rawQty = countRecord.counted_qty ?? countRecord.counted_quantity;
+    const countedQty = Number(rawQty);
+    if (rawQty === undefined || rawQty === null || rawQty === '' || !Number.isFinite(countedQty) || countedQty < 0) {
+      return res.status(400).json({ success: false, error: 'A valid non-negative counted quantity is required.' });
+    }
     countRecord.counted_qty = countedQty;
     countRecord.counted_quantity = countedQty;
 
@@ -1567,7 +1777,7 @@ app.post('/api/cycle-counts', (req: Request, res: Response) => {
 // 10c. Customer Debt Settlement / Pay Later Repayment
 // Records a customer credit payment (Cash, Bank, or POS), atomically lowers their debt balance in SQLite & memory,
 // appends to repayment history, and broadcasts CUSTOMER_DEBT_SETTLED to all connected terminals.
-app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
+app.post('/api/customers/settle-debt', requireAuth, (req: Request, res: Response) => {
   try {
     const {
       customer_id,
@@ -1598,10 +1808,22 @@ app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
     }
 
     const prevBal = Number(cust.balance) || 0;
+    if (prevBal <= 0.01) {
+      return res.status(400).json({
+        success: false,
+        error: `Customer "${cust.full_name || customer_id}" has no outstanding debt balance to settle.`,
+      });
+    }
+    if (cleanAmount > prevBal + 0.01) {
+      return res.status(400).json({
+        success: false,
+        error: `Payment amount (₦${cleanAmount.toLocaleString()}) exceeds customer's current debt balance (₦${prevBal.toLocaleString()}).`,
+      });
+    }
     const newBal = Math.max(0, Math.round((prevBal - cleanAmount) * 100) / 100);
 
     const repaymentRecord = {
-      repayment_id: `PAY-DEBT-${Date.now()}`,
+      repayment_id: `PAY-DEBT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       customer_id,
       customer_name: cust.full_name || cust.name || '',
       amount_paid: cleanAmount,
@@ -1658,7 +1880,7 @@ app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
 // 10c-2. Audited Manager/Admin Customer Balance Reconciliation
 // Resolves customer debt balance discrepancies via SYNC_TO_LEDGER, DEBIT_ADJUSTMENT, or CREDIT_ADJUSTMENT
 // with a mandatory verification reason and automatic audit trail recording.
-app.post('/api/customers/reconcile-balance', (req: Request, res: Response) => {
+app.post('/api/customers/reconcile-balance', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const {
       customer_id,
@@ -1751,11 +1973,15 @@ app.get('/api/transfers', (_req: Request, res: Response) => {
 });
 
 // 11b. Stock Transfer (Manager): persists a new stock movement record, checkpoints WAL, and broadcasts to terminals
-app.post('/api/transfers', (req: Request, res: Response) => {
+app.post('/api/transfers', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { transferRecord } = req.body;
     if (!transferRecord || !transferRecord.transfer_id) {
       return res.status(400).json({ success: false, error: 'Transfer record required' });
+    }
+    const transferQty = Number(transferRecord.quantity);
+    if (!Number.isFinite(transferQty) || transferQty <= 0) {
+      return res.status(400).json({ success: false, error: 'Transfer quantity must be a positive number.' });
     }
 
     db.stockTransfers.unshift(transferRecord);
@@ -1799,14 +2025,28 @@ app.get('/api/purchase-orders', (_req: Request, res: Response) => {
 // partial/full goods receiving (RECEIVE / RECEIVE_PARTIAL). Normalizes legacy single-item
 // payloads, protects server-side receiving totals, increments product stock & updates unit
 // cost/expiry upon receipt, tracks receiving_history, updates PO status, and writes an audit log.
-app.post('/api/purchase-orders', (req: Request, res: Response) => {
+app.post('/api/purchase-orders', requireAuth, (req: Request, res: Response) => {
   try {
+    const reqUser = (req as any).user;
     const { action, newExpiryDate } = req.body;
     const po = req.body.po;
     const po_id = req.body.po_id || po?.po_id || req.body.id;
 
     if (!po_id && (!po || !po.po_id)) {
       return res.status(400).json({ success: false, error: 'Purchase order data or ID required' });
+    }
+
+    if (reqUser) {
+      const isReceiving = action === 'RECEIVE' || action === 'RECEIVE_PARTIAL';
+      const allowedPoRoles = isReceiving
+        ? ['Supervisor', 'Manager', 'Admin', 'Super Admin']
+        : ['Manager', 'Admin', 'Super Admin'];
+      if (!allowedPoRoles.includes(reqUser.role)) {
+        return res.status(403).json({
+          success: false,
+          error: `Forbidden: Requires ${allowedPoRoles.join(' or ')} permission`,
+        });
+      }
     }
 
     const resolvedPoId = po_id || po?.po_id;
@@ -1818,8 +2058,14 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
     const idx = db.purchaseOrders.findIndex(p => p.po_id === resolvedPoId);
     let targetPo = idx !== -1 ? db.purchaseOrders[idx] : (po ? { ...po } : null);
 
-    // Handle Delete action
+    // Handle Delete action (block deleting already-received POs to preserve inventory audit trail)
     if (action === 'DELETE') {
+      if (targetPo && (targetPo.status === 'RECEIVED' || targetPo.status === 'PARTIALLY_RECEIVED')) {
+        return res.status(400).json({
+          success: false,
+          error: `Cannot delete Purchase Order ${resolvedPoId} because goods have already been received (${targetPo.status}).`,
+        });
+      }
       db.purchaseOrders = db.purchaseOrders.filter(p => p.po_id !== resolvedPoId);
       sqliteDb.deletePurchaseOrder(resolvedPoId);
       saveDatabase();
@@ -1905,17 +2151,72 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
       });
     }
 
-    // Handle Goods Receiving (Partial, Cumulative, or Full)
+    // Handle Goods Receiving (Partial, Cumulative, or Full) — Idempotent, Validated & Atomic
     if (action === 'RECEIVE' || action === 'RECEIVE_PARTIAL') {
+      if (targetPo.status === 'CANCELLED') {
+        return res.status(400).json({
+          success: false,
+          error: `Cannot receive goods on cancelled Purchase Order ${targetPo.po_id}.`,
+        });
+      }
+      if (targetPo.status === 'RECEIVED') {
+        return res.status(400).json({
+          success: false,
+          error: `Purchase Order ${targetPo.po_id} has already been fully received.`,
+        });
+      }
+
       const receiptBatch = req.body.receiptBatch || req.body.receipt_batch;
+      const incomingReceiptId = receiptBatch?.receipt_id;
+      if (incomingReceiptId && targetPo.receiving_history.some((h: any) => h.receipt_id === incomingReceiptId)) {
+        // Idempotent retry: already recorded, return current state without double-adding stock
+        return res.json({
+          success: true,
+          alreadyProcessed: true,
+          po: targetPo,
+          purchaseOrders: db.purchaseOrders,
+          products: db.products,
+          version: db.version,
+        });
+      }
+
       const receivedItems = req.body.receivedItems || req.body.items;
       const itemsToReceive: Array<{ item_sn: string; quantity_received: number; expiry_date?: string }> =
         receiptBatch?.items || receivedItems || (targetPo.item_sn ? [{ item_sn: targetPo.item_sn, quantity_received: Number(targetPo.quantity_ordered) || 0, expiry_date: newExpiryDate }] : []);
 
+      // Pre-validate quantities and prevent over-receiving beyond ordered quantity
+      const allowOverReceive = Boolean(req.body.allowOverReceive);
+      const validItemsToReceive = itemsToReceive.filter(rx => Number(rx.quantity_received) > 0);
+      if (validItemsToReceive.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'At least one item with a positive received quantity is required.',
+        });
+      }
+      for (const rx of validItemsToReceive) {
+        const batchQty = Number(rx.quantity_received);
+        if (!Number.isFinite(batchQty) || batchQty <= 0) {
+          return res.status(400).json({ success: false, error: `Invalid received quantity for ${rx.item_sn}.` });
+        }
+        const existingLine = targetPo.items.find((i: any) => i.item_sn === rx.item_sn);
+        if (existingLine && !allowOverReceive) {
+          const ordered = Number(existingLine.quantity_ordered) || 0;
+          const prevRec = Number(existingLine.quantity_received) || 0;
+          if (ordered > 0 && prevRec + batchQty > ordered + 0.005) {
+            const remaining = Math.max(0, Math.round((ordered - prevRec) * 1000) / 1000);
+            return res.status(400).json({
+              success: false,
+              error: `Received quantity (${batchQty}) for ${existingLine.item_name || rx.item_sn} exceeds remaining pending quantity (${remaining}).`,
+            });
+          }
+        }
+      }
+
       let totalReceivedInThisBatch = 0;
       const batchLogItems: string[] = [];
+      const updatedProductsToPersist: any[] = [];
 
-      for (const rx of itemsToReceive) {
+      for (const rx of validItemsToReceive) {
         const batchQty = Number(rx.quantity_received) || 0;
         if (batchQty <= 0) continue;
 
@@ -1944,7 +2245,7 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
           lineItem.expiry_date = rx.expiry_date;
         }
 
-        // 2. Atomically increment product stock in central database by this batch's delta quantity
+        // 2. Stage product stock increment (persisted atomically with PO below)
         const prod = db.products.find(p => p.item_sn === rx.item_sn);
         if (prod) {
           const prevStock = Number(prod.quantity) || 0;
@@ -1956,7 +2257,7 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
           if (lineItem && lineItem.unit_cost) {
             prod.item_cost = Number(lineItem.unit_cost);
           }
-          sqliteDb.upsertProduct(prod);
+          updatedProductsToPersist.push(prod);
           batchLogItems.push(`${prod.item_name} (+${batchQty} ${prod.product_measure_unit || 'units'}, now: ${newStock})`);
         } else {
           batchLogItems.push(`${rx.item_sn} (+${batchQty})`);
@@ -1965,14 +2266,14 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
 
       // Append receipt batch to history
       const normalizedBatch = {
-        receipt_id: receiptBatch?.receipt_id || `REC-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        receipt_id: incomingReceiptId || `REC-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
         received_at: receiptBatch?.received_at || new Date().toISOString(),
-        received_by_staff_id: receiptBatch?.received_by_staff_id || receiptBatch?.receivedByStaffId || req.body.staff_id || 'STAFF',
+        received_by_staff_id: reqUser?.staffId || receiptBatch?.received_by_staff_id || receiptBatch?.receivedByStaffId || req.body.staff_id || 'STAFF',
         received_by_staff_name: receiptBatch?.received_by_staff_name || receiptBatch?.receivedByStaffName || req.body.staff_name || 'Staff',
-        received_by_role: receiptBatch?.received_by_role || 'Supervisor',
+        received_by_role: reqUser?.role || receiptBatch?.received_by_role || 'Supervisor',
         delivery_note_ref: receiptBatch?.delivery_reference || receiptBatch?.delivery_note_ref || receiptBatch?.deliveryReference || '',
         notes: receiptBatch?.receipt_notes || receiptBatch?.notes || receiptBatch?.receiptNotes || 'Goods receipt',
-        items: itemsToReceive.map(it => {
+        items: validItemsToReceive.map(it => {
           const matched = targetPo.items.find((ti: any) => ti.item_sn === it.item_sn);
           return {
             item_sn: it.item_sn,
@@ -2001,11 +2302,9 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
         targetPo.status = 'PARTIALLY_RECEIVED';
       }
 
-      // Audit Log Entry
+      // Tamper-evident Audit Log Entry
       const staffName = normalizedBatch.received_by_staff_name;
-      const auditEntry = {
-        id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        timestamp: new Date().toISOString(),
+      const auditEntry = buildServerAuditEntry({
         staff_id: normalizedBatch.received_by_staff_id,
         staff_name: staffName,
         staff_role: normalizedBatch.received_by_role,
@@ -2013,14 +2312,15 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
         action: allFullyReceived ? 'GOODS_RECEIVED' : 'PARTIAL_GOODS_RECEIVED',
         details: `${allFullyReceived ? 'Fully Received' : 'Partially Received'} PO ${targetPo.po_id}. Items: ${batchLogItems.join(', ')}. Receiver: ${staffName}. Pending remaining: ${targetPo.quantity_pending}.`,
         severity: 'SUCCESS',
-        hash: `hash_${Date.now()}`,
-      };
+      });
       db.auditLogs.unshift(auditEntry);
-      sqliteDb.addAuditLog(auditEntry);
-    }
 
-    // Direct write to SQLite
-    sqliteDb.upsertPurchaseOrder(targetPo);
+      // Commit stock increments, updated PO, and audit log together in one atomic SQLite transaction
+      sqliteDb.receivePurchaseOrder(targetPo, updatedProductsToPersist, auditEntry);
+    } else {
+      // Non-receiving PO create / metadata update
+      sqliteDb.upsertPurchaseOrder(targetPo);
+    }
 
     if (idx !== -1) {
       db.purchaseOrders[idx] = targetPo;
@@ -2050,13 +2350,20 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
 });
 
 // 12b. Purchase Orders DELETE: permanently removes a purchase order by ID and broadcasts the updated list
-app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
+app.delete('/api/purchase-orders/:id', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'ID required' });
 
     if (!Array.isArray(db.purchaseOrders)) {
       db.purchaseOrders = sqliteDb.getTable('purchase_orders');
+    }
+    const existingPo = db.purchaseOrders.find(p => p.po_id === id || p.id === id);
+    if (existingPo && (existingPo.status === 'RECEIVED' || existingPo.status === 'PARTIALLY_RECEIVED')) {
+      return res.status(400).json({
+        success: false,
+        error: `Cannot delete Purchase Order ${id} because goods have already been received (${existingPo.status}).`,
+      });
     }
     db.purchaseOrders = db.purchaseOrders.filter(p => p.po_id !== id && p.id !== id);
     sqliteDb.deletePurchaseOrder(id);
@@ -2081,7 +2388,7 @@ app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
 
 // 12c. Bulk Import / Upsert Purchase Orders
 // Creates a SQLite migration backup first, bulk-upserts purchase orders, and optionally updates product stock
-app.post('/api/purchase-orders/bulk', (req: Request, res: Response) => {
+app.post('/api/purchase-orders/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { purchaseOrders: newOrders, updateExisting = true, updateInventory = false } = req.body;
     if (!Array.isArray(newOrders) || newOrders.length === 0) {
@@ -2132,7 +2439,7 @@ app.get('/api/settings/discount-pin', (_req: Request, res: Response) => {
 });
 
 // Rotates the hashed store discount override PIN and updates discount guardrails after verifying a Manager/Admin PIN
-app.post('/api/settings/discount-pin', (req: Request, res: Response) => {
+app.post('/api/settings/discount-pin', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { newPin, managerPin, staff_id, staff_name, stacking_policy, max_discount_percent_cap, enforce_cost_floor } = req.body;
 
@@ -2219,7 +2526,7 @@ app.get('/api/discount-rules', (_req: Request, res: Response) => {
 });
 
 // Creates, updates, or deletes a promotional discount rule, logs an audit entry, and broadcasts to terminals
-app.post('/api/discount-rules', (req: Request, res: Response) => {
+app.post('/api/discount-rules', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { rule, action, staff_id, staff_name, staff_role } = req.body;
     if (!rule && action !== 'RESET') {
@@ -2323,7 +2630,7 @@ app.get('/api/categories', (_req: Request, res: Response) => {
 });
 
 // Creates, renames/updates, or deletes product categories; when renamed, cascades the new name across matching products
-app.post('/api/categories', (req: Request, res: Response) => {
+app.post('/api/categories', requireRole('Supervisor', 'Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const action = req.body.action || 'CREATE';
     const cat = req.body.category || {};
@@ -2461,7 +2768,7 @@ app.get('/api/employees', (_req: Request, res: Response) => {
 });
 
 // Creates, updates, or deletes a staff account, executes a FULL WAL checkpoint for immediate durability, and broadcasts
-app.post('/api/employees', (req: Request, res: Response) => {
+app.post('/api/employees', requireRole('Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { employee, action } = req.body;
     if (!employee || !employee.staff_id) {
@@ -2511,7 +2818,7 @@ app.get('/api/pos-terminals', (req: Request, res: Response) => {
 });
 
 // Creates, updates, or deletes a POS terminal/bank mapping; ensures only one default exists per terminal type
-app.post('/api/pos-terminals', (req: Request, res: Response) => {
+app.post('/api/pos-terminals', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { terminal, action } = req.body;
     if (!terminal || !terminal.id) {
@@ -2559,7 +2866,7 @@ app.post('/api/pos-terminals', (req: Request, res: Response) => {
 });
 
 // Permanently deletes a POS terminal or bank settlement account mapping by ID
-app.delete('/api/pos-terminals/:id', (req: Request, res: Response) => {
+app.delete('/api/pos-terminals/:id', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'ID required' });
@@ -2592,7 +2899,7 @@ app.get('/api/suppliers', (req: Request, res: Response) => {
 });
 
 // Creates, updates, or deletes a supplier record in SQLite and memory, then broadcasts to terminals
-app.post('/api/suppliers', (req: Request, res: Response) => {
+app.post('/api/suppliers', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { supplier, action } = req.body;
     if (!supplier || (!supplier.supplier_id && !supplier.id)) {
@@ -2604,6 +2911,15 @@ app.post('/api/suppliers', (req: Request, res: Response) => {
     if (!Array.isArray(db.suppliers)) db.suppliers = [];
 
     if (action === 'DELETE') {
+      const hasOpenPo = (db.purchaseOrders || []).some(
+        (p: any) => p.supplier_id === sId && (p.status === 'PENDING' || p.status === 'PARTIALLY_RECEIVED')
+      );
+      if (hasOpenPo) {
+        return res.status(400).json({
+          success: false,
+          error: 'Cannot delete supplier with open or partially received purchase orders.',
+        });
+      }
       db.suppliers = db.suppliers.filter(s => s.supplier_id !== sId);
       sqliteDb.deleteSupplier(sId);
     } else {
@@ -2631,10 +2947,20 @@ app.post('/api/suppliers', (req: Request, res: Response) => {
 });
 
 // Permanently removes a supplier record by ID
-app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
+app.delete('/api/suppliers/:id', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'ID required' });
+
+    const hasOpenPo = (db.purchaseOrders || []).some(
+      (p: any) => p.supplier_id === id && (p.status === 'PENDING' || p.status === 'PARTIALLY_RECEIVED')
+    );
+    if (hasOpenPo) {
+      return res.status(400).json({
+        success: false,
+        error: 'Cannot delete supplier with open or partially received purchase orders.',
+      });
+    }
 
     sqliteDb.deleteSupplier(id);
     if (!Array.isArray(db.suppliers)) db.suppliers = [];
@@ -2655,7 +2981,7 @@ app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
 
 // 16b. Bulk Import / Upsert Suppliers
 // Takes a pre-import migration backup snapshot in SQLite before bulk-upserting suppliers
-app.post('/api/suppliers/bulk', (req: Request, res: Response) => {
+app.post('/api/suppliers/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { suppliers: newSuppliers, updateExisting = true } = req.body;
     if (!Array.isArray(newSuppliers) || newSuppliers.length === 0) {
@@ -2685,34 +3011,57 @@ app.post('/api/suppliers/bulk', (req: Request, res: Response) => {
 // 14c. Local Image Upload for Items
 // Decodes a base64 image or data URI, determines a safe file extension & filename,
 // saves it into the persistent UPLOADS_DIR folder, and returns its `/uploads/...` URL.
-app.post('/api/upload-image', (req: Request, res: Response) => {
+app.post('/api/upload-image', requireAuth, (req: Request, res: Response) => {
   try {
     const fileData = req.body.fileData || req.body.image;
     const fileName = req.body.fileName || req.body.filename;
-    if (!fileData) {
+    if (!fileData || typeof fileData !== 'string') {
       return res.status(400).json({ success: false, error: 'Image data payload required' });
     }
 
     let buffer: Buffer;
     let extension = '.png';
 
-    const matches = fileData.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+    const matches = fileData.match(/^data:([A-Za-z0-9.+/-]+);base64,(.+)$/);
     if (matches && matches.length === 3) {
       const mime = matches[1].toLowerCase();
+      if (mime.includes('svg')) {
+        return res.status(400).json({ success: false, error: 'SVG uploads are not permitted for security reasons. Please use PNG, JPEG, WEBP, or GIF.' });
+      }
       if (mime.includes('jpeg') || mime.includes('jpg')) extension = '.jpg';
       else if (mime.includes('png')) extension = '.png';
       else if (mime.includes('webp')) extension = '.webp';
       else if (mime.includes('gif')) extension = '.gif';
-      else if (mime.includes('svg')) extension = '.svg';
+      else {
+        return res.status(400).json({ success: false, error: 'Unsupported image format. Allowed: PNG, JPEG, WEBP, GIF.' });
+      }
       buffer = Buffer.from(matches[2], 'base64');
     } else {
       buffer = Buffer.from(fileData, 'base64');
     }
 
+    // Enforce 5 MB decoded image ceiling
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      return res.status(400).json({ success: false, error: 'Image size must be between 1 byte and 5 MB.' });
+    }
+
+    // Verify file magic bytes (PNG, JPEG, GIF, WEBP) to reject disguised scripts/non-images
+    const isPng = buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isGif = buffer.length >= 4 && buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38;
+    const isWebp = buffer.length >= 12 && buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP';
+    if (!isPng && !isJpeg && !isGif && !isWebp) {
+      return res.status(400).json({ success: false, error: 'Invalid image content. File must be a valid PNG, JPEG, WEBP, or GIF.' });
+    }
+    if (isPng) extension = '.png';
+    else if (isJpeg) extension = '.jpg';
+    else if (isGif) extension = '.gif';
+    else if (isWebp) extension = '.webp';
+
     if (fileName) {
       const originalExt = path.extname(fileName).toLowerCase();
-      if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(originalExt)) {
-        extension = originalExt;
+      if (originalExt === '.svg') {
+        return res.status(400).json({ success: false, error: 'SVG uploads are not permitted for security reasons.' });
       }
     }
 
@@ -2802,7 +3151,7 @@ app.get('/api/cash-transfers', (req: Request, res: Response) => {
 });
 
 // Records a cash-to-bank deposit or bank-to-drawer float replenishment in SQLite with a detailed financial audit log
-app.post('/api/cash-transfers', (req: Request, res: Response) => {
+app.post('/api/cash-transfers', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { transfer } = req.body;
     if (!transfer || !transfer.transfer_id) {
@@ -2810,8 +3159,16 @@ app.post('/api/cash-transfers', (req: Request, res: Response) => {
     }
 
     const transferType = transfer.transfer_type || (transfer.destination_bank_name ? 'POS_TO_BANK' : 'BANK_TO_POS');
+    if (!['POS_TO_BANK', 'BANK_TO_POS'].includes(transferType)) {
+      return res.status(400).json({ success: false, error: 'Invalid transfer_type. Expected POS_TO_BANK or BANK_TO_POS.' });
+    }
     transfer.transfer_type = transferType;
     const isBankToPos = transferType === 'BANK_TO_POS';
+
+    const amtNum = Number(transfer.amount_transferred ?? transfer.amount);
+    if (!Number.isFinite(amtNum) || amtNum <= 0) {
+      return res.status(400).json({ success: false, error: 'Transfer amount must be a positive number.' });
+    }
 
     if (!Array.isArray(db.cashTransfers)) {
       db.cashTransfers = [];
@@ -2821,16 +3178,15 @@ app.post('/api/cash-transfers', (req: Request, res: Response) => {
     // Write directly to SQLite database with WAL checkpoint
     sqliteDb.addCashTransfer(transfer);
 
-    const amtNum = Number(transfer.amount_transferred ?? transfer.amount) || 0;
     const remainingFloat = Number(transfer.cashier_cash_after ?? transfer.cashier_cash_remaining) || 0;
 
-    // Record audit trail entry
-    const auditEntry = {
-      id: `AUD-${Date.now().toString().slice(-6)}`,
+    // Record tamper-evident chained audit trail entry
+    const auditEntry = buildServerAuditEntry({
+      idPrefix: 'AUD',
       timestamp: transfer.date_time || new Date().toISOString(),
-      staff_id: transfer.manager_staff_id,
-      staff_name: transfer.manager_staff_name,
-      role: transfer.manager_role,
+      staff_id: (req as any).user?.staffId || transfer.manager_staff_id || 'MANAGER',
+      staff_name: transfer.manager_staff_name || 'Manager',
+      role: (req as any).user?.role || transfer.manager_role || 'Manager',
       category: 'Finance',
       action: isBankToPos ? 'BANK_TO_POS_FLOAT_REPLENISHMENT' : 'CASH_TRANSFER_TO_BANK',
       details: isBankToPos
@@ -2844,8 +3200,7 @@ app.post('/api/cash-transfers', (req: Request, res: Response) => {
         cashier_id: transfer.cashier_staff_id,
         deposit_slip: transfer.deposit_slip_number,
       },
-      tamper_hash: `ctb-${Date.now()}`
-    };
+    });
 
     db.auditLogs.unshift(auditEntry);
     sqliteDb.addAuditLog(auditEntry);
@@ -2870,14 +3225,14 @@ app.post('/api/cash-transfers', (req: Request, res: Response) => {
 });
 
 // 16. Admin Reset to Default: removes the JSON mirror file, reloads state from SQLite, and notifies terminals
-app.post('/api/admin/reset', (req: Request, res: Response) => {
+app.post('/api/admin/reset', requireRole('Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     if (fs.existsSync(DB_FILE)) {
       fs.unlinkSync(DB_FILE);
     }
     db = loadDatabase();
     broadcast('DATABASE_RESET', { version: db.version });
-    res.json({ success: true, message: 'Database reset to default seed', version: db.version, db });
+    res.json({ success: true, message: 'JSON mirror cleared and state reloaded from SQLite', version: db.version, db });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -2935,7 +3290,7 @@ app.get('/api/database/backup', handleDatabaseBackup);
 app.get('/api/admin/backup', handleDatabaseBackup);
 
 // Mirrors a live SQLite backup copy into an admin-configured external folder (USB drive or cloud sync directory)
-app.post('/api/database/mirror-backup', (req: Request, res: Response) => {
+app.post('/api/database/mirror-backup', requireAuth, (req: Request, res: Response) => {
   try {
     let mirrorDir = typeof req.body?.mirrorDir === 'string' ? req.body.mirrorDir.trim() : '';
     if (!mirrorDir) {
@@ -2970,6 +3325,16 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
     if (!backup || typeof backup !== 'object') {
       return res.status(400).json({ success: false, error: 'Invalid backup file: Payload must be a valid JSON object' });
     }
+
+    // Structural validation: a real SmartSales backup carries at least one known data collection
+    const knownCollections = ['products', 'customers', 'sales', 'employees', 'suppliers', 'purchaseOrders'];
+    if (!knownCollections.some(k => Array.isArray((backup as any)[k]))) {
+      return res.status(400).json({ success: false, error: 'Invalid backup file: no SmartSales data collections were found' });
+    }
+
+    // Safety net: snapshot the current database before it is replaced so a bad restore can be undone
+    let preRestoreSnapshot: string | null = null;
+    try { preRestoreSnapshot = sqliteDb.createMigrationBackup('pre-restore'); } catch (e: any) { console.warn('[SERVER] Pre-restore backup failed:', e?.message); }
 
     const operatorName = staff_name ? `${staff_name} (${staff_role || 'Staff'})` : 'Authorized Staff';
 
@@ -3007,18 +3372,15 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
     };
 
     // Log the restore event into audit log
-    const auditEntry = {
-      id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      timestamp: new Date().toISOString(),
-      staff_id: staff_id || 'STAFF',
+    const auditEntry = buildServerAuditEntry({
+      staff_id: (req as any).user?.staffId || staff_id || 'STAFF',
       staff_name: staff_name || 'Staff',
-      staff_role: staff_role || 'Staff',
+      staff_role: (req as any).user?.role || staff_role || 'Staff',
       category: 'System',
       action: 'DATABASE_BACKUP_EXPORT',
       details: `Database restored and synchronized from external backup file by ${operatorName}. Restored ${db.products.length} products, ${db.sales.length} sales, ${db.customers.length} customers, ${db.categories?.length || 0} categories.`,
       severity: 'WARNING',
-      hash: `hash_${Date.now()}`,
-    };
+    });
     db.auditLogs.unshift(auditEntry);
 
     saveDatabase(db, { fullSnapshot: true, syncBackup: true });
@@ -3031,6 +3393,7 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
     res.json({
       success: true,
       message: 'Database successfully restored and synchronized across all terminals',
+      preRestoreSnapshot,
       version: db.version,
       summary: {
         productsCount: db.products.length,
@@ -3049,8 +3412,8 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
 };
 
 // Register both current (`/api/database/restore`) and legacy (`/api/admin/import`) restore aliases
-app.post('/api/database/restore', handleDatabaseRestore);
-app.post('/api/admin/import', handleDatabaseRestore);
+app.post('/api/database/restore', requireRole('Manager', 'Admin', 'Super Admin'), handleDatabaseRestore);
+app.post('/api/admin/import', requireRole('Manager', 'Admin', 'Super Admin'), handleDatabaseRestore);
 
 // -------------------------------------------------------------
 // VITE DEV SERVER (Dev) / STATIC ASSETS (Prod)

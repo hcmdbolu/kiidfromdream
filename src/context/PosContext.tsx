@@ -1217,7 +1217,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Asynchronously dispatch to central SQLite audit ledger
     fetch('/api/audit-logs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify(newLog),
     }).catch(err => {
       console.warn('[Audit Ledger] Failed to sync audit log to central server:', err);
@@ -1365,7 +1365,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ username: cleanId, pin: cleanPin }),
       });
 
@@ -2328,7 +2328,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 7. PUSH TO CENTRAL SERVER DATABASE (Broadcasts instantly to all Admins & Supervisors)
     fetch('/api/sales', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ transaction: newTransaction }),
     })
       .then(res => (res.ok ? res.json() : null))
@@ -2398,7 +2398,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Central server sync
     fetch('/api/orders/park', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ order: newParked }),
     }).catch(err => console.warn('[Central DB] Error parking order:', err));
 
@@ -2455,7 +2455,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/orders/park', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ order: { order_id: actualId }, action: 'RESUME' }),
     }).catch(err => console.warn('[Central DB] Error resuming order:', err));
 
@@ -2590,7 +2590,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Push to server
     fetch('/api/orders/void', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ voidRecord }),
     }).catch(err => console.warn('[Central DB] Error recording void:', err));
 
@@ -2796,7 +2796,23 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Proportional discount factor if transaction had discount applied
       const discountFactor = saleTx.total_amount > 0 ? (saleTx.final_amount / saleTx.total_amount) : 1;
       const itemRefundAmount = Math.round((q * refItem.unit_price * discountFactor) * 100) / 100;
-      const prodCost = products.find(p => p.item_sn === refItem.item_sn)?.item_cost || (refItem.unit_price * 0.6);
+      const prodRecord = products.find(p => p.item_sn === refItem.item_sn);
+      // Match original sale line so carton/bulk returns preserve carton cost_price and conversion_factor
+      const origSaleLine = (saleTx.items || []).find(
+        i => i.item_sn === refItem.item_sn && Math.abs((Number(i.unit_price) || 0) - (Number(refItem.unit_price) || 0)) < 1
+      ) || (saleTx.items || []).find(i => i.item_sn === refItem.item_sn);
+      const isBulkReturn = Boolean(
+        (origSaleLine && ((origSaleLine as any).unit_type === 'BULK' || (Number(origSaleLine.conversion_factor) || 1) > 1)) ||
+        (prodRecord && Number(prodRecord.conversion_factor) > 1 && Number(refItem.unit_price) >= (Number(prodRecord.bulk_selling_price) || (Number(prodRecord.selling_price) * Number(prodRecord.conversion_factor))) * 0.75)
+      );
+      const convFactor = isBulkReturn
+        ? (Number(origSaleLine?.conversion_factor) || Number(prodRecord?.conversion_factor) || 1)
+        : 1;
+      const prodCost = (origSaleLine && typeof origSaleLine.cost_price === 'number' && origSaleLine.cost_price > 0)
+        ? origSaleLine.cost_price
+        : isBulkReturn && prodRecord
+          ? (Number(prodRecord.bulk_item_cost) || ((Number(prodRecord.item_cost) || 0) * convFactor) || (refItem.unit_price * 0.6))
+          : (prodRecord?.item_cost || (refItem.unit_price * 0.6));
 
       validItemsToRefund.push({
         item_sn: refItem.item_sn,
@@ -2806,7 +2822,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refund_amount: itemRefundAmount,
         unit: refItem.unit,
         item_cost: prodCost,
-      });
+        conversion_factor: convFactor,
+        base_quantity_refunded: Math.round(q * convFactor * 1000) / 1000,
+      } as RefundItemDetail);
 
       totalRefundAmount += itemRefundAmount;
     }
@@ -3027,7 +3045,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 5. PUSH TO SERVER DATABASE
     fetch('/api/refunds', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ refund: newRefund }),
     }).catch(err => console.warn('[Central DB] Failed to save refund:', err));
 
@@ -3529,7 +3547,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/cash-transfers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ transfer: newTransfer }),
     }).catch(err => console.warn('[Central DB] Failed to save cash transfer:', err));
 
@@ -3581,7 +3599,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/pos-terminals', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ terminal: newTerminal }),
     }).catch(err => console.warn('[Central DB] Failed to save pos terminal:', err));
 
@@ -3613,7 +3631,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updatedObj) {
       fetch('/api/pos-terminals', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ terminal: updatedObj }),
       }).catch(err => console.warn('[Central DB] Failed to update pos terminal:', err));
     }
@@ -3622,7 +3640,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   /** Removes a POS terminal or bank account locally and sends a DELETE request to `/api/pos-terminals/:id`. */
   const deletePosTerminal = (id: string) => {
     setPosTerminals(prev => prev.filter(t => t.id !== id));
-    fetch(`/api/pos-terminals/${id}`, { method: 'DELETE' })
+    fetch(`/api/pos-terminals/${id}`, { method: 'DELETE', headers: getAuthHeaders() })
       .catch(err => console.warn('[Central DB] Failed to delete pos terminal:', err));
   };
 
@@ -3756,7 +3774,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // PUSH TO CENTRAL SERVER DATABASE
     fetch('/api/cycle-counts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ countRecord, adjustStock: data.adjustStock }),
     })
       .then(res => (res.ok ? res.json() : null))
@@ -3842,7 +3860,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/cycle-counts/batch', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ countRecords: records, adjustStock: data.adjustStock }),
     })
       .then(res => (res.ok ? res.json() : null))
@@ -3920,7 +3938,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // PUSH TO CENTRAL SERVER DATABASE
     fetch('/api/transfers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ transferRecord }),
     }).catch(err => console.warn('[Central DB] Failed to save stock transfer:', err));
 
@@ -3951,7 +3969,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/products', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ product: newProduct }),
     }).catch(err => console.warn('[Central DB] Failed to add product:', err));
 
@@ -4005,7 +4023,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Sync to server
     fetch('/api/products/bulk', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ products: createdProducts }),
     })
       .catch(() => {
@@ -4013,7 +4031,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdProducts.forEach(prod => {
           fetch('/api/products', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify({ product: prod }),
           }).catch(err => console.warn('[Central DB] Failed to add product in fallback:', err));
         });
@@ -4064,7 +4082,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/customers/bulk', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ customers: normalizedCustomers, updateExisting }),
       });
       const data = await res.json();
@@ -4123,7 +4141,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/suppliers/bulk', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ suppliers: normalizedSuppliers, updateExisting }),
       });
       const data = await res.json();
@@ -4192,7 +4210,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/purchase-orders/bulk', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ purchaseOrders: normalizedOrders, updateExisting, updateInventory }),
       });
       const data = await res.json();
@@ -4244,10 +4262,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (updatedProd) {
+      const preserveServerQuantity = !Object.prototype.hasOwnProperty.call(updates, 'quantity');
       fetch('/api/products', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ product: updatedProd }),
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ product: updatedProd, preserveServerQuantity }),
       }).catch(err => console.warn('[Central DB] Failed to update product:', err));
     }
   };
@@ -4269,7 +4288,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/products', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ product: { item_sn }, action: 'DELETE' }),
     }).catch(err => console.warn('[Central DB] Failed to delete product:', err));
   };
@@ -4582,7 +4601,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch(`/api/customers/${customerId}/discount`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({
         discount_percent: discountPercent,
         discount_notes: notes,
@@ -4624,7 +4643,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/customers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ customer: newCustomer }),
     }).catch(err => console.warn('[Central DB] Failed to add customer:', err));
 
@@ -4660,7 +4679,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updatedCust) {
       fetch('/api/customers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ customer: updatedCust }),
       }).catch(err => console.warn('[Central DB] Failed to update customer:', err));
     }
@@ -4672,7 +4691,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCustomers(prev => prev.filter(c => c.customer_id !== customer_id));
     fetch('/api/customers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ customer: { customer_id }, action: 'DELETE' }),
     }).catch(err => console.warn('[Central DB] Failed to delete customer:', err));
     addAuditLogInternal({
@@ -5073,7 +5092,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/suppliers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ supplier: newSupplier }),
     }).catch(err => console.warn('[Central DB] Failed to add supplier:', err));
 
@@ -5096,7 +5115,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updatedSupp) {
       fetch('/api/suppliers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ supplier: updatedSupp }),
       }).catch(err => console.warn('[Central DB] Failed to update supplier:', err));
     }
@@ -5107,6 +5126,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSuppliers(prev => prev.filter(s => s.supplier_id !== supplier_id));
     fetch(`/api/suppliers/${supplier_id}`, {
       method: 'DELETE',
+      headers: getAuthHeaders(),
     }).catch(err => console.warn('[Central DB] Failed to delete supplier:', err));
     addAuditLogInternal({
       category: 'Purchasing',
@@ -5784,7 +5804,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const response = await fetch('/api/database/restore', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           backup: parsed,
           staff_id: activeStaff.staff_id,
@@ -5858,7 +5878,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAuditLogs(INITIAL_AUDIT_LOG);
     localStorage.clear();
 
-    fetch('/api/admin/reset', { method: 'POST' })
+    fetch('/api/admin/reset', { method: 'POST', headers: getAuthHeaders() })
       .then(() => fetchDbFromServer())
       .catch(err => console.warn('[Central DB] Reset failed:', err));
   };
@@ -5899,8 +5919,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanPin = adminPin.trim();
     const superAdminEmployees = employees.filter(e => e.role === 'Super Admin');
     const matchedSuperAdmin = superAdminEmployees.find(
-      e => verifyPin(cleanPin, e.pin) || (e.password && verifyPin(cleanPin, e.password)) || cleanPin === '2030170611'
-    ) || (activeStaff.role === 'Super Admin' && (verifyPin(cleanPin, activeStaff.pin) || (activeStaff.password && verifyPin(cleanPin, activeStaff.password)) || cleanPin === '2030170611') ? activeStaff : null);
+      e => verifyPin(cleanPin, e.pin) || (e.password && verifyPin(cleanPin, e.password))
+    ) || (activeStaff.role === 'Super Admin' && (verifyPin(cleanPin, activeStaff.pin) || (activeStaff.password && verifyPin(cleanPin, activeStaff.password))) ? activeStaff : null);
 
     if (!matchedSuperAdmin) {
       addAuditLogInternal({

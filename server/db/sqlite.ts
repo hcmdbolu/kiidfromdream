@@ -1597,6 +1597,31 @@ export class PosDatabase {
     return { success: true };
   }
 
+  /**
+   * Atomically commits a Purchase Order goods receipt (stock increments + updated PO state +
+   * optional audit log) inside a single SQLite WAL transaction so a mid-flight crash or retry
+   * can never leave inventory incremented without the PO receiving_history updated.
+   */
+  public receivePurchaseOrder(
+    targetPo: any,
+    updatedProducts: any[],
+    auditEntry?: any
+  ) {
+    const runTransaction = this.transaction(() => {
+      for (const prod of updatedProducts) {
+        if (!prod || !prod.item_sn) continue;
+        this.upsertProduct(prod);
+      }
+      this.upsertPurchaseOrder(targetPo);
+      if (auditEntry) {
+        this.addAuditLog(auditEntry);
+      }
+    });
+    runTransaction();
+    this.touchVersion();
+    return { success: true };
+  }
+
   // ==========================================================================
   // BULK IMPORT & MIGRATION HELPERS
   // ==========================================================================
@@ -2524,9 +2549,27 @@ export class PosDatabase {
           );
 
           if (isCreditSale && requestedAmt > 0) {
-            // Cap debt reversal at the customer's remaining owed balance; any remainder was refunded in cash/channel
+            // Cap debt reversal at the minimum of:
+            //   (a) the customer's current owed balance,
+            //   (b) the refund amount, and
+            //   (c) the remaining unpaid credit originally created by THIS specific sale
+            //       so returning a partially-deposited sale can never wipe unrelated debt.
+            const origCredit = Number(originalSaleObj.credit_amount || 0) > 0
+              ? Number(originalSaleObj.credit_amount)
+              : Math.max(0, (Number(originalSaleObj.final_amount) || 0) - (Number(originalSaleObj.deposit_amount) || 0));
+            const priorRefundRows = this.db.prepare(
+              'SELECT data FROM refunds WHERE original_transaction_id = ? AND refund_id != ?'
+            ).all(origTxId, refundRecord.refund_id) as Array<{ data: string }>;
+            let priorCreditReversed = 0;
+            for (const pr of priorRefundRows) {
+              try {
+                const parsedPr = JSON.parse(pr.data);
+                priorCreditReversed += Number(parsedPr?.credit_reversed_amount) || 0;
+              } catch { /* ignore malformed historical row */ }
+            }
+            const maxReversibleForTx = Math.max(0, Math.round((origCredit - priorCreditReversed) * 100) / 100);
             const currentBal = Number(cust.balance) || 0;
-            const creditToReverse = Math.min(currentBal, requestedAmt);
+            const creditToReverse = Math.min(currentBal, requestedAmt, maxReversibleForTx);
             cust.balance = Math.max(0, Math.round((currentBal - creditToReverse) * 100) / 100);
             refundRecord.credit_reversed_amount = creditToReverse;
 

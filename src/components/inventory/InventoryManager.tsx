@@ -118,6 +118,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [editingItemSn, setEditingItemSn] = useState<string | null>(null);
+  const [originalEditQuantity, setOriginalEditQuantity] = useState<number | null>(null);
   const [isCycleCountOpen, setIsCycleCountOpen] = useState(false);
 
   // Dynamic available categories list
@@ -204,9 +205,15 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
       reader.onload = async () => {
         const base64Data = reader.result as string;
         try {
+          const token = localStorage.getItem('smartsales_auth_token');
+          const uploadHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) {
+            uploadHeaders['Authorization'] = `Bearer ${token}`;
+            uploadHeaders['x-session-token'] = token;
+          }
           const res = await fetch('/api/upload-image', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: uploadHeaders,
             body: JSON.stringify({ image: base64Data, filename: file.name }),
           });
           if (res.ok) {
@@ -297,6 +304,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
   /** Populates the modal form with an existing product's values, including multi-unit defaults. */
   const openEditModal = (product: Product) => {
     setEditingItemSn(product.item_sn);
+    setOriginalEditQuantity(product.quantity);
     setFormData({
       item_name: product.item_name,
       item_picture: product.item_picture,
@@ -370,7 +378,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     };
 
     if (editingItemSn) {
-      updateProduct(editingItemSn, payload);
+      // Omit quantity when unchanged so editing price/name/expiry never overwrites live sales stock
+      const updatePayload: Partial<Product> = { ...payload };
+      if (originalEditQuantity !== null && Math.abs(Number(formData.quantity) - Number(originalEditQuantity)) < 0.0001) {
+        delete updatePayload.quantity;
+      }
+      updateProduct(editingItemSn, updatePayload);
     } else {
       addProduct(payload);
     }

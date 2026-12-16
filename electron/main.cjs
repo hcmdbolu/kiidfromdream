@@ -297,15 +297,19 @@ ipcMain.handle('print-receipt', async (event, options = {}) => {
 // Native Save Report / Document as PDF Soft Copy: renders the current view to an A4 PDF and prompts where to save it
 ipcMain.handle('save-pdf', async (_event, options = {}) => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
+  const safeOpts = options && typeof options === 'object' ? options : {};
   try {
     const pdfBuffer = await mainWindow.webContents.printToPDF({
       printBackground: true,
       pageSize: 'A4',
-      landscape: Boolean(options.landscape),
+      landscape: Boolean(safeOpts.landscape),
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
     });
 
-    const defaultName = options.filename || `smartsales_report_${new Date().toISOString().slice(0, 10)}.pdf`;
+    const rawName = typeof safeOpts.filename === 'string' && safeOpts.filename.trim()
+      ? path.basename(safeOpts.filename.trim()).replace(/[^a-zA-Z0-9._-]/g, '_')
+      : `smartsales_report_${new Date().toISOString().slice(0, 10)}.pdf`;
+    const defaultName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: 'Download Report as PDF (Soft Copy)',
       defaultPath: defaultName,
@@ -333,12 +337,23 @@ ipcMain.handle('toggle-fullscreen', () => {
 });
 
 // Native Save Dialog for Database Backup: writes an exported JSON database snapshot to a user-chosen file
-ipcMain.handle('save-backup-file', async (event, { filename, content }) => {
+ipcMain.handle('save-backup-file', async (event, payload = {}) => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
+  const { filename, content } = payload && typeof payload === 'object' ? payload : {};
+  if (typeof content !== 'string' || content.length === 0) {
+    return { success: false, error: 'Backup content must be a non-empty JSON string.' };
+  }
+  if (Buffer.byteLength(content, 'utf-8') > 50 * 1024 * 1024) {
+    return { success: false, error: 'Backup payload exceeds the 50 MB safety limit.' };
+  }
   try {
+    const rawName = typeof filename === 'string' && filename.trim()
+      ? path.basename(filename.trim()).replace(/[^a-zA-Z0-9._-]/g, '_')
+      : `smartsales_pos_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    const safeFilename = rawName.toLowerCase().endsWith('.json') ? rawName : `${rawName}.json`;
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: 'Save POS Database Backup',
-      defaultPath: filename || `smartsales_pos_backup_${new Date().toISOString().slice(0, 10)}.json`,
+      defaultPath: safeFilename,
       filters: [{ name: 'JSON Backup (*.json)', extensions: ['json'] }],
     });
     if (canceled || !filePath) {

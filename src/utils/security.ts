@@ -8,7 +8,7 @@
  * Pure TypeScript SHA-256 digest generator (zero external dependencies) so hashing works
  * identically and synchronously in both Node.js and browser contexts.
  */
-function sha256(ascii: string): string {
+export function sha256(ascii: string): string {
   // Bitwise circular right-rotate helper used by SHA-256 compression rounds
   function rightRotate(value: number, amount: number): number {
     return (value >>> amount) | (value << (32 - amount));
@@ -164,9 +164,14 @@ export function verifyPin(enteredPin: string, storedValue: string): boolean {
 }
 
 // Server-side or fallback signing secret used to authenticate bearer session tokens
-const SECRET_APP_KEY = (typeof process !== 'undefined' && process.env && process.env.SESSION_SECRET) 
-  ? process.env.SESSION_SECRET 
-  : 'SMARTSALES_POS_ENTERPRISE_2026_SECRET';
+// The server generates a random per-installation secret at start-up and exports it via SESSION_SECRET.
+// The secret is read on every call (not at import time) so it can be set after this module loads.
+const FALLBACK_SECRET = 'SMARTSALES_POS_ENTERPRISE_2026_SECRET';
+function getSecretKey(): string {
+  return (typeof process !== 'undefined' && process.env && process.env.SESSION_SECRET)
+    ? process.env.SESSION_SECRET
+    : FALLBACK_SECRET;
+}
 
 /**
  * Generates a signed bearer session token for authenticated API requests
@@ -175,7 +180,7 @@ const SECRET_APP_KEY = (typeof process !== 'undefined' && process.env && process
 export function createSessionToken(staffId: string, role: string, ttlHours: number = 14): string {
   const expiresAt = Date.now() + ttlHours * 60 * 60 * 1000;
   const payload = `${staffId}.${role}.${expiresAt}`;
-  const signature = sha256(`${payload}.${SECRET_APP_KEY}`).slice(0, 32);
+  const signature = sha256(`${payload}.${getSecretKey()}`).slice(0, 32);
   return `${payload}.${signature}`;
 }
 
@@ -199,7 +204,7 @@ export function verifySessionToken(token: string): { valid: boolean; staffId?: s
     return { valid: false, error: 'Session token has expired' };
   }
 
-  const expectedSignature = sha256(`${staffId}.${role}.${expiresAt}.${SECRET_APP_KEY}`).slice(0, 32);
+  const expectedSignature = sha256(`${staffId}.${role}.${expiresAt}.${getSecretKey()}`).slice(0, 32);
   if (!timingSafeEqual(signature, expectedSignature)) {
     return { valid: false, error: 'Invalid token signature' };
   }

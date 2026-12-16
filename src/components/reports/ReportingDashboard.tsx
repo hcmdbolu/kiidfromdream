@@ -332,10 +332,113 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return customerDebtRepayments.filter(r => matchesDateRange(r.date_time));
   }, [customerDebtRepayments, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
+  // Fast lookup maps for unified P&L, COGS, and bulk-to-base unit resolution across all report sections
+  const productBySnMap = useMemo(() => new Map(products.map(p => [p.item_sn, p])), [products]);
+  const saleByTxIdMap = useMemo(() => new Map(sales.map(s => [s.transaction_id, s])), [sales]);
+
+  /**
+   * Resolves a sold or refunded line item's quantity in BASE units (KG/PCS) so `Volume Sold`
+   * always matches `Volume Available` and never mixes raw carton counts with loose weights.
+   */
+  const resolveBaseQuantity = (
+    qty: number,
+    item: any,
+    prod: any
+  ): number => {
+    const rawQty = Number(qty) || 0;
+    if (rawQty <= 0) return 0;
+    const explicitBase = Number(item?.base_quantity_deducted ?? item?.base_quantity_refunded) || 0;
+    if (explicitBase > 0) return explicitBase;
+    const explicitFactor = Number(item?.conversion_factor) || 0;
+    if (explicitFactor > 1) return rawQty * explicitFactor;
+    // Detect historical bulk/carton lines where conversion_factor was not stored on the line item
+    const prodFactor = Number(prod?.conversion_factor) || 1;
+    if (prod && prodFactor > 1) {
+      const bulkSell = Number(prod.bulk_selling_price) || ((Number(prod.selling_price) || 0) * prodFactor);
+      const bulkCost = Number(prod.bulk_item_cost) || ((Number(prod.item_cost) || 0) * prodFactor);
+      const linePrice = Number(item?.unit_price) || 0;
+      const lineCost = Number(item?.cost_price ?? item?.item_cost) || 0;
+      const looksLikeBulk =
+        item?.unit_type === 'BULK' ||
+        (bulkSell > 0 && linePrice >= bulkSell * 0.75) ||
+        (bulkCost > 0 && lineCost >= bulkCost * 0.75);
+      if (looksLikeBulk) {
+        return rawQty * prodFactor;
+      }
+    }
+    return rawQty;
+  };
+
+  /**
+   * Resolves the authoritative unit cost for a sold line item (prioritizing the historical
+   * sale-time `cost_price` snapshot over current catalog cost or 60% fallback).
+   */
+  const resolveSaleLineUnitCost = (item: any, prod: any): number => {
+    if (typeof item?.cost_price === 'number' && item.cost_price > 0) return item.cost_price;
+    if (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0) {
+      const prodFactor = Number(prod.conversion_factor) || 1;
+      const bulkSell = Number(prod.bulk_selling_price) || ((Number(prod.selling_price) || 0) * prodFactor);
+      if (prodFactor > 1 && (item?.unit_type === 'BULK' || (bulkSell > 0 && (Number(item?.unit_price) || 0) >= bulkSell * 0.75))) {
+        return Number(prod.bulk_item_cost) || (prod.item_cost * prodFactor);
+      }
+      return prod.item_cost;
+    }
+    return (Number(item?.unit_price) || 0) * 0.6;
+  };
+
+  /**
+   * Resolves the authoritative unit cost for a refunded line item.
+   * Prioritizes the ORIGINAL sale line's `cost_price` snapshot so carton/bulk refunds
+   * (including historical ones where `item_cost` fell back to 1-KG cost) reverse exact carton COGS.
+   */
+  const resolveRefundLineUnitCost = (refItem: any, origSale: any, prod: any): number => {
+    const refUnitPrice = Number(refItem?.unit_price) || 0;
+    if (origSale && Array.isArray(origSale.items) && origSale.items.length > 0) {
+      const matchedOrig =
+        origSale.items.find(
+          (i: any) => i.item_sn === refItem.item_sn && refUnitPrice > 0 && Math.abs((Number(i.unit_price) || 0) - refUnitPrice) < Math.max(1, refUnitPrice * 0.05)
+        ) || origSale.items.find((i: any) => i.item_sn === refItem.item_sn);
+      if (matchedOrig && typeof matchedOrig.cost_price === 'number' && matchedOrig.cost_price > 0) {
+        return matchedOrig.cost_price;
+      }
+    }
+    // Fallback for standalone/bulk refund lines without an original sale match
+    const prodFactor = Number(prod?.conversion_factor) || 1;
+    const bulkSell = prod ? (Number(prod.bulk_selling_price) || ((Number(prod.selling_price) || 0) * prodFactor)) : 0;
+    const isBulkRefund = Boolean(
+      prod && prodFactor > 1 && (
+        refItem?.unit_type === 'BULK' ||
+        (Number(refItem?.conversion_factor) || 1) > 1 ||
+        (bulkSell > 0 && refUnitPrice >= bulkSell * 0.75)
+      )
+    );
+    if (isBulkRefund && prod) {
+      const bulkCost = Number(prod.bulk_item_cost) || ((Number(prod.item_cost) || 0) * prodFactor);
+      if (bulkCost > 0) return bulkCost;
+    }
+    if (typeof refItem?.item_cost === 'number' && refItem.item_cost > 0) return refItem.item_cost;
+    if (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0) return prod.item_cost;
+    return refUnitPrice > 0 ? refUnitPrice * 0.6 : 2500;
+  };
+
+  /**
+   * Allocates a sale's post-discount `final_amount` proportionally across its line items so that
+   * sum(lineNetRevenue) === sale.final_amount across Top KPI, Category Breakdown, and Product Matrix.
+   */
+  const getSaleLineNetRevenues = (sale: any): number[] => {
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    const rawRevs = items.map((it: any) => Number(it.total_amount) || ((Number(it.unit_price) || 0) * (Number(it.quantity_sold) || 0)));
+    const rawSum = rawRevs.reduce((s: number, v: number) => s + v, 0);
+    const targetNet = Number(sale.final_amount) || 0;
+    if (rawSum <= 0) return rawRevs;
+    if (Math.abs(rawSum - targetNet) <= 0.01) return rawRevs;
+    const factor = targetNet / rawSum;
+    return rawRevs.map((v: number) => v * factor);
+  };
+
   // Executive P&L Financial Calculations (accrual basis) with Dynamic Discount & Refund Deductions:
   // - Retail Gross Sales -> minus Discounts -> Gross Invoiced Sales -> minus Refunds -> Net Revenue
-  // - Historical COGS prioritizes the item.cost_price snapshot recorded at sale time over current catalog cost
-  //   (falling back to 60% of unit price or ₦2,500 on legacy single-item records), minus COGS of returned goods
+  // - Uses the exact same cost and base-unit resolvers as the Product Matrix & Category Breakdown
   const { 
     retailGrossSales,
     totalDiscountsGiven,
@@ -362,7 +465,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let grossCogs = 0;
     let grossQty = 0;
 
-    // Step 1: Accumulate retail gross sales, discounts, invoiced turnover, gross COGS, and unit volume
+    // Step 1: Accumulate retail gross sales, discounts, invoiced turnover, gross COGS, and base-unit volume
     relevantSales.forEach(sale => {
       const disc = Number(sale.discount_applied) || 0;
       const finalAmt = Number(sale.final_amount) || 0;
@@ -375,20 +478,15 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(item => {
-          grossQty += item.quantity_sold;
-          const prod = products.find(p => p.item_sn === item.item_sn);
-          // AUDIT FIX: Prioritize historical item.cost_price snapshot recorded at time of sale
-          const unitCost = (typeof item.cost_price === 'number' && item.cost_price > 0)
-            ? item.cost_price
-            : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-              ? prod.item_cost
-              : item.unit_price * 0.6;
+          const prod = productBySnMap.get(item.item_sn);
+          grossQty += resolveBaseQuantity(item.quantity_sold, item, prod);
+          const unitCost = resolveSaleLineUnitCost(item, prod);
           grossCogs += unitCost * item.quantity_sold;
         });
       } else {
         const itemQty = sale.quantity_sold ?? 0;
-        grossQty += itemQty;
-        const prod = products.find(p => p.item_sn === sale.item_sn);
+        const prod = sale.item_sn ? productBySnMap.get(sale.item_sn) : undefined;
+        grossQty += resolveBaseQuantity(itemQty, sale, prod);
         const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
           ? prod.item_cost
           : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
@@ -400,34 +498,30 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let retCogs = 0;
     let retQty = 0;
 
-    // Step 2: Accumulate refund amounts, restocked quantities, and reversed COGS for returned items
+    // Step 2: Accumulate refund amounts, restocked base quantities, and reversed COGS for returned items
     relevantRefunds.forEach(ref => {
       refAmount += Number(ref.refund_amount) || 0;
+      const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       if (ref.items && ref.items.length > 0) {
         ref.items.forEach(item => {
           const q = Number(item.quantity_refunded) || 0;
-          retQty += q;
-          const prod = products.find(p => p.item_sn === item.item_sn);
-          // AUDIT FIX: Prioritize item_cost snapshot recorded at refund/sale time
-          const unitCost = (typeof item.item_cost === 'number' && item.item_cost > 0)
-            ? item.item_cost
-            : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-              ? prod.item_cost
-              : item.unit_price * 0.6;
+          const prod = productBySnMap.get(item.item_sn);
+          retQty += resolveBaseQuantity(q, item, prod);
+          const unitCost = resolveRefundLineUnitCost(item, origSale, prod);
           retCogs += unitCost * q;
         });
       } else {
         const q = Number(ref.quantity_refunded) || 0;
-        retQty += q;
-        const prod = products.find(p => p.item_sn === ref.item_sn);
-        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 ? prod.item_cost : 2500;
+        const prod = ref.item_sn ? productBySnMap.get(ref.item_sn) : undefined;
+        retQty += resolveBaseQuantity(q, ref, prod);
+        const unitCost = resolveRefundLineUnitCost(ref, origSale, prod);
         retCogs += unitCost * q;
       }
     });
 
     // Step 3: Derive net accrual P&L totals, gross profit, margin %, average order value, and discount rate
-    const netRev = Math.max(0, Math.round((grossRev - refAmount) * 100) / 100);
-    const netCostOfGoods = Math.max(0, Math.round((grossCogs - retCogs) * 100) / 100);
+    const netRev = Math.round((grossRev - refAmount) * 100) / 100;
+    const netCostOfGoods = Math.round((grossCogs - retCogs) * 100) / 100;
     const profit = Math.round(netRev - netCostOfGoods);
     const margin = netRev > 0 ? Math.round((profit / netRev) * 100) : 0;
     const aov = relevantSales.length > 0 ? Math.round(netRev / relevantSales.length) : 0;
@@ -447,12 +541,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       netCogs: netCostOfGoods,
       grossProfit: profit,
       profitMargin: margin,
-      grossQuantitySold: Math.round(grossQty * 100) / 100,
-      returnedQuantity: Math.round(retQty * 100) / 100,
-      netQuantitySold: Math.max(0, Math.round((grossQty - retQty) * 100) / 100),
+      grossQuantitySold: Math.round(grossQty * 1000) / 1000,
+      returnedQuantity: Math.round(retQty * 1000) / 1000,
+      netQuantitySold: Math.max(0, Math.round((grossQty - retQty) * 1000) / 1000),
       averageOrderValue: aov,
     };
-  }, [relevantSales, relevantRefunds, products]);
+  }, [relevantSales, relevantRefunds, productBySnMap, saleByTxIdMap]);
 
   // Backward compatibility alias for totalRevenue & totalCogs
   const totalRevenue = netRevenue;
@@ -1140,17 +1234,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       let cost = 0;
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(it => {
-          const prod = products.find(p => p.item_sn === it.item_sn);
-          const unitCost = (typeof it.cost_price === 'number' && it.cost_price > 0)
-            ? it.cost_price
-            : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-              ? prod.item_cost
-              : it.unit_price * 0.6;
+          const prod = productBySnMap.get(it.item_sn);
+          const unitCost = resolveSaleLineUnitCost(it, prod);
           cost += unitCost * it.quantity_sold;
         });
       } else {
-        const prod = products.find(p => p.item_sn === sale.item_sn);
-        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 ? prod.item_cost : 2500;
+        const prod = sale.item_sn ? productBySnMap.get(sale.item_sn) : undefined;
+        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 ? prod.item_cost : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
         cost += unitCost * (sale.quantity_sold || 0);
       }
 
@@ -1160,10 +1250,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       buckets[key].count += 1;
     });
 
-    // Deduct refunds and returned COGS from their matching time bucket
+    // Deduct refunds and returned COGS from their matching time bucket (creating the bucket if needed)
     relevantRefunds.forEach(ref => {
       const refDateStr = ref.date_time || (ref as any).timestamp || '';
       let key = '';
+      let label = '';
       if (isSingleDay) {
         const timeMatch = refDateStr.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
         if (timeMatch) {
@@ -1173,29 +1264,36 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           if (ampm === 'AM' && h === 12) h = 0;
           const windowHour = Math.floor(h / 2) * 2;
           key = `${String(windowHour).padStart(2, '0')}:00`;
+          label = `${key} - ${String(windowHour + 2).padStart(2, '0')}:00`;
         } else {
           key = '12:00';
+          label = 'Midday';
         }
       } else {
         key = extractDateKey(refDateStr) || 'Unknown';
+        label = key;
       }
 
-      if (buckets[key]) {
-        const refAmt = Number(ref.refund_amount) || 0;
-        let retCost = 0;
-        if (ref.items && ref.items.length > 0) {
-          ref.items.forEach(it => {
-            const prod = products.find(p => p.item_sn === it.item_sn);
-            const unitCost = (typeof it.item_cost === 'number' && it.item_cost > 0)
-              ? it.item_cost
-              : (prod && typeof prod.item_cost === 'number') ? prod.item_cost : it.unit_price * 0.6;
-            retCost += unitCost * (it.quantity_refunded || 0);
-          });
-        }
-        buckets[key].revenue = Math.max(0, buckets[key].revenue - refAmt);
-        buckets[key].cogs = Math.max(0, buckets[key].cogs - retCost);
-        buckets[key].profit = Math.max(0, buckets[key].revenue - buckets[key].cogs);
+      if (!buckets[key]) {
+        buckets[key] = { label, revenue: 0, cogs: 0, profit: 0, count: 0 };
       }
+      const refAmt = Number(ref.refund_amount) || 0;
+      const origSale = saleByTxIdMap.get(ref.original_transaction_id);
+      let retCost = 0;
+      if (ref.items && ref.items.length > 0) {
+        ref.items.forEach(it => {
+          const prod = productBySnMap.get(it.item_sn);
+          const unitCost = resolveRefundLineUnitCost(it, origSale, prod);
+          retCost += unitCost * (Number(it.quantity_refunded) || 0);
+        });
+      } else {
+        const prod = ref.item_sn ? productBySnMap.get(ref.item_sn) : undefined;
+        const unitCost = resolveRefundLineUnitCost(ref, origSale, prod);
+        retCost += unitCost * (Number(ref.quantity_refunded) || 0);
+      }
+      buckets[key].revenue -= refAmt;
+      buckets[key].cogs -= retCost;
+      buckets[key].profit = buckets[key].revenue - buckets[key].cogs;
     });
 
     const sortedKeys = Object.keys(buckets).sort();
@@ -1208,53 +1306,81 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       margin: buckets[k].revenue > 0 ? Math.round((buckets[k].profit / buckets[k].revenue) * 100) : 0,
       count: buckets[k].count,
     }));
-  }, [relevantSales, relevantRefunds, dateRange, products]);
+  }, [relevantSales, relevantRefunds, dateRange, productBySnMap, saleByTxIdMap]);
 
   // Category-Wise Realized Profit & Revenue Contribution for the SVG donut chart
-  // Rolls up line-item sales and historical COGS by product category, then computes profit share and color coding
+  // Rolls up post-discount net line sales, refunds, and historical COGS by product category so
+  // the sum of all category profits reconciles identically with the Top KPI Gross Profit
   const categoryProfitData = useMemo(() => {
     const catMap: { [cat: string]: { category: string; revenue: number; cogs: number; profit: number; qty: number } } = {};
 
-    // Aggregate revenue, COGS, profit, and unit volume per product category
+    // 1. Aggregate post-discount net revenue, historical COGS, and base-unit volume per category
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
-        sale.items.forEach(item => {
-          const prod = products.find(p => p.item_sn === item.item_sn);
+        const netLineRevs = getSaleLineNetRevenues(sale);
+        sale.items.forEach((item, idx) => {
+          const prod = productBySnMap.get(item.item_sn);
           const cat = prod?.product_category || 'General';
           if (!catMap[cat]) {
             catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
           }
-          const itemRev = item.total_amount || (item.unit_price * item.quantity_sold);
-          const unitCost = (typeof item.cost_price === 'number' && item.cost_price > 0)
-            ? item.cost_price
-            : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-              ? prod.item_cost
-              : item.unit_price * 0.6;
+          const itemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const unitCost = resolveSaleLineUnitCost(item, prod);
           const itemCost = unitCost * item.quantity_sold;
 
           catMap[cat].revenue += itemRev;
           catMap[cat].cogs += itemCost;
           catMap[cat].profit += (itemRev - itemCost);
-          catMap[cat].qty += item.quantity_sold;
+          catMap[cat].qty += resolveBaseQuantity(item.quantity_sold, item, prod);
         });
       } else {
-        const prod = products.find(p => p.item_sn === sale.item_sn);
+        const prod = sale.item_sn ? productBySnMap.get(sale.item_sn) : undefined;
         const cat = prod?.product_category || 'General';
         if (!catMap[cat]) {
           catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
         }
         const itemRev = sale.final_amount || 0;
-        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 ? prod.item_cost : 2500;
+        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
+          ? prod.item_cost
+          : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
         const itemCost = unitCost * (sale.quantity_sold || 0);
 
         catMap[cat].revenue += itemRev;
         catMap[cat].cogs += itemCost;
         catMap[cat].profit += (itemRev - itemCost);
-        catMap[cat].qty += (sale.quantity_sold || 0);
+        catMap[cat].qty += resolveBaseQuantity(sale.quantity_sold || 0, sale, prod);
       }
     });
 
-    const totalProf = Object.values(catMap).reduce((s, c) => s + Math.max(0, c.profit), 0);
+    // 2. Deduct period refunds and reversed COGS from their matching category
+    relevantRefunds.forEach(ref => {
+      const origSale = saleByTxIdMap.get(ref.original_transaction_id);
+      const refItems = Array.isArray(ref.items) && ref.items.length > 0
+        ? ref.items
+        : [{ item_sn: ref.item_sn, quantity_refunded: ref.quantity_refunded, refund_amount: ref.refund_amount, unit_price: (ref as any).unit_price, item_cost: (ref as any).item_cost }];
+      const lineAmtSum = refItems.reduce((s: number, it: any) => s + (Number(it.refund_amount) || 0), 0);
+      const targetRefAmt = Number(ref.refund_amount) || 0;
+      const amtScale = lineAmtSum > 0 && Math.abs(lineAmtSum - targetRefAmt) > 0.01 ? (targetRefAmt / lineAmtSum) : 1;
+
+      refItems.forEach((it: any) => {
+        const prod = it.item_sn ? productBySnMap.get(it.item_sn) : undefined;
+        const cat = prod?.product_category || 'General';
+        if (!catMap[cat]) {
+          catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
+        }
+        const qtyRef = Number(it.quantity_refunded) || 0;
+        const amtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const unitCost = resolveRefundLineUnitCost(it, origSale, prod);
+        const costRef = unitCost * qtyRef;
+
+        catMap[cat].revenue -= amtRef;
+        catMap[cat].cogs -= costRef;
+        catMap[cat].profit = catMap[cat].revenue - catMap[cat].cogs;
+        catMap[cat].qty = Math.max(0, catMap[cat].qty - resolveBaseQuantity(qtyRef, it, prod));
+      });
+    });
+
+    const totalPositiveProf = Object.values(catMap).reduce((s, c) => s + Math.max(0, c.profit), 0);
     const colors = [
       '#10b981', // emerald
       '#3b82f6', // blue
@@ -1269,10 +1395,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
     return Object.values(catMap)
       .map((item, idx) => {
-        const prof = Math.max(0, Math.round(item.profit));
+        // Preserve true signed net profit (never clamp negative losses to ₦0); keep donut arc share >= 0
+        const prof = Math.round(item.profit);
         const rev = Math.round(item.revenue);
         const margin = rev > 0 ? Math.round((prof / rev) * 100) : 0;
-        const share = totalProf > 0 ? Math.round((prof / totalProf) * 1000) / 10 : 0;
+        const share = totalPositiveProf > 0 ? Math.round((Math.max(0, prof) / totalPositiveProf) * 1000) / 10 : 0;
         return {
           ...item,
           revenue: rev,
@@ -1284,23 +1411,24 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         };
       })
       .sort((a, b) => b.profit - a.profit);
-  }, [relevantSales, products]);
+  }, [relevantSales, relevantRefunds, productBySnMap, saleByTxIdMap]);
 
   // Product Profitability & Cost-Floor Risk Matrix:
-  // Computes per-SKU net sales, historical COGS, gross profit, margin %, and live available stock,
-  // classifying products into High-Margin Champions (>=30%), Healthy (15%-29%), or Cost-Floor Risks (<15%)
+  // Computes per-SKU post-discount net sales, historical COGS, gross profit, margin %, base-unit
+  // volume sold, and live available stock so Matrix Totals reconcile 100% with Top KPI Gross Profit
   const productProfitabilityMatrix = useMemo(() => {
     const pStats: { [sn: string]: { sn: string; name: string; category: string; qty: number; revenue: number; cogs: number; profit: number; currentCost: number; currentPrice: number } } = {};
 
-    // Accumulate gross sales volume, revenue, historical COGS, and profit per product SKU
+    // 1. Accumulate post-discount net revenue, historical COGS, and base-unit volume per product SKU
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
-        sale.items.forEach(item => {
-          const prod = products.find(p => p.item_sn === item.item_sn);
+        const netLineRevs = getSaleLineNetRevenues(sale);
+        sale.items.forEach((item, idx) => {
+          const prod = productBySnMap.get(item.item_sn);
           if (!pStats[item.item_sn]) {
             pStats[item.item_sn] = {
               sn: item.item_sn,
-              name: item.item_name,
+              name: item.item_name || prod?.item_name || item.item_sn,
               category: prod?.product_category || 'General',
               qty: 0,
               revenue: 0,
@@ -1310,25 +1438,21 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               currentPrice: prod?.selling_price || item.unit_price,
             };
           }
-          const itemRev = item.total_amount || (item.unit_price * item.quantity_sold);
-          const unitCost = (typeof item.cost_price === 'number' && item.cost_price > 0)
-            ? item.cost_price
-            : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-              ? prod.item_cost
-              : item.unit_price * 0.6;
+          const itemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const unitCost = resolveSaleLineUnitCost(item, prod);
           const itemCost = unitCost * item.quantity_sold;
 
-          pStats[item.item_sn].qty += item.quantity_sold;
+          pStats[item.item_sn].qty += resolveBaseQuantity(item.quantity_sold, item, prod);
           pStats[item.item_sn].revenue += itemRev;
           pStats[item.item_sn].cogs += itemCost;
-          pStats[item.item_sn].profit += (itemRev - itemCost);
+          pStats[item.item_sn].profit = pStats[item.item_sn].revenue - pStats[item.item_sn].cogs;
         });
       } else if (sale.item_sn) {
-        const prod = products.find(p => p.item_sn === sale.item_sn);
+        const prod = productBySnMap.get(sale.item_sn);
         if (!pStats[sale.item_sn]) {
           pStats[sale.item_sn] = {
             sn: sale.item_sn,
-            name: sale.item_name || sale.item_sn,
+            name: sale.item_name || prod?.item_name || sale.item_sn,
             category: prod?.product_category || 'General',
             qty: 0,
             revenue: 0,
@@ -1339,50 +1463,67 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           };
         }
         const itemRev = sale.final_amount || 0;
-        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 ? prod.item_cost : 2500;
+        const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
+          ? prod.item_cost
+          : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
         const itemCost = unitCost * (sale.quantity_sold || 0);
 
-        pStats[sale.item_sn].qty += (sale.quantity_sold || 0);
+        pStats[sale.item_sn].qty += resolveBaseQuantity(sale.quantity_sold || 0, sale, prod);
         pStats[sale.item_sn].revenue += itemRev;
         pStats[sale.item_sn].cogs += itemCost;
-        pStats[sale.item_sn].profit += (itemRev - itemCost);
+        pStats[sale.item_sn].profit = pStats[sale.item_sn].revenue - pStats[sale.item_sn].cogs;
       }
     });
 
-    // Deduct returned items from each SKU's volume, net revenue, historical COGS, and profit
+    // 2. Deduct returned items (including cross-day refunds for SKUs with no new sale in this period)
     relevantRefunds.forEach(ref => {
+      const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       const refItems = Array.isArray(ref.items) && ref.items.length > 0
         ? ref.items
-        : [{ item_sn: ref.item_sn, quantity_refunded: ref.quantity_refunded, refund_amount: ref.refund_amount }];
+        : [{ item_sn: ref.item_sn, item_name: (ref as any).item_name, quantity_refunded: ref.quantity_refunded, refund_amount: ref.refund_amount, unit_price: (ref as any).unit_price, item_cost: (ref as any).item_cost }];
+      const lineAmtSum = refItems.reduce((s: number, it: any) => s + (Number(it.refund_amount) || 0), 0);
+      const targetRefAmt = Number(ref.refund_amount) || 0;
+      const amtScale = lineAmtSum > 0 && Math.abs(lineAmtSum - targetRefAmt) > 0.01 ? (targetRefAmt / lineAmtSum) : 1;
+
       refItems.forEach((it: any) => {
-        if (!it.item_sn || !pStats[it.item_sn]) return;
-        const prod = products.find(pr => pr.item_sn === it.item_sn);
+        const sn = it.item_sn || 'UNKNOWN-SKU';
+        const prod = productBySnMap.get(sn);
+        if (!pStats[sn]) {
+          pStats[sn] = {
+            sn,
+            name: it.item_name || prod?.item_name || sn,
+            category: prod?.product_category || 'General',
+            qty: 0,
+            revenue: 0,
+            cogs: 0,
+            profit: 0,
+            currentCost: prod?.item_cost || 0,
+            currentPrice: prod?.selling_price || (Number(it.unit_price) || 0),
+          };
+        }
         const qtyRef = Number(it.quantity_refunded) || 0;
-        const amtRef = Number(it.refund_amount ?? ref.refund_amount) || 0;
-        const unitCost = (typeof it.item_cost === 'number' && it.item_cost > 0)
-          ? it.item_cost
-          : (prod && typeof prod.item_cost === 'number' && prod.item_cost > 0)
-            ? prod.item_cost
-            : pStats[it.item_sn].currentCost || 0;
+        const amtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const unitCost = resolveRefundLineUnitCost(it, origSale, prod);
         const costRef = unitCost * qtyRef;
 
-        pStats[it.item_sn].qty = Math.max(0, pStats[it.item_sn].qty - qtyRef);
-        pStats[it.item_sn].revenue = Math.max(0, pStats[it.item_sn].revenue - amtRef);
-        pStats[it.item_sn].cogs = Math.max(0, pStats[it.item_sn].cogs - costRef);
-        pStats[it.item_sn].profit = pStats[it.item_sn].revenue - pStats[it.item_sn].cogs;
+        pStats[sn].qty -= resolveBaseQuantity(qtyRef, it, prod);
+        pStats[sn].revenue -= amtRef;
+        pStats[sn].cogs -= costRef;
+        pStats[sn].profit = pStats[sn].revenue - pStats[sn].cogs;
       });
     });
 
-    // Enrich each SKU with live inventory stock, clean rounding, and profitability health status
+    // 3. Enrich each SKU with live inventory stock, base-unit rounding, weighted average unit cost, and health status
     return Object.values(pStats).map(p => {
-      const prod = products.find(pr => pr.item_sn === p.sn);
-      const cleanQty = Math.round(Math.max(0, p.qty) * 1000) / 1000;
+      const prod = productBySnMap.get(p.sn);
+      const cleanQty = Math.round(p.qty * 1000) / 1000;
       const availableQty = Math.round((Number(prod?.quantity) || 0) * 1000) / 1000;
       const unit = prod?.product_measure_unit || 'PCS';
       const rev = Math.round(p.revenue);
       const cogs = Math.round(p.cogs);
       const profit = Math.round(p.profit);
-      const margin = rev > 0 ? Math.round((profit / rev) * 100) : 0;
+      const avgUnitCost = cleanQty > 0 ? Math.round((p.cogs / cleanQty) * 100) / 100 : (p.currentCost || 0);
+      const margin = rev > 0 ? Math.round((profit / rev) * 100) : (profit < 0 ? -100 : 0);
       let status: 'champion' | 'healthy' | 'risk' = 'healthy';
       if (margin >= 30) status = 'champion';
       else if (margin < 15) status = 'risk';
@@ -1395,11 +1536,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         revenue: rev,
         cogs,
         profit,
+        avgUnitCost,
         margin,
         status,
       };
     }).sort((a, b) => b.profit - a.profit);
-  }, [relevantSales, relevantRefunds, products]);
+  }, [relevantSales, relevantRefunds, productBySnMap, saleByTxIdMap]);
 
   // 6-Step Financial Bridge (Cash Flow & Margin Waterfall) from Retail Gross Sales down to Gross Profit
   const waterfallData = useMemo(() => {
@@ -2426,9 +2568,14 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           ₦{p.revenue.toLocaleString()}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono text-slate-600">
-                          ₦{p.cogs.toLocaleString()}
+                          <div>₦{p.cogs.toLocaleString()}</div>
+                          {p.avgUnitCost > 0 && (
+                            <span className="block text-[10px] text-slate-400">
+                              @ ₦{p.avgUnitCost.toLocaleString()}/{p.unit}
+                            </span>
+                          )}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700">
+                        <td className={`py-2.5 px-4 text-right font-mono font-black ${p.profit < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                           ₦{p.profit.toLocaleString()}
                         </td>
                         <td className="py-2.5 px-4 text-center">
