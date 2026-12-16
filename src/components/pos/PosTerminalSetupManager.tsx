@@ -1,3 +1,8 @@
+/**
+ * PosTerminalSetupManager.tsx
+ * Configuration and reconciliation dashboard for managing the store's wireless POS card terminals
+ * and commercial bank transfer accounts, including per-channel transaction volume metrics.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -25,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PosTerminalConfig, PosAccountType, PosProvider } from '../../types';
 
+/** Brand badge color styles keyed by supported Nigerian POS/bank providers. */
 const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   Moniepoint: { bg: 'bg-blue-500/10', text: 'text-blue-700', border: 'border-blue-300' },
   OPay: { bg: 'bg-emerald-500/10', text: 'text-emerald-700', border: 'border-emerald-300' },
@@ -38,6 +44,7 @@ const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string
   Other: { bg: 'bg-slate-500/10', text: 'text-slate-700', border: 'border-slate-300' },
 };
 
+/** Selectable provider options offered in the add/edit terminal form. */
 const PROVIDER_OPTIONS: PosProvider[] = [
   'Moniepoint',
   'OPay',
@@ -51,7 +58,12 @@ const PROVIDER_OPTIONS: PosProvider[] = [
   'Other'
 ];
 
+/**
+ * Manages POS terminal and bank transfer account records: displays KPI summaries,
+ * supports filtering/searching, copies account numbers, and handles add/edit/delete modals.
+ */
 export const PosTerminalSetupManager: React.FC = () => {
+  // Terminal CRUD actions and sales/debt collections used to compute per-channel volume stats
   const { 
     posTerminals, 
     addPosTerminal, 
@@ -62,6 +74,7 @@ export const PosTerminalSetupManager: React.FC = () => {
     activeStaff 
   } = usePos();
 
+  // List filter, search query, and clipboard copy indicator state
   const [filterType, setFilterType] = useState<'ALL' | 'POS_TERMINAL' | 'BANK_TRANSFER_ACCOUNT'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -85,7 +98,7 @@ export const PosTerminalSetupManager: React.FC = () => {
   const [formStatus, setFormStatus] = useState<'Active' | 'Inactive'>('Active');
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Compute tagged transaction volumes per terminal/bank account
+  // Compute tagged transaction counts and Naira volumes across sales, splits, and debt repayments
   const terminalStats = useMemo(() => {
     const stats: Record<string, { count: number; totalVolume: number }> = {};
     
@@ -121,12 +134,12 @@ export const PosTerminalSetupManager: React.FC = () => {
     return stats;
   }, [posTerminals, sales, customerDebtRepayments]);
 
-  // Aggregate stats
+  // Aggregate KPI counts and total tracked collection volume across all configured channels
   const totalPosCount = posTerminals.filter(t => t.type === 'POS_TERMINAL').length;
   const totalBankCount = posTerminals.filter(t => t.type === 'BANK_TRANSFER_ACCOUNT').length;
   const totalVolumeTracked = Object.values(terminalStats).reduce((sum, s) => sum + s.totalVolume, 0);
 
-  // Open modal for new
+  // Resets form fields with sensible defaults and opens the modal to add a new terminal/account
   const handleOpenAddModal = () => {
     setEditingTerminal(null);
     setFormName('');
@@ -144,7 +157,7 @@ export const PosTerminalSetupManager: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  // Open modal for editing
+  // Populates the form with an existing terminal/account record and opens the modal for editing
   const handleOpenEditModal = (term: PosTerminalConfig) => {
     setEditingTerminal(term);
     setFormName(term.name);
@@ -162,7 +175,7 @@ export const PosTerminalSetupManager: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  // Provider change auto-updates bank name
+  // Auto-fills the official bank name whenever the user switches the financial provider
   const handleProviderChange = (provider: PosProvider) => {
     setFormProvider(provider);
     if (provider === 'Moniepoint') setFormBankName('Moniepoint Microfinance Bank');
@@ -176,7 +189,7 @@ export const PosTerminalSetupManager: React.FC = () => {
     else if (provider === 'Kuda') setFormBankName('Kuda Microfinance Bank');
   };
 
-  // Submit form
+  // Validates required fields and either creates or updates the POS terminal / bank account record
   const handleSaveTerminal = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -229,14 +242,14 @@ export const PosTerminalSetupManager: React.FC = () => {
     setIsModalOpen(false);
   };
 
-  // Copy account number helper
+  // Copies the settlement account number to the clipboard and briefly shows a confirmation badge
   const handleCopyAccount = (accountNumber: string, id: string) => {
     navigator.clipboard.writeText(accountNumber);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2500);
   };
 
-  // Filtered devices list
+  // Filters configured terminals/accounts by selected tab type and free-text search query
   const filteredTerminals = useMemo(() => {
     return posTerminals.filter(term => {
       const matchType = filterType === 'ALL' || term.type === filterType;
@@ -528,6 +541,7 @@ export const PosTerminalSetupManager: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
             
+            {/* Modal Header */}
             <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 rounded-xl bg-emerald-500 text-slate-950">

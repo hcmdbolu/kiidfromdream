@@ -1,3 +1,8 @@
+/**
+ * Collapsible left-hand navigation sidebar for SmartSales POS.
+ * Displays store branding, the active staff card, held-order alerts, role-filtered module
+ * navigation, quick operational tools, database sync status, and terminal lock/sign-out controls.
+ */
 import React from 'react';
 import { usePos } from '../context/PosContext';
 import { 
@@ -31,6 +36,7 @@ import {
 } from 'lucide-react';
 import { ROLE_BADGES } from '../utils/rbac';
 
+/** Props for controlling active tab routing, modal launchers, and responsive sidebar state. */
 interface SidebarProps {
   currentTab: string;
   setCurrentTab: (tab: string) => void;
@@ -45,6 +51,9 @@ interface SidebarProps {
   setMobileMenuOpen?: (open: boolean) => void;
 }
 
+/**
+ * Renders the responsive navigation drawer (mobile) and collapsible side rail (desktop).
+ */
 export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   setCurrentTab,
@@ -81,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     forceSync
   } = usePos();
 
+  // Derive active staff role badge and permission tier flags for menu filtering
   const roleBadge = ROLE_BADGES[activeStaff.role] || ROLE_BADGES.Cashier;
   const isSuperAdmin = activeStaff.role === 'Super Admin';
   const isAdminOrSuper = activeStaff.role === 'Admin' || isSuperAdmin;
@@ -194,11 +204,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
+  // Switch to the selected module tab and automatically close the mobile drawer
   const handleSelectTab = (tabId: string) => {
     setCurrentTab(tabId);
     if (setMobileMenuOpen) setMobileMenuOpen(false);
   };
 
+  // Preload lazy-loaded module bundles on hover so tab transitions feel instantaneous
   const prefetchTabChunk = (tabId: string) => {
     if (tabId === 'sales') void import('./sales/SalesHistoryManager');
     else if (tabId === 'cycle_count') void import('./inventory/CycleCountManager');

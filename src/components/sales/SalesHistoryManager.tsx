@@ -1,3 +1,11 @@
+/**
+ * SalesHistoryManager.tsx
+ * Multi-tab Sales Transactions, Customer Refunds, and Voided Orders audit view
+ * for SmartSales POS. Uses SQLite-backed server pagination (`/api/sales`) with
+ * instant in-memory fallback, debounced search, O(1) customer/staff lookup maps,
+ * cross-format date filtering, legacy data migration triggers, receipt reprinting,
+ * refund voucher printing, and voided checkout inspection modals.
+ */
 import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { SaleTransaction, RefundRecord, VoidedOrderRecord } from '../../types';
@@ -24,15 +32,21 @@ import {
   Printer
 } from 'lucide-react';
 
+/** Callbacks provided by the parent view to open receipt reprints and refund workflows. */
 interface SalesHistoryManagerProps {
   onViewReceipt: (tx: SaleTransaction) => void;
   onOpenRefundForTx: (tx: SaleTransaction) => void;
 }
 
+/**
+ * Full-page transaction history workspace featuring three filterable tabs
+ * (Sales Log, Refunds & Returns, Voided Orders) plus live cloud sync indicators.
+ */
 export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
   onViewReceipt,
   onOpenRefundForTx,
 }) => {
+  // Pull sales/refund/void ledgers, directory records, sync status, and migration trigger from context
   const { 
     sales, 
     refunds, 
@@ -48,8 +62,10 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     openMigrationModal
   } = usePos();
 
+  // Only Managers and Admins can initiate refunds from the sales ledger
   const canRefund = activeStaff.role === 'Manager' || activeStaff.role === 'Admin';
 
+  // Active tab, filter criteria, and detail/voucher modal selection states
   const [activeTab, setActiveTab] = useState<'sales' | 'refunds' | 'voided'>('sales');
   const [search, setSearch] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<string>('All');
@@ -59,6 +75,8 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
   const [voidReasonFilter, setVoidReasonFilter] = useState<string>('All');
   const [selectedVoidRecord, setSelectedVoidRecord] = useState<VoidedOrderRecord | null>(null);
   const [selectedRefundVoucher, setSelectedRefundVoucher] = useState<RefundRecord | null>(null);
+
+  // Debounced search query, per-tab pagination indices, and server-paginated SQLite cache
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number | 'All'>(50);
@@ -78,14 +96,14 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return () => clearTimeout(t);
   }, [search]);
 
-  // Reset pagination whenever filters change
+  // Reset pagination back to page 1 across all tabs whenever filter criteria change
   useEffect(() => {
     setCurrentPage(1);
     setRefundsPage(1);
     setVoidsPage(1);
   }, [debouncedSearch, paymentFilter, terminalFilter, dateFilter, originFilter, voidReasonFilter]);
 
-  // Precomputed O(1) lookup maps to eliminate O(N*M) linear scans per row
+  // Precomputed O(1) lookup maps to eliminate O(N*M) linear scans per rendered row
   const customerMap = useMemo(() => {
     const map = new Map<string, typeof customers[number]>();
     customers.forEach(c => map.set(c.customer_id, c));
@@ -98,6 +116,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return map;
   }, [employees]);
 
+  // Format a Date object into a local calendar YYYY-MM-DD key
   const getLocalDateString = (d: Date = new Date()): string => {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -105,6 +124,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return `${y}-${m}-${day}`;
   };
 
+  // Normalize ISO, slash-formatted (DD/MM/YYYY or MM/DD/YYYY), or locale date strings into YYYY-MM-DD
   const extractDateKey = (dateTimeStr?: string | null, preferDayFirst = false): string => {
     if (!dateTimeStr || typeof dateTimeStr !== 'string') return '';
     const trimmed = dateTimeStr.trim();
@@ -142,6 +162,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return trimmed.split(/[\s,T]+/)[0] || '';
   };
 
+  // Convert preset date filter options ('today', 'yesterday', 'week', 'month') into inclusive YYYY-MM-DD bounds
   const getDateRangeBounds = (filter: string): { startDate: string; endDate: string } | null => {
     if (!filter || filter === 'All') return null;
     const now = new Date();
@@ -166,6 +187,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return null;
   };
 
+  // Check whether a record timestamp falls inside the active inclusive YYYY-MM-DD date bounds
   const matchesDateRange = (
     dateTimeStr: string | null | undefined,
     range: { startDate: string; endDate: string } | null,
@@ -277,6 +299,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     });
   }, [activeTab, sales, debouncedSearch, paymentFilter, terminalFilter, dateFilter, originFilter, customerMap]);
 
+  // Reconcile server-paginated SQLite results vs local in-memory pagination slice
   const useServerSales = Boolean(serverPageData && pageSize !== 'All' && activeTab === 'sales');
   const totalSalesCount = useServerSales ? serverPageData!.total : filteredSales.length;
 
@@ -295,7 +318,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return filteredSales.slice(startIdx, startIdx + pageSize);
   }, [useServerSales, serverPageData, filteredSales, safeCurrentPage, pageSize]);
 
-  // Filtered & paginated Refunds (O(1) lookup + date filter + memoized)
+  // Filtered & paginated Refunds (O(1) customer lookup + date filter + memoized slice)
   const filteredRefunds = useMemo(() => {
     if (activeTab !== 'refunds') return [];
     const q = debouncedSearch.toLowerCase();
@@ -317,6 +340,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     });
   }, [activeTab, refunds, debouncedSearch, dateFilter, customerMap]);
 
+  // Compute total pages and active slice for the Refunds tab
   const refundsTotalPages = useMemo(() => {
     if (pageSize === 'All' || filteredRefunds.length === 0) return 1;
     return Math.max(1, Math.ceil(filteredRefunds.length / pageSize));
@@ -330,7 +354,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     return filteredRefunds.slice(startIdx, startIdx + pageSize);
   }, [filteredRefunds, safeRefundsPage, pageSize]);
 
-  // Filtered & paginated Voided Orders (memoized with date range support)
+  // Filtered & paginated Voided Orders (date range + keyword + cancellation reason filter)
   const filteredVoidedOrders = useMemo(() => {
     if (activeTab !== 'voided') return [];
     const s = debouncedSearch.toLowerCase();
@@ -354,6 +378,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
     });
   }, [activeTab, voidedOrders, debouncedSearch, dateFilter, voidReasonFilter]);
 
+  // Compute total pages and active slice for the Voided Orders tab
   const voidsTotalPages = useMemo(() => {
     if (pageSize === 'All' || filteredVoidedOrders.length === 0) return 1;
     return Math.max(1, Math.ceil(filteredVoidedOrders.length / pageSize));
@@ -967,6 +992,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
               </tbody>
             </table>
           </div>
+          {/* Refunds Pagination Footer */}
           {filteredRefunds.length > 0 && pageSize !== 'All' && refundsTotalPages > 1 && (
             <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
               <span>
@@ -1165,6 +1191,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 </tbody>
               </table>
             </div>
+            {/* Voided Orders Pagination Footer */}
             {filteredVoidedOrders.length > 0 && pageSize !== 'All' && voidsTotalPages > 1 && (
               <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
                 <span>

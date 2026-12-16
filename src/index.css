@@ -1,10 +1,18 @@
+/*
+ * Global stylesheet for SmartSales POS.
+ * Imports Tailwind CSS and defines print/PDF layouts for thermal receipts and A4 reports,
+ * UI feedback animations, and custom sidebar scrollbar styling.
+ */
 @import "tailwindcss";
 
+/* Remove default browser print page margins so thermal rolls and A4 reports control spacing directly */
 @page {
   margin: 0;
 }
 
+/* Print stylesheet governing both thermal POS receipts and multi-page A4 business reports */
 @media print {
+  /* Thermal receipt mode: hide all UI elements unless a full-page report print class is active on <body> */
   body:not(:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -22,9 +30,11 @@
   )) * {
     visibility: hidden;
   }
+  /* Reveal only the thermal receipt container and its descendants during standard receipt printing */
   #printable-receipt, #printable-receipt * {
     visibility: visible;
   }
+  /* Default thermal receipt dimensions (standard 80mm roll printable area = 72mm) */
   #printable-receipt {
     position: absolute;
     left: 0;
@@ -38,12 +48,14 @@
     line-height: 1.25;
     font-size: 10px;
   }
+  /* Compact thermal receipt width override for 58mm paper rolls */
   #printable-receipt.receipt-58mm {
     width: 52mm;
     max-width: 52mm;
     padding: 1.5mm 2.5mm;
     font-size: 9px;
   }
+  /* Explicit 80mm thermal receipt width override */
   #printable-receipt.receipt-80mm {
     width: 72mm;
     max-width: 72mm;
@@ -88,6 +100,7 @@
     background: white !important;
   }
 
+  /* Hide navigation sidebar, sticky header, and non-printable controls in report print modes */
   body:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -106,6 +119,7 @@
     display: none !important;
   }
 
+  /* Ensure printed report tables span full page width with clean collapsed borders */
   body:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -125,6 +139,7 @@
     border-collapse: collapse;
   }
 
+  /* Repeat table headers automatically at the top of each printed page */
   body:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -143,6 +158,7 @@
     display: table-header-group;
   }
 
+  /* Repeat table footers across page breaks where present */
   body:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -161,6 +177,7 @@
     display: table-footer-group;
   }
 
+  /* Prevent individual table rows from splitting awkwardly across printed pages */
   body:is(
     .printing-report,
     .printing-profitability-matrix,
@@ -197,6 +214,7 @@
     display: none !important;
   }
 
+  /* Unwrap modal positioning when printing a Cycle Count slip so content flows across pages */
   body.printing-cycle-count-slip .cycle-slip-modal-wrapper {
     position: static !important;
     background: white !important;
@@ -207,6 +225,7 @@
     display: none !important;
   }
 
+  /* Unwrap modal framing when printing a Goods Received Note (GRN) document */
   body.printing-grn-document .grn-modal-wrapper,
   body.printing-grn-document .grn-modal-card {
     position: static !important;
@@ -220,6 +239,7 @@
     overflow: visible !important;
   }
 
+  /* Normalize the active printable report block to full-width black-on-white paper output */
   body.printing-report #printable-daily-report,
   body.printing-profitability-matrix #printable-profitability-matrix,
   body.printing-customers-directory #printable-customers-directory,
@@ -245,6 +265,7 @@
   }
 }
 
+/* Horizontal shake feedback animation used for invalid PIN or login entries */
 @keyframes shake {
   0%, 100% { transform: translateX(0); }
   20%, 60% { transform: translateX(-6px); }

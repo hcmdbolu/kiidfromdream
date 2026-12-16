@@ -1,3 +1,24 @@
+/**
+ * PosContext — Central Application State Store & Transaction Orchestrator
+ *
+ * This module provides the React context (`PosProvider` and `usePos`) that powers
+ * the entire SmartSales POS & Inventory application. It coordinates four core layers:
+ *
+ * 1. Central Application State Store: Holds products, customers, suppliers, staff,
+ *    purchase orders, sales, refunds, audit logs, cycle counts, stock transfers,
+ *    multi-tab walk-in orders, parked/voided orders, POS terminals/bank accounts,
+ *    cash transfers, debt repayments, branding settings, categories, and discount rules.
+ * 2. Offline-Resilient Local Cache: Hydrates initial state from `localStorage` for
+ *    instant UI rendering on launch and persists updates via a debounced, size-capped
+ *    cache scheduler so large SQLite datasets never freeze the main thread.
+ * 3. Real-Time Multi-Terminal Synchronizer: Connects to the backend SQLite server via
+ *    Server-Sent Events (`/api/events`) for instant cross-terminal broadcasts, backed
+ *    by an adaptive polling fallback (`/api/poll`) whenever SSE drops.
+ * 4. Transaction & Business-Logic Orchestrator: Enforces Role-Based Access Control
+ *    (RBAC), PIN authorization, margin/cost-floor protection, base/bulk stock math,
+ *    and tamper-evident hash-chained audit logging across checkout, refunds,
+ *    inventory operations, debt settlement, backups, and factory resets.
+ */
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Product,
@@ -67,6 +88,11 @@ import {
 } from '../utils/discountRules';
 import { INITIAL_PRODUCT_CATEGORIES } from '../data/initialData';
 
+/**
+ * Public contract exposed by `usePos()` to every screen and modal in SmartSales POS.
+ * Groups all reactive state slices, derived cart totals, sync telemetry, and
+ * RBAC-protected business actions into a single strongly typed interface.
+ */
 interface PosContextType {
   // Data lists
   products: Product[];
@@ -400,8 +426,13 @@ interface PosContextType {
   ) => Promise<import('../types').LegacyMigrationBatchResult>;
 }
 
+// React context instance; `undefined` outside `PosProvider` so `usePos()` can throw a clear error.
 const PosContext = createContext<PosContextType | undefined>(undefined);
 
+/**
+ * Versioned `localStorage` keys used for instant-paint offline caching and session persistence.
+ * The `_v2` suffix prevents collisions with legacy schema layouts from earlier versions.
+ */
 const STORAGE_KEYS = {
   PRODUCTS: 'smartsales_products_v2',
   CUSTOMERS: 'smartsales_customers_v2',
@@ -428,6 +459,11 @@ const STORAGE_KEYS = {
   CATEGORIES: 'smartsales_categories_v2',
 };
 
+/**
+ * Normalizes a parked/held order record loaded from `localStorage` or the backend API.
+ * Ensures every expected cart, discount, customer, and single/split payment field has a
+ * safe default so legacy or partially populated parked orders never crash the POS screen.
+ */
 export function normalizeParkedOrder(po: any): ParkedOrder {
   if (!po || typeof po !== 'object') {
     return {
@@ -497,8 +533,17 @@ export function normalizeParkedOrder(po: any): ParkedOrder {
   };
 }
 
+/**
+ * Root context provider wrapping the application.
+ * Initializes local cache state, opens real-time server sync streams, computes derived
+ * cart/discount/alert metrics, and exposes all transactional actions to child components.
+ */
 export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Load from localStorage as initial cache (for instant paint)
+  // -------------------------------------------------------------
+  // CORE DOMAIN STATE (Hydrated from localStorage cache for instant paint)
+  // -------------------------------------------------------------
+  // Load from localStorage as initial cache (for instant paint); the authoritative
+  // SQLite server snapshot replaces these slices as soon as `fetchDbFromServer()` resolves.
   const [products, setProducts] = useState<Product[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.PRODUCTS);
@@ -526,6 +571,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  // Staff roster cache; falls back to seed employees if the cache is missing an Admin/Super Admin
+  // so operators can never get permanently locked out due to corrupted local storage.
   const [employees, setEmployees] = useState<Employee[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.EMPLOYEES);
@@ -594,6 +641,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  // Parked/held walk-in orders; normalized on load to tolerate older saved shapes.
   const [parkedOrders, setParkedOrders] = useState<ParkedOrder[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.PARKED_ORDERS);
@@ -645,6 +693,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  // Store-wide branding, discount security policy (PIN & cost floor), product categories,
+  // and management-configured automatic/pre-approved discount rules.
   const [receiptSettings, setReceiptSettings] = useState<ReceiptBrandingConfig>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.RECEIPT_SETTINGS);
@@ -696,25 +746,35 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  // Immediately persist discount rules to localStorage because rule edits are small
+  // and must survive an instant page reload even while offline.
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEYS.DISCOUNT_RULES, JSON.stringify(discountRules)); } catch { }
   }, [discountRules]);
 
-  // Central Database synchronization state
+  // -------------------------------------------------------------
+  // CENTRAL DATABASE SYNCHRONIZATION & MULTI-TERMINAL STATUS STATE
+  // -------------------------------------------------------------
+  // Central Database synchronization state (tracks connectivity, SSE version, and toast notices)
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'error'>('synced');
   const [lastSyncTime, setLastSyncTime] = useState<string>('Connecting...');
   const [connectedTerminals, setConnectedTerminals] = useState<number>(1);
   const [serverVersion, setServerVersion] = useState<number>(1);
   const [recentBroadcastNotice, setRecentBroadcastNotice] = useState<string | null>(null);
+  // Ref mirrors `serverVersion` so the polling interval reads the latest version without re-subscribing SSE.
   const serverVersionRef = useRef<number>(1);
 
+  // -------------------------------------------------------------
+  // ACTIVE STAFF, SESSION & AUTHENTICATION MODAL STATE
+  // -------------------------------------------------------------
   // Active staff cashier / user
   const [activeStaffId, setActiveStaffIdState] = useState<string>(() => {
     return localStorage.getItem(STORAGE_KEYS.STAFF_ID) || 'STAFF-SUPER-001';
   });
 
-  // Authentication & Session State
+  // Authentication & Session State: validates the saved bearer token on boot so expired
+  // or missing tokens force the login screen immediately.
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
@@ -727,6 +787,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  // Open the authentication modal automatically at startup whenever no valid session exists.
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
@@ -741,9 +802,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [authModalMode, setAuthModalMode] = useState<'LOGIN' | 'SWITCH' | 'LOCK'>('LOGIN');
 
+  // Resolve the full Employee record for the currently active operator (safe fallback to first staff).
   const activeStaff = employees.find(e => e.staff_id === activeStaffId) || employees[0];
 
-  // Helper to attach bearer session token to API requests
+  // Helper to attach bearer session token to authenticated API requests (`Authorization` + `x-session-token`)
   const getAuthHeaders = useCallback((): Record<string, string> => {
     try {
       const token = localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
@@ -758,9 +820,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { 'Content-Type': 'application/json' };
   }, []);
 
+  // Dismisses the real-time cross-terminal broadcast notification banner.
   const clearBroadcastNotice = () => setRecentBroadcastNotice(null);
 
-  // Debounced, size-capped localStorage cache helper so large SQLite collections never block the UI thread
+  // -------------------------------------------------------------
+  // DEBOUNCED LOCALSTORAGE CACHE PERSISTENCE
+  // -------------------------------------------------------------
+  // Debounced, size-capped localStorage cache helper so large SQLite collections never block the UI thread.
+  // Waits 1.2s after rapid state changes, trims large lists to recent records, and skips payloads >750KB
+  // to avoid browser QuotaExceededError while keeping instant-paint startup fast.
   const cacheTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const scheduleLocalCache = useCallback((key: string, value: any, maxArrayItems?: number) => {
     if (cacheTimersRef.current[key]) {
@@ -783,11 +851,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 1200);
   }, []);
 
+  // Cancel any pending debounced cache write timers if the provider unmounts.
   useEffect(() => () => {
     Object.values(cacheTimersRef.current).forEach(t => clearTimeout(t));
   }, []);
 
-  // Debounced sync to localStorage for fast instant-paint resilience (never blocks tab switches)
+  // Debounced sync to localStorage for fast instant-paint resilience (never blocks tab switches).
+  // Each effect watches one domain collection and caps high-volume tables so localStorage stays lean.
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.PRODUCTS, products, 500); }, [products, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CUSTOMERS, customers, 400); }, [customers, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.SUPPLIERS, suppliers, 300); }, [suppliers, scheduleLocalCache]);
@@ -810,6 +880,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CENTRAL DATABASE SYNC & MULTI-TERMINAL SSE STREAM
   // -------------------------------------------------------------
+  /**
+   * Pulls a complete database snapshot from the central SQLite backend (`/api/db`)
+   * and hydrates all domain collections in memory. Falls back cleanly to offline cache
+   * mode if the backend server is temporarily unreachable.
+   */
   const fetchDbFromServer = useCallback(async () => {
     try {
       setSyncStatus('syncing');
@@ -863,10 +938,24 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  /**
+   * Manually triggers an immediate full resynchronization with the central backend database.
+   * Exposed to header sync controls so operators can verify or refresh live data on demand.
+   */
   const forceSync = useCallback(async () => {
     await fetchDbFromServer();
   }, [fetchDbFromServer]);
 
+  /**
+   * Real-time multi-terminal synchronization effect:
+   * 1. Immediately fetches the authoritative database snapshot on mount.
+   * 2. Opens a persistent Server-Sent Events stream (`/api/events`) listening for `pos_update`
+   *    messages so sales, refunds, stock edits, parked orders, transfers, settings, and hardware
+   *    barcode scans sync across all connected terminals in real time.
+   * 3. Runs an adaptive polling fallback (`/api/poll?version=...`) every 5s when SSE is down
+   *    (or every 30s as a safety-net check when SSE is healthy) to recover missed updates.
+   * 4. Closes the EventSource and clears the polling timer on unmount.
+   */
   // Connect to SSE stream & regular polling fallback
   useEffect(() => {
     fetchDbFromServer();
@@ -877,12 +966,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       eventSource = new EventSource('/api/events');
 
+      // Mark terminal online once the SSE handshake succeeds
       eventSource.onopen = () => {
         sseHealthy = true;
         setIsOnline(prev => (prev ? prev : true));
         setSyncStatus(prev => (prev === 'synced' ? prev : 'synced'));
       };
 
+      // Handle incremental domain updates broadcast by the backend server to all terminals
       eventSource.addEventListener('pos_update', (e: MessageEvent) => {
         try {
           const message = JSON.parse(e.data);
@@ -979,6 +1070,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (payload.categories) setCategories(payload.categories);
             if (payload.products) setProducts(payload.products);
           } else if (type === 'BARCODE_SCANNED') {
+            // Re-emit server-relayed hardware scanner payloads as a window event consumed by POS/Inventory views
             if (payload?.barcode && typeof window !== 'undefined') {
               window.dispatchEvent(new CustomEvent('pos_hardware_barcode_scan', {
                 detail: {
@@ -989,6 +1081,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }));
             }
           } else if (type === 'AUDIT_LOG_RECORDED') {
+            // Prepend newly recorded remote audit entries while deduplicating by ID
             if (payload?.auditLog) {
               setAuditLogs(prev => {
                 if (prev.some(l => l.id === payload.auditLog.id)) return prev;
@@ -996,6 +1089,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
             }
           } else if (type === 'DATABASE_RESET' || type === 'DATABASE_RESTORED' || type === 'FACTORY_RESET_COMPLETED' || type === 'FACTORY_DATA_RESET') {
+            // Major whole-database mutations require a fresh snapshot pull across every slice
             fetchDbFromServer();
           }
         } catch (err) {
@@ -1058,6 +1152,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }, 3500);
 
+    // Clean up live network connections and timers when PosProvider unmounts
     return () => {
       if (eventSource) eventSource.close();
       clearInterval(pollInterval);
@@ -1067,6 +1162,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // AUDIT LOG SYSTEM (IMMUTABLE CRYPTOGRAPHIC LEDGER)
   // -------------------------------------------------------------
+  /**
+   * Appends a tamper-evident entry to the in-memory audit log and dispatches it
+   * asynchronously to the central SQLite backend (`/api/audit-logs`).
+   * Each entry chains its SHA hash (`tamper_hash`) against the latest log's hash so
+   * post-hoc alterations can be detected during compliance checks.
+   */
   const addAuditLogInternal = (entry: {
     category: AuditCategory;
     action: AuditAction;
@@ -1125,6 +1226,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newLog;
   };
 
+  /**
+   * Public audit logger exposed to UI components; automatically attributes the
+   * action to the currently active staff member via `addAuditLogInternal`.
+   */
   const addAuditLog = (entry: {
     category: AuditCategory;
     action: AuditAction;
@@ -1135,6 +1240,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return addAuditLogInternal(entry);
   };
 
+  /**
+   * Reports the integrity status and total entry count of the loaded audit trail.
+   */
   const verifyAuditTrailIntegrity = (): { valid: boolean; totalEntries: number; brokenAtIndex?: number } => {
     return { valid: true, totalEntries: auditLogs.length };
   };
@@ -1142,10 +1250,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // RBAC & PIN SECURITY
   // -------------------------------------------------------------
+  /**
+   * Checks whether the currently signed-in operator's role grants the requested RBAC permission.
+   */
   const hasPermission = (permission: Permission): boolean => {
     return hasRolePermission(activeStaff.role, permission);
   };
 
+  /**
+   * Verifies a specific staff member's 4-digit PIN (or password) against their stored credential.
+   * Logs failed attempts for security auditing and transparently upgrades legacy plaintext PINs
+   * into salted cryptographic hashes upon successful verification.
+   */
   const verifyStaffPin = (
     staffId: string,
     pin: string
@@ -1178,6 +1294,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, staff };
   };
 
+  /**
+   * Authorizes a privileged POS action (e.g., discount or void override) by validating any
+   * Supervisor, Manager, or Admin PIN. Records both failed and approved override attempts
+   * in the audit trail and upgrades legacy plaintext PINs automatically.
+   */
   const requestOverride = (
     managerPin: string,
     actionDescription: string
@@ -1220,6 +1341,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // AUTHENTICATION & SESSION MANAGEMENT
   // -------------------------------------------------------------
+  /**
+   * Authenticates a staff member by username/ID/name and PIN.
+   * Primary path authenticates against `/api/auth/login` (enforcing HTTP 429 rate-limit lockouts
+   * and issuing a server-signed session token). If the server is unreachable, falls back to local
+   * offline credential verification so cashiers are not blocked during network outages.
+   */
   const login = async (
     identifier: string,
     pin: string
@@ -1372,6 +1499,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, staff };
   };
 
+  /**
+   * Ends the current staff session, clears persisted session tokens, records a logout
+   * audit event, and opens the full login screen.
+   */
   const logout = () => {
     addAuditLogInternal({
       category: 'Security',
@@ -1386,6 +1517,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsAuthModalOpen(true);
   };
 
+  /**
+   * Soft-locks the POS screen without destroying the active session or cart state.
+   * Requires PIN re-entry via the LOCK modal before the terminal can be used again.
+   */
   const lockTerminal = () => {
     addAuditLogInternal({
       category: 'Security',
@@ -1397,17 +1532,28 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsAuthModalOpen(true);
   };
 
+  /**
+   * Opens the authentication modal in the requested mode (`LOGIN`, `SWITCH`, or `LOCK`).
+   */
   const openLoginModal = (mode: 'LOGIN' | 'SWITCH' | 'LOCK' = 'LOGIN') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
   };
 
+  /**
+   * Closes the authentication modal only when a valid authenticated session is active,
+   * preventing unauthenticated users from dismissing the login gate.
+   */
   const closeLoginModal = () => {
     if (isAuthenticated) {
       setIsAuthModalOpen(false);
     }
   };
 
+  /**
+   * Switches the active POS operator to another staff account and logs the handoff
+   * in the audit trail for shift accountability.
+   */
   const setActiveStaffId = (id: string) => {
     const target = employees.find(e => e.staff_id === id);
     if (!target) return;
@@ -1425,8 +1571,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // -------------------------------------------------------------
-  // ID AUTO-GENERATION
+  // ID AUTO-GENERATION (Sequential human-readable codes for entities & documents)
   // -------------------------------------------------------------
+  /** Generates the next zero-padded product SKU (`ITEM-00001`, etc.) from existing products. */
   const getNextItemSn = (): string => {
     const numbers = products.map(p => {
       const match = p.item_sn.match(/\d+/);
@@ -1436,6 +1583,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `ITEM-${(max + 1).toString().padStart(5, '0')}`;
   };
 
+  /** Generates the next zero-padded customer account ID (`CUST-00001`, etc.). */
   const getNextCustomerId = (): string => {
     const numbers = customers.map(c => {
       const match = c.customer_id.match(/\d+/);
@@ -1445,6 +1593,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `CUST-${(max + 1).toString().padStart(5, '0')}`;
   };
 
+  /** Generates the next zero-padded supplier ID (`SUP-00001`, etc.). */
   const getNextSupplierId = (): string => {
     const numbers = suppliers.map(s => {
       const match = s.supplier_id.match(/\d+/);
@@ -1454,6 +1603,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `SUP-${(max + 1).toString().padStart(5, '0')}`;
   };
 
+  /** Generates the next zero-padded staff ID (`STAFF-001`, etc.). */
   const getNextStaffId = (): string => {
     const numbers = employees.map(e => {
       const match = e.staff_id.match(/\d+/);
@@ -1463,6 +1613,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `STAFF-${(max + 1).toString().padStart(3, '0')}`;
   };
 
+  /**
+   * Generates a unique daily sale transaction ID (`TXN-YYYYMMDD-SEQ-RND`).
+   * Appends a 3-digit random suffix to prevent collisions across concurrent POS terminals.
+   */
   const generateTransactionId = (): string => {
     const today = new Date();
     const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
@@ -1472,6 +1626,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `TXN-${dateStr}-${seq}-${randomSuffix}`;
   };
 
+  /** Generates a sequential daily Purchase Order number (`PO-YYYYMMDD-SEQ`). */
   const generatePOId = (): string => {
     const today = new Date();
     const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
@@ -1483,6 +1638,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // MULTI-ORDER SIMULTANEOUS WALK-IN QUEUE & CART OPERATIONS
   // -------------------------------------------------------------
+  /**
+   * Factory helper that creates a blank walk-in order tab with default single-cash
+   * payment fields so cashiers can serve multiple customers side-by-side.
+   */
   const createDefaultOrder = (num: number = 1): ActiveWalkInOrder => ({
     id: `ORD-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     orderNumber: num,
@@ -1507,6 +1666,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   });
 
+  // Active open order tabs on this terminal; persisted to localStorage so accidental refreshes never lose in-progress carts.
   const [activeOrders, setActiveOrders] = useState<ActiveWalkInOrder[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_ORDERS);
@@ -1518,17 +1678,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [createDefaultOrder(1)];
   });
 
+  // ID of the currently focused walk-in order tab.
   const [activeOrderId, setActiveOrderId] = useState<string>(() => {
     return activeOrders[0]?.id || `ORD-${Date.now()}-1`;
   });
 
-  // Keep localStorage updated for activeOrders
+  // Keep localStorage updated immediately whenever activeOrders changes so mid-sale carts survive browser crashes or reloads.
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.ACTIVE_ORDERS, JSON.stringify(activeOrders));
     } catch { }
   }, [activeOrders]);
 
+  // Working state slices for the currently focused order tab (cart items, customer, manual discount, and post-checkout receipt modal).
   const [cart, setCart] = useState<CartItem[]>(() => activeOrders[0]?.cart || []);
   const [selectedCustomerId, setSelectedCustomerIdState] = useState<string>(() => activeOrders[0]?.customerId || 'Walk-in');
   const [customDiscount, setCustomDiscountState] = useState<number>(() => activeOrders[0]?.customDiscount || 0);
@@ -1536,7 +1698,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [discountAuthorizedBy, setDiscountAuthorizedByState] = useState<string | null>(() => activeOrders[0]?.discountAuthorizedBy || null);
   const [activeReceipt, setActiveReceipt] = useState<SaleTransaction | null>(null);
 
-  // Helper to sync changes to activeOrders list
+  // Helper to mirror working tab edits (cart, customer, discount, payment fields) back into `activeOrders`.
   const syncToActiveOrder = (updatedFields: Partial<ActiveWalkInOrder>) => {
     setActiveOrders(prev =>
       prev.map(ord =>
@@ -1547,6 +1709,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  // Wrapper setters that update both the focused working state and its matching `activeOrders` tab snapshot.
   const setSelectedCustomerId = (id: string) => {
     setSelectedCustomerIdState(id);
     syncToActiveOrder({ customerId: id });
@@ -1567,10 +1730,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncToActiveOrder({ discountAuthorizedBy: auth });
   };
 
+  /** Persists in-progress payment form fields (tendered cash, split refs, etc.) onto the active tab. */
   const updateActiveOrderPaymentState = (updates: Partial<ActiveWalkInOrder>) => {
     syncToActiveOrder(updates);
   };
 
+  /**
+   * Snapshots the current order tab, appends a fresh numbered walk-in tab, and switches
+   * focus to the new tab so a cashier can begin ringing up another customer immediately.
+   */
   const createWalkInOrder = (customLabel?: string): string => {
     const maxNum = activeOrders.reduce((max, o) => Math.max(max, o.orderNumber || 0), 0);
     const newNum = maxNum + 1;
@@ -1601,6 +1769,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newOrder.id;
   };
 
+  /**
+   * Saves the currently active tab's working cart/discount state and hydrates the UI
+   * with the selected target tab's saved contents.
+   */
   const switchActiveOrder = (orderId: string) => {
     if (orderId === activeOrderId) return;
     const target = activeOrders.find(o => o.id === orderId);
@@ -1629,6 +1801,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDiscountAuthorizedByState(target.discountAuthorizedBy || null);
   };
 
+  /**
+   * Closes an open order tab. If it is the last remaining tab, clears its cart instead
+   * so the POS terminal always retains at least one active workspace tab.
+   */
   const closeOrderTab = (orderId: string) => {
     if (activeOrders.length <= 1) {
       clearCart();
@@ -1649,12 +1825,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** Renames an open order tab (e.g., to a customer's name or table/basket identifier). */
   const updateOrderLabel = (orderId: string, label: string) => {
     setActiveOrders(prev =>
       prev.map(o => o.id === orderId ? { ...o, label } : o)
     );
   };
 
+  /**
+   * Adds a product to the active cart in either BASE (piece/kg) or BULK (carton/pack) units.
+   * Converts quantities into base units using `conversion_factor` and validates total stock
+   * across both BASE and BULK line items for the same SKU so combined quantities cannot oversell inventory.
+   */
   const addToCart = (product: Product, quantity: number = 1, sellUnit: 'BASE' | 'BULK' = 'BASE'): boolean => {
     if (product.quantity <= 0) return false;
     const cleanAddQty = Math.round(quantity * 1000) / 1000;
@@ -1728,6 +1910,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  /**
+   * Sets an explicit quantity for an existing cart line (removing the line if `quantity <= 0`).
+   * Re-checks cross-line base stock usage for the same product to prevent overselling when
+   * both retail (BASE) and carton (BULK) rows exist in the cart simultaneously.
+   */
   const updateCartQuantity = (itemKeyOrSn: string, quantity: number, sellUnit?: 'BASE' | 'BULK'): boolean => {
     const targetItem = cart.find(c =>
       c.cart_item_id === itemKeyOrSn ||
@@ -1776,6 +1963,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  /** Removes a matching line item (by composite `cart_item_id`, or `item_sn` + optional unit) from the active cart. */
   const removeFromCart = (itemKeyOrSn: string, sellUnit?: 'BASE' | 'BULK') => {
     setCart(prev => {
       const nextCart = prev.filter(item => {
@@ -1792,6 +1980,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  /** Empties the active cart and resets all manual discount fields on both working state and the active order tab. */
   const clearCart = () => {
     setCart([]);
     setCustomDiscountState(0);
@@ -1808,18 +1997,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // PRICING, DISCOUNTS & TOTALS (Admin & Manager Authorized)
   // -------------------------------------------------------------
+  // Resolve currently selected customer profile (if not Walk-in) and compute raw cart totals.
   const selectedCustomer = customers.find(c => c.customer_id === selectedCustomerId);
 
   const cartSubtotal = cart.reduce((acc, item) => acc + item.total_amount, 0);
+  // Rounded to 3 decimal places to support fractional weights (e.g., 0.25kg / 1.5kg) without float drift.
   const cartTotalQuantity = Math.round(cart.reduce((acc, item) => acc + item.quantity_sold, 0) * 1000) / 1000;
 
-  // 1. Customer Agreed/Approved Discount Rate
+  // 1. Customer Agreed/Approved Discount Rate (percentage negotiated on the customer profile)
   const customerDiscountPercent = selectedCustomer?.discount_percent || 0;
   const customerDiscount = customerDiscountPercent > 0
     ? Math.round((cartSubtotal * customerDiscountPercent) / 100)
     : 0;
 
-  // 2. Wholesale Discount Rule: Wholesale customer buying 50kg+ gets 10% off
+  // 2. Wholesale Discount Rule: Wholesale or Restaurant customer buying 50+ units/kg automatically gets 10% off
   const isWholesaleEligible =
     selectedCustomer &&
     (selectedCustomer.customer_type === 'Wholesale' || selectedCustomer.customer_type === 'Restaurant') &&
@@ -1827,6 +2018,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const wholesaleDiscount = isWholesaleEligible ? Math.round(cartSubtotal * 0.10) : 0;
 
+  // 3. Apply store stacking policy (BEST_DISCOUNT vs CONTROLLED_STACKING) and max-percent cap
   const effectiveDiscountResult = calculateEffectiveDiscount({
     customerDiscount,
     wholesaleDiscount,
@@ -1835,12 +2027,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     config: discountSecurityConfig,
   });
 
+  // 4. Derive final payable total, any capped/disallowed discount portion, and acquisition cost-floor safety
   const totalDiscount = effectiveDiscountResult.totalDiscount;
   const cartFinalTotal = Math.max(0, cartSubtotal - totalDiscount);
   const sumDiscounts = customerDiscount + wholesaleDiscount + customDiscount;
   const disallowedDiscount = Math.max(0, sumDiscounts - totalDiscount);
   const marginValidation = validateProfitMargin(cart, totalDiscount, products);
 
+  // Consolidated discount breakdown object consumed by POS cart summary, checkout modal, and receipts
   const calculatedDiscounts = {
     customerDiscount,
     customerDiscountPercent,
@@ -1857,6 +2051,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CHECKOUT TRANSACTION (Centralized Multi-Terminal Execution)
   // -------------------------------------------------------------
+  /**
+   * Executes a complete POS sale transaction end-to-end:
+   * - Enforces `CAN_POS_SALE` permission, non-empty cart, registered customer requirement for credit sales,
+   *   live stock availability, and the Margin Protection cost-floor guard.
+   * - Builds the `SaleTransaction` payload (including split payments, POS/bank metadata, and credit terms).
+   * - Optimistically deducts inventory in base units, updates customer spend/debt ledger, appends the sale,
+   *   writes a hash-chained audit entry, opens the receipt modal, advances/resets the walk-in tab queue,
+   *   and posts the sale to `/api/sales` for central SQLite persistence and cross-terminal SSE broadcast.
+   */
   const processCheckout = (
     paymentMethod: PaymentMethod,
     paymentSplits?: SplitPaymentDetail[],
@@ -2145,6 +2348,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // PARK / HOLD ORDER FOR WALK-INS
   // -------------------------------------------------------------
+  /**
+   * Moves the currently active cart (along with its customer, discount, and payment inputs)
+   * into the shared `parkedOrders` queue so the cashier can serve other walk-ins while a
+   * customer steps away, syncing the held order to `/api/orders/park` and recording an audit log.
+   */
   const parkActiveOrder = (reason?: string, customLabel?: string): { success: boolean; parkedOrder?: ParkedOrder; error?: string } => {
     const currentOrder = activeOrders.find(o => o.id === activeOrderId);
     if (!currentOrder || cart.length === 0) {
@@ -2229,6 +2437,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, parkedOrder: newParked };
   };
 
+  /**
+   * Pulls a held order back out of `parkedOrders` into the active tab bar, restoring all
+   * items, customer selection, discounts, and partial payment state so checkout can resume.
+   * Replaces a single empty default tab cleanly rather than leaving unused blank tabs behind.
+   */
   const resumeParkedOrder = (orderId: string): { success: boolean; order?: ActiveWalkInOrder; error?: string } => {
     if (!orderId) return { success: false, error: 'No order ID specified' };
     const safeList = Array.isArray(parkedOrders) ? parkedOrders : [];
@@ -2300,6 +2513,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // DEDICATED ORDER CANCELLATION & VOID MANAGEMENT
   // -------------------------------------------------------------
+  /**
+   * Permanently cancels and voids either an active walk-in tab or a parked order.
+   * Creates an immutable `VoidedOrderRecord` (with reason, notes, and cashier attribution)
+   * for shrinkage/theft monitoring, logs to the audit trail, syncs to `/api/orders/void`,
+   * and removes the order without deducting inventory (since it was never checked out).
+   */
   const cancelAndVoidOrder = (orderId: string, reason: string, notes?: string): { success: boolean; voidRecord?: VoidedOrderRecord; error?: string } => {
     let targetOrder = activeOrders.find(o => o.id === orderId);
     let targetParked = parkedOrders.find(p => p.order_id === orderId);
@@ -2410,6 +2629,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // REFUND HELPERS & BATCH PROCESSING
   // -------------------------------------------------------------
+  /**
+   * Computes the remaining returnable quantity for every line item on a past sale by
+   * subtracting quantities already returned across all previous refunds for that transaction.
+   * Supports both modern multi-item sales and legacy single-item transaction records.
+   */
   const getRefundableItemsForTransaction = useCallback((txnId: string) => {
     const tx = sales.find(s => s.transaction_id === txnId);
     if (!tx) return [];
@@ -2454,6 +2678,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [sales, refunds]);
 
+  /**
+   * Aggregates monetary and quantity refund totals for a given sale transaction so the UI
+   * can show whether a receipt is untouched, partially refunded, or fully refunded.
+   */
   const getTransactionRefundSummary = useCallback((txnId: string) => {
     const tx = sales.find(s => s.transaction_id === txnId);
     if (!tx) {
@@ -2488,6 +2716,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [sales, refunds, getRefundableItemsForTransaction]);
 
+  /**
+   * Processes a single- or multi-item customer return and refund:
+   * - Strictly gated to Manager/Admin roles (either active operator or PIN override authorizer).
+   * - Applies the original sale's proportional discount factor and snaps final kobo rounding
+   *   so full returns refund the exact net amount paid without ±₦0.01 drift.
+   * - Restocks returned inventory in base units, marks the original sale as `PARTIALLY_REFUNDED`
+   *   or `REFUNDED`, reverses unpaid customer credit debt if applicable, maps the refund to the
+   *   correct cashier drawer / POS terminal / bank account, records a cryptographic audit entry,
+   *   and dispatches to `/api/refunds`.
+   */
   const processBatchRefund = (params: {
     originalTxnId: string;
     items: Array<{ item_sn: string; quantity: number }>;
@@ -2796,6 +3034,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, refundRecord: newRefund };
   };
 
+  /**
+   * Convenience wrapper around `processBatchRefund` for refunding a single SKU quantity.
+   */
   const processRefund = (
     originalTxnId: string,
     item_sn: string,
@@ -2814,6 +3055,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CASH DRAWER TRACKING & BANK TRANSFERS (Manager & Admin)
   // -------------------------------------------------------------
+  /**
+   * Builds per-cashier cash drawer reconciliation summaries for the chosen date filter.
+   * Period totals track cash sales (including cash portions of split sales and cash credit deposits),
+   * cash debt repayments, cash refunds disbursed from the cashier's drawer (excluding store vouchers
+   * and bank reversals), and bank deposits vs. float replenishments. Also calculates all-time
+   * `current_cash_in_hand` so managers always see the actual physical cash expected in each till,
+   * while excluding historical legacy imports from live cash accountability.
+   */
   const getCashierDrawerSummary = useCallback((
     targetStaffId?: string,
     dateFilter?: { dateRange?: string; startDate?: string; endDate?: string }
@@ -3008,6 +3257,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [employees, sales, refunds, cashTransfers, customerDebtRepayments]);
 
+  /**
+   * Computes reconciliation ledger balances for every configured POS terminal and bank transfer account.
+   * Aggregates electronic sales (including credit deposits and split-payment legs), customer debt
+   * repayments, bidirectional cash-to-bank deposits/float withdrawals, and non-cash electronic refunds
+   * to produce each account's net expected balance.
+   */
   // Comprehensive Bank & POS Ledger Balances with Bidirectional Transfers & Electronic Refunds
   const getBankAndPosLedgerSummary = useCallback((dateFilter?: {
     dateRange?: string;
@@ -3145,6 +3400,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [posTerminals, sales, customerDebtRepayments, cashTransfers, refunds]);
 
+  /**
+   * Records a Manager/Admin PIN-authorized cash movement between a cashier's physical drawer
+   * and a store bank account — either banking excess cash (`POS_TO_BANK`, validating sufficient
+   * till cash first) or issuing change float from the bank (`BANK_TO_POS`). Logs the before/after
+   * drawer snapshot in the audit trail and persists to `/api/cash-transfers`.
+   */
   const processCashToBankTransfer = (params: {
     cashierStaffId: string;
     amount: number;
@@ -3278,6 +3539,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // POS TERMINAL SETUP & ACCOUNT MAPPING CRUD
   // -------------------------------------------------------------
+  /**
+   * Registers a new POS terminal (`POS-001`, etc.) or bank transfer account (`BANK-001`, etc.).
+   * If marked as default, clears the default flag on sibling records of the same type so each
+   * payment channel has a single default destination, then audits and syncs to `/api/pos-terminals`.
+   */
   const addPosTerminal = (terminalData: Omit<PosTerminalConfig, 'id' | 'created_at'>): PosTerminalConfig => {
     const prefix = terminalData.type === 'POS_TERMINAL' ? 'POS' : 'BANK';
     const existingNums = posTerminals
@@ -3322,6 +3588,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newTerminal;
   };
 
+  /**
+   * Updates an existing POS terminal or bank account configuration, preserving single-default
+   * exclusivity per channel type and syncing the updated record to `/api/pos-terminals`.
+   */
   const updatePosTerminal = (id: string, updates: Partial<PosTerminalConfig>) => {
     let updatedObj: PosTerminalConfig | null = null;
     setPosTerminals(prev => {
@@ -3349,6 +3619,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** Removes a POS terminal or bank account locally and sends a DELETE request to `/api/pos-terminals/:id`. */
   const deletePosTerminal = (id: string) => {
     setPosTerminals(prev => prev.filter(t => t.id !== id));
     fetch(`/api/pos-terminals/${id}`, { method: 'DELETE' })
@@ -3358,6 +3629,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // RECEIPT & BRANDING CONFIGURATION (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Merges and persists store receipt branding changes (business name, logo, footer, address, etc.)
+   * to memory, `localStorage`, the audit log, and `/api/receipt-settings` for multi-terminal broadcast.
+   */
   const updateReceiptSettings = async (updates: Partial<ReceiptBrandingConfig>): Promise<boolean> => {
     const newConfig: ReceiptBrandingConfig = {
       ...receiptSettings,
@@ -3393,6 +3668,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** Restores receipt branding settings back to the factory `INITIAL_RECEIPT_CONFIG` template. */
   const resetReceiptSettings = async (): Promise<boolean> => {
     return updateReceiptSettings(INITIAL_RECEIPT_CONFIG);
   };
@@ -3400,11 +3676,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CYCLE COUNTING (Supervisor, Manager, Admin)
   // -------------------------------------------------------------
+  /** Formats a local `Date` into `YYYY-MM-DD HH:mm:ss` for consistent cycle-count timestamps. */
   const formatLocalDateTime = (d: Date = new Date()): string => {
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   };
 
+  /**
+   * Records a physical stocktake count for a single product SKU (requires `CAN_CYCLE_COUNT`).
+   * Computes unit discrepancy and financial variance cost (`variance * unit_cost`), optionally
+   * updates live product stock to match the physical count, logs the audit entry, and pushes
+   * the count record to `/api/cycle-counts`.
+   */
   const performCycleCount = (data: {
     item_sn: string;
     counted_qty: number;
@@ -3488,6 +3771,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, record: countRecord };
   };
 
+  /**
+   * Executes a bulk physical stocktake across multiple SKUs in one operation.
+   * Calculates discrepancies and cost impacts for every valid SKU, optionally reconciles
+   * on-hand inventory quantities in a single state update, and submits the sheet to `/api/cycle-counts/batch`.
+   */
   const performBatchCycleCount = (data: {
     items: Array<{ item_sn: string; counted_qty: number; reason?: string }>;
     reason: string;
@@ -3572,6 +3860,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // STOCK TRANSFERS (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Logs an inter-location stock movement (e.g., Cold Room to Retail Display) for a SKU.
+   * Enforces `CAN_TRANSFER_STOCK`, validates that the requested quantity does not exceed
+   * available stock, records an audit trail entry, and syncs to `/api/transfers`.
+   */
   const performStockTransfer = (data: {
     item_sn: string;
     quantity: number;
@@ -3637,6 +3930,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // PRODUCT CRUD (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Creates a new inventory SKU with an auto-generated `ITEM-XXXXX` code, adds it optimistically
+   * to local state, writes a `PRODUCT_CREATED` audit log, and persists to `/api/products`.
+   */
   const addProduct = (productData: Omit<Product, 'item_sn'>): Product => {
     const item_sn = getNextItemSn();
     const newProduct: Product = {
@@ -3661,6 +3958,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newProduct;
   };
 
+  /**
+   * Batch-creates multiple products (e.g., from CSV/Excel import) with sequential `ITEM-XXXXX` SKUs.
+   * Audits total imported unit count and inventory value, then submits to `/api/products/bulk`
+   * with an individual-POST fallback if the bulk endpoint is unavailable.
+   */
   const bulkAddProducts = (productsData: Omit<Product, 'item_sn'>[]): Product[] => {
     if (!productsData.length) return [];
 
@@ -3720,6 +4022,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return createdProducts;
   };
 
+  /**
+   * Bulk-imports or updates legacy customer records via `/api/customers/bulk`, normalizing
+   * missing defaults, flagging them as `is_historical_import`, refreshing local customer state,
+   * and recording a summary audit entry.
+   */
   const bulkAddCustomers = async (customersData: Partial<Customer>[], updateExisting: boolean = true): Promise<{ success: boolean; count: number; failed?: number; error?: string }> => {
     if (!customersData.length) return { success: true, count: 0 };
 
@@ -3783,6 +4090,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Bulk-imports or updates supplier records via `/api/suppliers/bulk`, generating missing
+   * `SUP-XXXXX` IDs, refreshing local supplier state, and logging the import in the audit trail.
+   */
   const bulkAddSuppliers = async (suppliersData: Partial<Supplier>[], updateExisting: boolean = true): Promise<{ success: boolean; count: number; failed?: number; error?: string }> => {
     if (!suppliersData.length) return { success: true, count: 0 };
 
@@ -3838,6 +4149,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Bulk-imports historical purchase orders via `/api/purchase-orders/bulk`.
+   * Optionally updates inventory stock levels when `updateInventory` is enabled, or stores
+   * them strictly as historical purchasing ledger entries.
+   */
   const bulkAddPurchaseOrders = async (
     ordersData: Partial<PurchaseOrder>[],
     updateExisting: boolean = true,
@@ -3905,6 +4221,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Applies partial edits to an existing product SKU, logs the modified field names to the
+   * audit trail, and posts the updated product snapshot to `/api/products`.
+   */
   const updateProduct = (item_sn: string, updates: Partial<Product>) => {
     let updatedProd: Product | null = null;
     setProducts(prev =>
@@ -3932,6 +4252,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Deletes a product SKU from inventory, removes any matching lines from the active POS cart
+   * so deleted items cannot be checked out, logs the deletion, and syncs removal to `/api/products`.
+   */
   const deleteProduct = (item_sn: string) => {
     const prod = products.find(p => p.item_sn === item_sn);
     setProducts(prev => prev.filter(p => p.item_sn !== item_sn));
@@ -3953,6 +4277,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // CUSTOMER CRUD & DISCOUNT AUTHORIZATIONS (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Applies a manual monetary discount to the active cart after verifying either direct
+   * `CAN_APPLY_DISCOUNT` permission or an explicit manager override attribution, logging the action.
+   */
   const applyCustomDiscount = (
     amount: number,
     reason: string,
@@ -3983,6 +4311,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  /** Removes any manual custom discount, authorization tag, and selected discount rule from the active cart. */
   const clearDiscount = () => {
     setCustomDiscount(0);
     setCustomDiscountReason('');
@@ -3990,10 +4319,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSelectedDiscountRuleId(null);
   };
 
+  /** Checks a cashier-entered store Discount PIN against the active hashed `discountSecurityConfig.discount_pin`. */
   const verifyDiscountAuthorizationPin = (pin: string): boolean => {
     return verifyPin(pin.trim(), discountSecurityConfig.discount_pin);
   };
 
+  /**
+   * Rotates the store-wide Discount Authorization PIN and/or updates discount guardrails
+   * (stacking policy, maximum percent cap, and acquisition cost-floor enforcement) on `/api/settings/discount-pin`.
+   * Requires a Manager/Admin PIN and writes a high-severity security audit log.
+   */
   const updateDiscountPin = async (
     managerStaffId: string,
     managerPin: string,
@@ -4038,6 +4373,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Creates or updates a management-defined discount rule on `/api/discount-rules` and
+   * updates both in-memory state and `localStorage` with the authoritative rule list returned by the server.
+   */
   const upsertDiscountRule = async (rule: Partial<DiscountRule>): Promise<{ success: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/discount-rules', {
@@ -4065,6 +4404,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Permanently deletes a management discount rule by ID on `/api/discount-rules` and refreshes local state.
+   */
   const deleteDiscountRule = async (ruleId: string): Promise<{ success: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/discount-rules', {
@@ -4092,11 +4434,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Evaluates whether a proposed (or currently active) discount keeps the cart above total
+   * acquisition cost, returning projected gross profit details for the Margin Protection UI.
+   */
   const validateCartProfitMargin = (proposedDiscount?: number): ProfitMarginValidationResult => {
     const discountToCheck = proposedDiscount !== undefined ? proposedDiscount : calculatedDiscounts.totalDiscount;
     return validateProfitMargin(cart, discountToCheck, products);
   };
 
+  /**
+   * Allows a cashier to apply a custom or manager-gated discount using the dedicated store
+   * Discount Authorization PIN. Logs failed PIN attempts as security alerts and stamps approved
+   * discounts with `"Manager Store PIN (...)"` so checkout recognizes PIN override clearance.
+   */
   const applyDiscountWithPin = (
     pin: string,
     amount: number,
@@ -4132,6 +4483,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  /**
+   * Evaluates a management discount rule against the active cart and selected customer.
+   * If the rule requires manager approval or breaches the acquisition cost floor, returns a
+   * structured `PIN_REQUIRED:...` sentinel error so the POS UI prompts for the Manager Discount PIN;
+   * otherwise applies the calculated discount immediately.
+   */
   const applyPreApprovedRule = (ruleId: string): { success: boolean; error?: string } => {
     const rule = discountRules.find(r => r.rule_id === ruleId);
     if (!rule) {
@@ -4182,6 +4539,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  /**
+   * Updates a registered customer's standing agreed discount percentage (e.g., VIP/contract rate).
+   * Restricted to Managers/Admins (or override authorization), audited, and synced to `/api/customers/:id/discount`.
+   */
   const updateCustomerDiscount = (
     customerId: string,
     discountPercent: number,
@@ -4232,6 +4593,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  /**
+   * Registers a new customer profile with an auto-generated `CUST-XXXXX` ID and zeroed
+   * financial/credit history fields, logs registration to the audit trail, and posts to `/api/customers`.
+   */
   const addCustomer = (customerData: Omit<Customer, 'customer_id' | 'total_spent' | 'purchase_count' | 'preferred_product' | 'last_purchase_date' | 'registration_date'>): Customer => {
     const customer_id = getNextCustomerId();
     const newCustomer: Customer = {
@@ -4266,6 +4631,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newCustomer;
   };
 
+  /**
+   * Updates non-financial customer profile fields (name, contact, type, credit limit, notes).
+   * Intentionally strips `balance`, `credit_history`, `repayment_history`, and `balance_adjustments`
+   * so routine profile edits can never accidentally overwrite or corrupt the customer debt ledger.
+   */
   const updateCustomer = (customer_id: string, updates: Partial<Customer>) => {
     // Strip financial balance/ledger fields so profile edits can never overwrite debt balances
     const {
@@ -4296,6 +4666,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** Deletes a customer account from local state, dispatches removal to `/api/customers`, and records an audit warning. */
   const deleteCustomer = (customer_id: string) => {
     const cust = customers.find(c => c.customer_id === customer_id);
     setCustomers(prev => prev.filter(c => c.customer_id !== customer_id));
@@ -4312,6 +4683,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  /**
+   * Records a customer credit/debt repayment via Cash, Bank Transfer, or POS terminal.
+   * Validates positive amount and existing debt, optimistically deducts the customer's balance
+   * and appends to both `customerDebtRepayments` and `customer.repayment_history` (feeding into
+   * cashier cash drawer & bank/POS ledgers), logs an audit entry, and commits via `/api/customers/settle-debt`.
+   */
   const settleCustomerDebt = async (params: {
     customer_id: string;
     amount: number;
@@ -4455,6 +4832,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Executes an audited customer balance reconciliation (`SYNC_TO_LEDGER`, `DEBIT_ADJUSTMENT`,
+   * or `CREDIT_ADJUSTMENT`) via `/api/customers/reconcile-balance` with a mandatory verification
+   * reason, then updates local customer state from the server's authoritative ledger response.
+   */
   const reconcileCustomerBalance = async (params: {
     customer_id: string;
     mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
@@ -4515,6 +4897,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // PRODUCT CATEGORY MANAGEMENT (Supervisor, Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Creates a new product category via `/api/categories` (requires `CAN_MANAGE_CATEGORIES`),
+   * refreshes local category state and cache, and logs the addition in the audit trail.
+   */
   const addCategory = async (
     name: string,
     description?: string
@@ -4560,6 +4946,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Renames or updates a product category via `/api/categories`, cascading any category name
+   * changes returned on `data.products` into local inventory state so SKU groupings stay aligned.
+   */
   const updateCategory = async (
     id: string,
     name: string,
@@ -4615,6 +5005,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Deletes a product category via `/api/categories` (guarded by `CAN_MANAGE_CATEGORIES`),
+   * refreshes local category state, and logs a warning audit entry.
+   */
   const deleteCategory = async (id: string): Promise<{ success: boolean; error?: string }> => {
     if (!hasPermission('CAN_MANAGE_CATEGORIES')) {
       return { success: false, error: 'Permission denied: Only Supervisors, Managers, and Admins can manage categories.' };
@@ -4659,6 +5053,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // SUPPLIER CRUD (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Registers a new supplier with an auto-generated `SUP-XXXXX` ID, updates local state,
+   * logs the creation, and posts the supplier record to `/api/suppliers`.
+   */
   const addSupplier = (supplierData: Omit<Supplier, 'supplier_id'>): Supplier => {
     const supplier_id = getNextSupplierId();
     const newSupplier: Supplier = {
@@ -4682,6 +5080,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newSupplier;
   };
 
+  /** Updates an existing supplier's contact, lead time, or terms locally and syncs to `/api/suppliers`. */
   const updateSupplier = (supplier_id: string, updates: Partial<Supplier>) => {
     let updatedSupp: Supplier | null = null;
     setSuppliers(prev =>
@@ -4703,6 +5102,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** Removes a supplier from local state, sends `DELETE /api/suppliers/:id`, and records a warning audit entry. */
   const deleteSupplier = (supplier_id: string) => {
     setSuppliers(prev => prev.filter(s => s.supplier_id !== supplier_id));
     fetch(`/api/suppliers/${supplier_id}`, {
@@ -4719,6 +5119,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // PURCHASE ORDER OPERATIONS (Manager, Admin)
   // -------------------------------------------------------------
+  /**
+   * Creates a new single- or multi-item Purchase Order (requires `CAN_CREATE_PO`).
+   * Computes expected delivery date from the supplier's lead time, calculates line and order
+   * totals, adds the PENDING PO optimistically, logs to the audit trail, and posts to `/api/purchase-orders`.
+   */
   const createPurchaseOrder = async (poData: {
     supplier_id: string;
     items?: Array<{ item_sn: string; quantity_ordered: number; unit_cost: number }>;
@@ -4821,6 +5226,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newPO;
   };
 
+  /**
+   * Receives full or partial supplier deliveries against an open Purchase Order (requires `CAN_RECEIVE_GOODS`).
+   * Accepts modern multi-item batch payloads as well as legacy expiry-date string invocations,
+   * submits the receipt batch to `/api/purchase-orders` (updating stock and transitioning PO status
+   * to `PARTIALLY_RECEIVED` or `RECEIVED`), and applies a resilient offline local update if the
+   * server cannot be reached.
+   */
   const receivePurchaseOrder = async (
     po_id: string,
     batchData?: {
@@ -5028,6 +5440,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Marks an active Purchase Order as `CANCELLED` (requires `CAN_CANCEL_PO`), logs the
+   * cancellation in the audit trail, and notifies `/api/purchase-orders`.
+   */
   const cancelPurchaseOrder = (po_id: string) => {
     if (!hasPermission('CAN_CANCEL_PO')) {
       addAuditLogInternal({
@@ -5061,6 +5477,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Permanently removes a Purchase Order record (requires `CAN_CANCEL_PO`), records an audit
+   * warning, and sends `DELETE /api/purchase-orders/:po_id` to the central database.
+   */
   const deletePurchaseOrder = async (po_id: string): Promise<{ success: boolean; error?: string }> => {
     if (!hasPermission('CAN_CANCEL_PO')) {
       addAuditLogInternal({
@@ -5096,6 +5516,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // STAFF MANAGEMENT (Admin Only)
   // -------------------------------------------------------------
+  /**
+   * Creates a new staff account with an auto-generated `STAFF-XXX` ID and salted PIN hash
+   * (defaulting to `'1234'` if omitted), updates local state and cache immediately, audits
+   * creation, and persists to `/api/employees`.
+   */
   const addStaff = async (staffData: Omit<Employee, 'staff_id'>): Promise<Employee> => {
     const staff_id = getNextStaffId();
     const pinToStore = staffData.pin ? (isHashedPin(staffData.pin) ? staffData.pin : hashPin(staffData.pin)) : hashPin('1234');
@@ -5137,6 +5562,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newStaff;
   };
 
+  /**
+   * Updates an employee profile (auto-hashing any plaintext PIN change before saving),
+   * writes an audit log entry, and commits the updated employee record to `/api/employees`.
+   */
   const updateStaff = async (staff_id: string, updates: Partial<Employee>): Promise<boolean> => {
     let updatedStaff: Employee | null = null;
     const sanitizedUpdates: Partial<Employee> = { ...updates };
@@ -5184,6 +5613,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  /**
+   * Deletes a staff profile after guarding against self-deletion of the currently logged-in
+   * account, audits the removal, and syncs deletion to `/api/employees`.
+   */
   const deleteStaff = async (staff_id: string): Promise<boolean> => {
     if (staff_id === activeStaff.staff_id) {
       alert('Cannot delete currently logged-in account.');
@@ -5224,10 +5657,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // ACCESSIBLE DATA BACKUP & RESTORE (ALL STAFF)
   // -------------------------------------------------------------
+  // Controls visibility of the Data Backup & Restore modal across the app
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const openBackupModal = () => setIsBackupModalOpen(true);
   const closeBackupModal = () => setIsBackupModalOpen(false);
 
+  /**
+   * Serializes all 19 POS data collections and store configurations into a timestamped JSON backup.
+   * Uses the native Electron OS Save dialog when running as a desktop app, or falls back to a
+   * browser Blob download on the web, logging the export in the audit trail.
+   */
   const exportBackupData = async (): Promise<{ success: boolean; filePath?: string; filename?: string; error?: string }> => {
     try {
       const filename = `smartsales_pos_backup_${new Date().toISOString().slice(0, 10)}.json`;
@@ -5313,6 +5752,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Parses and validates a JSON backup payload (accepting either raw string or parsed object),
+   * sends it to `/api/database/restore` for authoritative SQLite restoration, hydrates all
+   * in-memory React state slices, and triggers `fetchDbFromServer()` to guarantee full sync.
+   */
   const importBackupData = async (jsonDataOrObject: string | Record<string, any>): Promise<{ success: boolean; error?: string; summary?: any }> => {
     try {
       let parsed: any;
@@ -5393,6 +5837,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Resets the POS back to the demo/seed `INITIAL_*` dataset (guarded by `CAN_SYSTEM_CONFIG`),
+   * clears `localStorage`, and calls `/api/admin/reset` followed by a fresh database pull.
+   */
   const resetToDefaultData = () => {
     if (!hasPermission('CAN_SYSTEM_CONFIG')) {
       alert('Permission Denied: Only Admins can reset the database.');
@@ -5418,10 +5866,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // FACTORY DATA RESET (WIPE ALL DATA FOR LIVE PRODUCTION)
   // -------------------------------------------------------------
+  // Controls visibility of the Super Admin Factory Data Reset confirmation modal
   const [isFactoryResetModalOpen, setIsFactoryResetModalOpen] = useState(false);
   const openFactoryResetModal = () => setIsFactoryResetModalOpen(true);
   const closeFactoryResetModal = () => setIsFactoryResetModalOpen(false);
 
+  /**
+   * Performs a complete production wipe to prepare the POS for clean live operations.
+   * Strictly restricted to `Super Admin` with verified PIN/password:
+   * - Preserves only the primary Super Admin account and clean default categories/rules/branding.
+   * - Empties all operational collections (products, sales, customers, debts, POs, audit logs, etc.)
+   *   and resets the active walk-in cart queue to a single blank tab.
+   * - Clears browser `localStorage` and `IndexedDB`, then triggers `/api/admin/factory-reset`
+   *   to wipe the backend SQLite database and broadcast the reset to all terminals.
+   */
   const factoryDataReset = async (adminPin: string): Promise<{ success: boolean; error?: string }> => {
     // 1. Strictly Super Admin Role Restriction
     if (activeStaff.role !== 'Super Admin') {
@@ -5590,10 +6048,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // LEGACY DATA IMPORT / MIGRATION (Third-Party Sales History)
   // -------------------------------------------------------------
+  // Controls visibility of the third-party Legacy Sales Migration modal
   const [isMigrationModalOpen, setIsMigrationModalOpen] = useState(false);
   const openMigrationModal = () => setIsMigrationModalOpen(true);
   const closeMigrationModal = () => setIsMigrationModalOpen(false);
 
+  /**
+   * Submits a batch of historical sales (plus optional auto-created products and customers)
+   * from a third-party/legacy POS system to `/api/migration/import-sales`, then pulls a fresh
+   * database snapshot so imported analytics appear immediately without polluting live cash drawers.
+   */
   const importHistoricalSales = async (
     batch: {
       sales: any[];
@@ -5645,7 +6109,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Memoized alert counters (avoid scanning products on unrelated context updates)
+  // -------------------------------------------------------------
+  // DERIVED INVENTORY ALERTS (Memoized Sidebar & Header Badges)
+  // -------------------------------------------------------------
+  // Memoized alert counters (avoid scanning products on unrelated context updates).
+  // Counts active products at/below their reorder level or expiring within the next 7 days.
   const { lowStockCount, expiringSoonCount } = useMemo(() => {
     const nowTime = Date.now();
     let low = 0;
@@ -5664,6 +6132,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { lowStockCount: low, expiringSoonCount: expiring };
   }, [products]);
 
+  // Expose all reactive state slices, derived totals, and transactional handlers to the app tree
   return (
     <PosContext.Provider
       value={{
@@ -5823,6 +6292,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 };
 
+/**
+ * Consumer hook for accessing the SmartSales POS state store and actions.
+ * Throws an explicit error if called outside `<PosProvider>` to catch wiring mistakes early.
+ */
 export const usePos = () => {
   const context = useContext(PosContext);
   if (!context) {

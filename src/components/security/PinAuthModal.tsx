@@ -1,9 +1,18 @@
+/**
+ * PinAuthModal.tsx
+ * Reusable 4-digit PIN authentication modal for SmartSales POS.
+ * Supports two security workflows:
+ * - `SWITCH_USER`: selects a staff account and verifies their personal PIN.
+ * - `OVERRIDE`: verifies a Supervisor, Manager, or Admin PIN to approve a privileged action.
+ * Includes a touch-friendly numeric keypad, masked PIN display, and quick-fill test chips.
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Employee, UserRole } from '../../types';
 import { ROLE_BADGES } from '../../utils/rbac';
 import { Shield, KeyRound, Check, X, AlertCircle, UserCheck } from 'lucide-react';
 
+/** Configuration props for the dual-mode PIN authentication modal. */
 interface PinAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -15,6 +24,10 @@ interface PinAuthModalProps {
   onSuccess: (authorizedStaff: Employee) => void;
 }
 
+/**
+ * Interactive 4-digit PIN entry dialog used for staff switching and
+ * supervisor/manager override approvals across POS operations.
+ */
 export const PinAuthModal: React.FC<PinAuthModalProps> = ({
   isOpen,
   onClose,
@@ -25,23 +38,28 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
   actionDescription,
   onSuccess,
 }) => {
+  // Access staff roster and PIN verification actions from POS context
   const { employees, activeStaff, verifyStaffPin, requestOverride } = usePos();
   
+  // Selected account (for SWITCH_USER), entered 4-digit PIN buffer, and validation feedback
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff.staff_id);
   const [pin, setPin] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
+  // Do not mount the modal overlay when closed
   if (!isOpen) return null;
 
-  // Filter eligible staff if a requiredRole is specified
+  // Filter eligible staff members if a specific role or list of roles is required
   const eligibleStaff = employees.filter(e => {
     if (!requiredRole) return true;
     if (Array.isArray(requiredRole)) return requiredRole.includes(e.role);
     return e.role === requiredRole;
   });
 
+  // Resolve the currently targeted staff profile, falling back to the first eligible/available employee
   const targetStaff = employees.find(e => e.staff_id === selectedStaffId) || eligibleStaff[0] || employees[0];
 
+  // Append a numeric keypad digit while capping PIN length at 4 characters
   const handleDigit = (digit: string) => {
     if (pin.length < 4) {
       setPin(prev => prev + digit);
@@ -49,22 +67,26 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
     }
   };
 
+  // Remove the last entered PIN digit
   const handleBackspace = () => {
     setPin(prev => prev.slice(0, -1));
     setError(null);
   };
 
+  // Reset the entered PIN buffer and clear any error banner
   const handleClear = () => {
     setPin('');
     setError(null);
   };
 
+  // Convenience helper to pre-populate a demo staff member's PIN with one click
   const handleQuickFill = (targetPin: string, staffId: string) => {
     setSelectedStaffId(staffId);
     setPin(targetPin);
     setError(null);
   };
 
+  // Validate the 4-digit PIN against either override permissions or the selected staff member's credentials
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (pin.length !== 4) {
@@ -73,6 +95,7 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
     }
 
     if (mode === 'OVERRIDE') {
+      // Check whether the entered PIN belongs to an authorizing Supervisor, Manager, or Admin
       const res = requestOverride(pin, actionDescription || 'Privileged action');
       if (res.success && res.authorizedBy) {
         onSuccess(res.authorizedBy);
@@ -82,6 +105,7 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
         setPin('');
       }
     } else {
+      // Authenticate the specifically selected staff account for session switching
       const res = verifyStaffPin(targetStaff.staff_id, pin);
       if (res.success && res.staff) {
         onSuccess(res.staff);

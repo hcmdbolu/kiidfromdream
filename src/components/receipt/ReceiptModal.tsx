@@ -1,18 +1,34 @@
+/**
+ * ReceiptModal.tsx
+ * Thermal receipt preview and printing modal for completed SmartSales POS transactions.
+ * Supports configurable 58mm and 80mm thermal paper layouts, automatic Electron
+ * thermal printer detection with browser print fallback, business branding/logo,
+ * itemized line totals, discount authorizations, split payments, and credit/debt
+ * purchase schedules with customer signature acknowledgment.
+ */
 import React from 'react';
 import { SaleTransaction } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { Printer, X, Receipt } from 'lucide-react';
 
+/** Props passed to ReceiptModal for displaying a specific sale receipt. */
 interface ReceiptModalProps {
   transaction: SaleTransaction | null;
   onClose: () => void;
 }
 
+/**
+ * Renders a print-ready thermal receipt overlay for a sale transaction,
+ * automatically isolating `#printable-receipt` via scoped `@media print` CSS.
+ */
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose }) => {
+  // Pull directory lookups and store receipt formatting settings from POS context
   const { customers, employees, receiptSettings } = usePos();
+  // Auto-detected native printer name (Electron only) and print-in-progress guard
   const [detectedPrinter, setDetectedPrinter] = React.useState<string | null>(null);
   const [isPrinting, setIsPrinting] = React.useState(false);
 
+  // Query Electron for connected printers on mount and prefer recognized thermal POS models
   React.useEffect(() => {
     if (window.electronAPI?.getPrinters) {
       window.electronAPI.getPrinters().then(printers => {
@@ -29,11 +45,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
     }
   }, []);
 
+  // Do not render if no transaction is selected
   if (!transaction) return null;
 
+  // Resolve customer profile and cashier staff record for receipt header metadata
   const customer = customers.find(c => c.customer_id === transaction.customer_id);
   const cashier = employees.find(e => e.staff_id === transaction.staff_id);
 
+  // Trigger native Electron receipt printing when available, falling back to browser window.print()
   const handlePrint = async () => {
     setIsPrinting(true);
     try {
@@ -53,10 +72,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
     }
   };
 
+  // Switch between compact 58mm and standard 80mm thermal paper styling
   const is58mm = receiptSettings.paper_width === '58mm';
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      {/* Scoped print stylesheet: hides app chrome and pins #printable-receipt to thermal paper width */}
       <style>{`
         @media print {
           @page {
@@ -204,6 +225,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                 <span className="w-[28%] text-right">TOTAL</span>
               </div>
 
+              {/* Line items list (supports multi-item carts and legacy single-item records) */}
               <div className="pt-1.5 space-y-1">
                 {transaction.items && transaction.items.length > 0 ? (
                   transaction.items.map((item, idx) => (
@@ -246,6 +268,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                 </div>
               )}
 
+              {/* Credit/Pay-Later breakdown vs standard paid total */}
               {transaction.payment_method === 'Credit / Pay Later' ? (
                 <div className="space-y-1.5 pt-1 border-t border-slate-300">
                   <div className="flex justify-between text-[11px] font-bold text-slate-800">
@@ -268,7 +291,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                 </div>
               )}
 
-              {/* Payment Method / Split Details */}
+              {/* Payment Method / Split Details (Credit terms, Split channels, or Single payment channel) */}
               {transaction.payment_method === 'Credit / Pay Later' ? (
                 <div className="bg-indigo-50/70 p-2 rounded border border-indigo-200 text-[9px] space-y-1 my-1">
                   <div className="font-bold text-indigo-950 flex justify-between uppercase">

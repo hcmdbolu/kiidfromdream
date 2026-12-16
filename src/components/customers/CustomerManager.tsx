@@ -1,3 +1,14 @@
+/**
+ * CustomerManager
+ *
+ * Primary Customer Directory & Credit Accounts module for SmartSales POS.
+ * Provides buyer registration, segment and debtor-aging filtering, Manager/Admin
+ * VIP discount rate management (with PIN override), multi-channel debt repayment
+ * settlement (Cash, POS Terminal, Bank Transfer), an interactive customer details
+ * drawer with a Unified Financial Ledger, official Statements of Account (screen,
+ * print, and PDF), balance reconciliation auditing, bulk CSV/Excel import, and a
+ * printable A4 customer directory.
+ */
 import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
@@ -55,6 +66,7 @@ import {
   analyzeCustomerReconciliation,
 } from '../../utils/customerLedger';
 
+// Re-export customer ledger and debt-aging helpers for consumers importing from CustomerManager
 export type { DebtAgingInfo, UnifiedLedgerLineItem, UnifiedCustomerLedgerEntry };
 export {
   parseLedgerTimestamp,
@@ -65,11 +77,16 @@ export {
   analyzeCustomerReconciliation,
 };
 
+/** Props for CustomerManager, including optional callback to start a POS sale for a buyer. */
 interface CustomerManagerProps {
   onSelectCustomerForSale?: (customerId: string) => void;
 }
 
+/**
+ * Full-featured customer CRM and credit receivables dashboard.
+ */
 export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustomerForSale }) => {
+  // Pull customer records, sales/refund/repayment histories, terminals, permissions, and mutations from POS context
   const {
     customers,
     sales,
@@ -87,6 +104,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     receiptSettings
   } = usePos();
 
+  // Directory search, filter selection, modal visibility, and customer details drawer state
   const [search, setSearch] = useState('');
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -99,8 +117,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [expandedLedgerRows, setExpandedLedgerRows] = useState<Record<string, boolean>>({});
   const [statementScope, setStatementScope] = useState<'all' | 'credit_only'>('all');
 
+  // Senior staff roles permitted to open the balance reconciliation audit tool
   const canAuditBalances = ['Manager', 'Admin', 'Super Admin'].includes(activeStaff.role);
 
+  // Fast staff_id -> staff_name lookup map used when building customer ledger entries
   const staffNameMap = useMemo(() => {
     const map = new Map<string, string>();
     (employees || []).forEach(e => map.set(e.staff_id, e.staff_name));
@@ -166,6 +186,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [isSubmittingRepayment, setIsSubmittingRepayment] = useState(false);
   const [completedRepayment, setCompletedRepayment] = useState<CustomerDebtRepayment | null>(null);
 
+  // Active POS terminals and corporate bank accounts available for debt settlement channels
   const activePosDevices = useMemo(() => {
     return (posTerminals || []).filter(t => t.type === 'POS_TERMINAL' && t.status === 'Active');
   }, [posTerminals]);
@@ -188,6 +209,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [pendingCustomerForDiscount, setPendingCustomerForDiscount] = useState<Customer | null>(null);
   const [pinOverrideStaff, setPinOverrideStaff] = useState<Employee | null>(null);
 
+  // Check whether the currently logged-in staff member can assign customer discounts without a PIN override
   const canManageDiscounts = hasPermission('CAN_APPLY_DISCOUNT');
 
   // KPI Calculations
@@ -203,6 +225,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     return customerDebtRepayments.reduce((sum, r) => sum + (Number(r.amount_paid) || 0), 0);
   }, [customerDebtRepayments]);
 
+  /** Resets the new-customer registration form with default Nigerian phone prefix and opens the modal. */
   const handleOpenAdd = () => {
     setFormError(null);
     setFormData({
@@ -218,6 +241,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     setIsAddModalOpen(true);
   };
 
+  /** Validates phone uniqueness, registers a new customer profile, and optionally starts a POS sale. */
   const handleSaveCustomer = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -249,6 +273,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }
   };
 
+  /** Opens the customer discount modal directly if authorized, or prompts for a Manager/Admin PIN override. */
   const handleInitiateEditDiscount = (customer: Customer) => {
     setDiscountModalError(null);
     if (canManageDiscounts) {
@@ -263,6 +288,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }
   };
 
+  /** Receives the authorizing senior staff record after PIN verification and opens the discount editor. */
   const handlePinSuccess = (authorizedStaff: Employee) => {
     setIsPinModalOpen(false);
     setPinOverrideStaff(authorizedStaff);
@@ -274,6 +300,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }
   };
 
+  /** Validates discount bounds, persists the customer's VIP rate with approver notes, and syncs the open drawer. */
   const handleSaveCustomerDiscount = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingDiscountCustomer) return;
@@ -317,6 +344,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   };
 
   // Settle Debt Handlers
+
+  /** Initializes the debt repayment modal with the buyer's full balance and default POS/bank channels. */
   const handleOpenSettleDebt = (customer: Customer) => {
     setSettlingCustomer(customer);
     const balance = Number(customer.balance) || 0;
@@ -332,6 +361,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     if (defaultBank) setSelectedBankAccountId(defaultBank.id);
   };
 
+  /** Validates repayment amount, attaches payment channel details, commits settlement to SQLite, and shows receipt. */
   const handleExecuteSettleDebt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settlingCustomer || isSubmittingRepayment) return;
@@ -414,6 +444,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }
   };
 
+  /** Stages a repayment slip in the hidden print container and invokes the print helper. */
   const handlePrintSlip = async (repayment: CustomerDebtRepayment) => {
     setSlipToPrint(repayment);
     setIsPrinting(true);
@@ -423,6 +454,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }, 100);
   };
 
+  /** Stages a customer's Statement of Account in the hidden print container and triggers printing. */
   const handlePrintStatement = async (cust: Customer) => {
     setStatementToPrint(cust);
     setIsPrinting(true);
@@ -432,6 +464,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }, 100);
   };
 
+  /** Stages a customer's Statement of Account and exports it to a dated PDF download. */
   const handleDownloadStatementPdf = async (cust: Customer) => {
     setStatementToPrint(cust);
     setIsPrinting(true);
@@ -537,6 +570,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     });
   }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
 
+  // Credit-only view of the customer's Unified Financial Ledger (credit invoices, repayments, credit returns)
   const creditOnlyCustomerUnifiedLedger = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
     return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, {
@@ -545,10 +579,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     });
   }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
 
+  // Active ledger entries switched between full activity and credit/debt-only scope
   const customerUnifiedLedger = useMemo(() => {
     return ledgerScope === 'credit_only' ? creditOnlyCustomerUnifiedLedger : fullCustomerUnifiedLedger;
   }, [ledgerScope, creditOnlyCustomerUnifiedLedger, fullCustomerUnifiedLedger]);
 
+  // Free-text filter across ledger refs, descriptions, payment channels, staff names, timestamps, and line items
   const filteredCustomerUnifiedLedger = useMemo(() => {
     const q = ledgerSearch.trim().toLowerCase();
     if (!q) return customerUnifiedLedger;
@@ -587,6 +623,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           </p>
         </div>
 
+        {/* Top Toolbar Actions: Export/Print, Bulk Import, Audit Balances, and New Customer */}
         <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
           <ActionMenu
             label="Export & Print"
@@ -1490,6 +1527,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       {selectedCustomerForDrawer && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className={`bg-white rounded-2xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8 transition-all duration-200 ${drawerTab === 'debt_history' ? 'max-w-5xl' : 'max-w-2xl'}`}>
+            {/* Drawer Header: Customer Identity, Aging Badge, Statement & Close Controls */}
             <div className="bg-slate-900 text-white p-5 flex items-center justify-between">
               <div>
                 <div className="flex items-center space-x-2">
@@ -1584,6 +1622,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
             <div className="p-5 space-y-4 text-xs max-h-[75vh] overflow-y-auto">
 
+              {/* Tab 1: Account Overview (Discount, Lifetime Spend, Current Balance & Contact Info) */}
               {drawerTab === 'overview' && (
                 <>
                   {/* Quick stats banner */}
@@ -1645,6 +1684,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 </>
               )}
 
+              {/* Tab 2: All Orders — Chronological Sales History */}
               {drawerTab === 'sales' && (
                 <div>
                   <h4 className="font-bold text-slate-900 mb-2">Purchase History ({customerSales.length} orders)</h4>
@@ -1675,6 +1715,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 </div>
               )}
 
+              {/* Tab 3: Unified Financial Ledger — Discrepancy Alert, KPIs & Itemized Chronological Table */}
               {drawerTab === 'debt_history' && (() => {
                 const totalBilled = customerUnifiedLedger.reduce((sum, i) => sum + i.debit, 0);
                 const totalPaidOrCredited = customerUnifiedLedger.reduce((sum, i) => sum + i.credit, 0);
@@ -2102,6 +2143,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
               </button>
             </div>
 
+            {/* Discount Authorization Form & Quick Preset Chips */}
             <form onSubmit={handleSaveCustomerDiscount} className="p-5 space-y-3.5 text-xs">
               <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
                 <div>
@@ -2209,6 +2251,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
               </button>
             </div>
 
+            {/* New Customer Registration Form */}
             <form onSubmit={handleSaveCustomer} className="p-5 space-y-3 text-xs">
               {formError && (
                 <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg">
@@ -2402,6 +2445,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
             </div>
           </div>
 
+          {/* Receipt Metadata & Payment Channel Details */}
           <div className="max-w-[320px] mx-auto py-3 space-y-1.5 text-[11px] border-b border-black">
             <div className="flex justify-between">
               <span>Receipt No:</span>
@@ -2447,6 +2491,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
             )}
           </div>
 
+          {/* Balance Breakdown: Previous Debt, Paid Amount & Remaining Balance */}
           <div className="max-w-[320px] mx-auto py-3 space-y-2 text-xs border-b border-black">
             <div className="flex justify-between">
               <span>Previous Debt Balance:</span>
@@ -2982,6 +3027,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       {/* Hidden Printable Directory of All Customers */}
       <div id="printable-customers-directory" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
+        {/* Printable Directory Header & Aggregate Receivables Summary */}
         <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
           <div>
             <h2 className="text-lg font-black uppercase tracking-wide">{receiptSettings?.business_name || 'SMARTSALES LTD'} — ALL CUSTOMERS DIRECTORY</h2>
@@ -2993,6 +3039,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           </div>
         </div>
 
+        {/* Full Customer Roster Table */}
         <table className="w-full text-left text-[11px] border-collapse">
           <thead>
             <tr className="border-b-2 border-slate-800 bg-slate-100">

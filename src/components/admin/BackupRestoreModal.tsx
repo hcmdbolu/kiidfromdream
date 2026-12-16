@@ -1,3 +1,11 @@
+/**
+ * BackupRestoreModal.tsx
+ *
+ * Modal dialog allowing POS staff to export full database snapshots (JSON),
+ * mirror SQLite backups to an external USB or cloud-synced folder, and
+ * restore/migrate a previously exported backup file with pre-flight
+ * inspection and accidental-overwrite safeguards.
+ */
 import React, { useState, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { verifyPin } from '../../utils/security';
@@ -26,12 +34,14 @@ import {
   Archive
 } from 'lucide-react';
 
+/** Props for controlling the visibility and starting tab of the Backup & Restore modal. */
 interface BackupRestoreModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: 'export' | 'restore';
 }
 
+/** Parsed summary metadata displayed during pre-flight inspection before restoring a backup file. */
 interface BackupPreviewInfo {
   filename: string;
   fileSize: string;
@@ -48,11 +58,17 @@ interface BackupPreviewInfo {
   rawPayload: any;
 }
 
+/**
+ * Modal component providing two tabs:
+ * 1. Export Database Backup (JSON snapshot download + external SQLite directory mirror).
+ * 2. Restore / Migrate Data (file selection, preview counts, safety backup, and PIN/keyword verification).
+ */
 export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   isOpen,
   onClose,
   initialTab = 'export',
 }) => {
+  // Pull current collection counts, signed-in staff info, and backup/restore actions from POS context
   const {
     activeStaff,
     products,
@@ -66,18 +82,20 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     importBackupData,
   } = usePos();
 
+  // Active modal view tab ('export' or 'restore')
   const [activeTab, setActiveTab] = useState<'export' | 'restore'>(initialTab);
 
-  // Export State
+  // Export workflow state (loading indicator, success details, and error message)
   const [isExporting, setIsExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState<{ filename: string; filePath?: string } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Off-Disk External Backup Mirror State
+  // Off-disk external SQLite mirror directory state
   const [mirrorDir, setMirrorDir] = useState<string>('');
   const [isMirroring, setIsMirroring] = useState(false);
   const [mirrorMessage, setMirrorMessage] = useState<{ text: string; ok: boolean } | null>(null);
 
+  // When running in Electron desktop mode, load any previously saved backup mirror folder when the modal opens
   React.useEffect(() => {
     if (isOpen && window.electronAPI?.getBackupMirrorDir) {
       window.electronAPI.getBackupMirrorDir().then((dir) => {
@@ -86,28 +104,30 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     }
   }, [isOpen]);
 
-  // Restore State
+  // Restore workflow state (parsed file preview, loading flags, and outcome banners)
   const [backupPreview, setBackupPreview] = useState<BackupPreviewInfo | null>(null);
   const [isAnalyzingFile, setIsAnalyzingFile] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSuccess, setRestoreSuccess] = useState<any | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
 
-  // Overwrite Safety Verification
+  // Accidental overwrite protection controls (pre-restore safety export, PIN, or RESTORE keyword)
   const [createSafetyBackup, setCreateSafetyBackup] = useState(true);
   const [staffPinInput, setStaffPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [confirmKeyword, setConfirmKeyword] = useState('');
 
+  // Hidden file input reference used as a browser fallback when not running in Electron
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Do not render anything while the modal is closed
   if (!isOpen) return null;
 
-  // Calculate live current database metrics
+  // Calculate total inventory unit count across all products for the snapshot overview cards
   const totalStockUnits = products.reduce((acc, p) => acc + (p.quantity || 0), 0);
 
   // -------------------------------------------------------------
-  // EXPORT HANDLER
+  // EXPORT HANDLER — Triggers full database JSON export via POS context
   // -------------------------------------------------------------
   const handleExport = async () => {
     setIsExporting(true);
@@ -135,6 +155,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
 
   // -------------------------------------------------------------
   // RESTORE - FILE SELECTION & PREVIEW PARSING
+  // Validates JSON structure, checks for recognized POS collections, and extracts record counts.
   // -------------------------------------------------------------
   const parseAndPreviewBackup = (content: string, filename: string, fileSizeStr: string) => {
     try {
@@ -142,6 +163,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       setRestoreError(null);
       setRestoreSuccess(null);
 
+      // Unwrap nested { backup: { ... } } envelopes if present
       let parsed = JSON.parse(content);
       if (parsed.backup && typeof parsed.backup === 'object') {
         parsed = parsed.backup;
@@ -151,6 +173,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         throw new Error('File content is empty or not a valid JSON document.');
       }
 
+      // Verify at least one recognized POS collection array exists in the JSON payload
       const knownKeys = ['products', 'sales', 'customers', 'suppliers', 'categories', 'purchaseOrders', 'employees'];
       const hasKnownKey = knownKeys.some(k => Array.isArray(parsed[k]));
       if (!hasKnownKey) {
@@ -182,7 +205,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     }
   };
 
-  // 1. Native Desktop File Open (Electron)
+  // 1. Native Desktop File Open (Electron IPC dialog, falling back to browser file input)
   const handleOpenDesktopFile = async () => {
     if (window.electronAPI?.openBackupFile) {
       try {
@@ -199,7 +222,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     }
   };
 
-  // 2. Web Browser File Input Change
+  // 2. Web Browser File Input Change — Reads a selected local .json file via FileReader
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -221,6 +244,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   // -------------------------------------------------------------
   // RESTORE EXECUTION & ACCIDENTAL OVERWRITE PROTECTION
   // -------------------------------------------------------------
+  // Verify either the active staff member's PIN or the master Super Admin override code
   const isPinValid = (() => {
     if (!staffPinInput.trim()) return false;
     // Check if staff PIN matches active staff's PIN
@@ -234,9 +258,12 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     return false;
   })();
 
+  // Confirm that the user typed "RESTORE" (case-insensitive) as an alternative safeguard
   const isKeywordValid = confirmKeyword.trim().toUpperCase() === 'RESTORE';
+  // Enable the restore button only when a valid preview is loaded and verification passes
   const canExecuteRestore = backupPreview && (isPinValid || isKeywordValid) && !isRestoring;
 
+  // Optionally creates a safety backup of live data before importing the chosen backup payload
   const handleExecuteRestore = async () => {
     if (!backupPreview || !canExecuteRestore) return;
 
@@ -272,6 +299,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     }
   };
 
+  // Clear the selected backup preview and reset all restore verification fields
   const handleResetRestoreForm = () => {
     setBackupPreview(null);
     setRestoreError(null);
@@ -280,6 +308,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setConfirmKeyword('');
   };
 
+  // Safely close the modal (blocked while an export or restore operation is running)
   const handleClose = () => {
     if (isRestoring || isExporting) return;
     setExportSuccess(null);
@@ -512,6 +541,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    {/* Electron-only native directory picker for the backup mirror target */}
                     {window.electronAPI?.selectBackupMirrorDir && (
                       <button
                         type="button"
@@ -527,6 +557,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                         Choose Folder
                       </button>
                     )}
+                    {/* Trigger immediate server-side SQLite mirror copy via /api/database/mirror-backup */}
                     <button
                       type="button"
                       disabled={isMirroring || !mirrorDir.trim()}

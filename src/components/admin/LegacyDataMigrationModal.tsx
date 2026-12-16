@@ -1,3 +1,16 @@
+/**
+ * LegacyDataMigrationModal.tsx
+ *
+ * Four-step import wizard for migrating historical sales data from third-party
+ * POS/ERP CSV or TSV exports into the SQLite database and Executive P&L reports
+ * without inflating today's live cashier cash drawers.
+ *
+ * Steps:
+ * 1. Upload or paste delimited sales data and auto-detect delimiter/headers.
+ * 2. Map source columns to SmartSales fields and preview parsed records.
+ * 3. Configure inventory deduction, credit status, auto-creation, and batch tag.
+ * 4. Review pre-flight summary metrics and atomically commit the migration batch.
+ */
 import React, { useState, useMemo, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -27,6 +40,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 
+/** Maps each SmartSales target field to the selected header name in the uploaded file. */
 interface ColumnMapping {
   date_time: string;
   item_name: string;
@@ -42,6 +56,7 @@ interface ColumnMapping {
   unit: string;
 }
 
+/** Initial blank column mapping before automatic header detection runs. */
 const DEFAULT_MAPPING: ColumnMapping = {
   date_time: '',
   item_name: '',
@@ -57,7 +72,7 @@ const DEFAULT_MAPPING: ColumnMapping = {
   unit: '',
 };
 
-// Heuristic aliases for auto-detection
+// Heuristic aliases used to automatically match uploaded column headers to SmartSales fields
 const HEADER_ALIASES: Record<keyof ColumnMapping, string[]> = {
   date_time: ['date', 'datetime', 'date_time', 'transaction_date', 'trans_date', 'timestamp', 'time', 'created_at'],
   item_name: ['item_name', 'item', 'product_name', 'product', 'description', 'desc', 'name', 'title', 'item_description'],
@@ -73,7 +88,12 @@ const HEADER_ALIASES: Record<keyof ColumnMapping, string[]> = {
   unit: ['unit', 'measure_unit', 'packaging', 'uom', 'pack_type'],
 };
 
+/**
+ * Multi-step modal wizard for uploading, mapping, validating, and committing
+ * historical sales records into the central POS database.
+ */
 export const LegacyDataMigrationModal: React.FC = () => {
+  // Pull modal visibility, migration API action, and existing catalog/customer records from POS context
   const { 
     isMigrationModalOpen, 
     closeMigrationModal, 
@@ -83,9 +103,10 @@ export const LegacyDataMigrationModal: React.FC = () => {
     activeStaff 
   } = usePos();
 
+  // Active wizard step (1: Upload, 2: Column Mapping, 3: Safety Controls, 4: Pre-flight & Commit)
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
 
-  // Raw file & parsed data states
+  // Raw file & parsed tabular data states
   const [rawText, setRawText] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
   const [detectedDelimiter, setDetectedDelimiter] = useState<string>(',');
@@ -93,10 +114,10 @@ export const LegacyDataMigrationModal: React.FC = () => {
   const [rawRows, setRawRows] = useState<string[][]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
 
-  // Column mapping state
+  // Source-to-target column mapping state
   const [mapping, setMapping] = useState<ColumnMapping>(DEFAULT_MAPPING);
 
-  // Migration config state
+  // Migration operational safety settings (defaults avoid altering live stock or open debt)
   const [config, setConfig] = useState<LegacyMigrationConfig>({
     deductInventory: false,
     creditSalesStatus: 'SETTLED',
@@ -105,12 +126,12 @@ export const LegacyDataMigrationModal: React.FC = () => {
     batchTag: `IMPORT_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
   });
 
-  // Processing & result states
+  // Submission status, batch outcome payload, and hidden file input reference
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [migrationResult, setMigrationResult] = useState<LegacyMigrationBatchResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Parse CSV / TSV text
+  // Parse CSV/TSV text, auto-detect delimiter, split quoted fields, and run heuristic column matching
   const parseDelimitedText = (text: string, customDelimiter?: string) => {
     try {
       setParseError(null);
@@ -177,6 +198,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
     }
   };
 
+  // Read an uploaded CSV/TSV/TXT file from disk and immediately parse it into Step 2
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -190,10 +212,11 @@ export const LegacyDataMigrationModal: React.FC = () => {
     reader.readAsText(file);
   };
 
-  // Convert raw rows according to mapping
+  // Transform raw string rows into typed LegacyMigrationRow objects using the active column mapping
   const normalizedRows: LegacyMigrationRow[] = useMemo(() => {
     if (rawRows.length === 0 || !mapping.date_time || !mapping.item_name) return [];
 
+    // Resolve column indices from the mapped source header names
     const dateIdx = headers.indexOf(mapping.date_time);
     const itemIdx = headers.indexOf(mapping.item_name);
     const qtyIdx = headers.indexOf(mapping.quantity_sold);
@@ -246,7 +269,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
     });
   }, [rawRows, headers, mapping]);
 
-  // Pre-flight metrics
+  // Compute pre-flight audit totals, date bounds, and catalog/customer records that will be auto-created
   const preFlightStats = useMemo(() => {
     let totalVolume = 0;
     let earliest = '';
@@ -282,6 +305,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
     };
   }, [normalizedRows, products, customers]);
 
+  // Commit the normalized historical sales batch atomically via PosContext and capture the summary or error
   const handleExecuteMigration = async () => {
     if (normalizedRows.length === 0) return;
     setIsSubmitting(true);
@@ -311,6 +335,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
     }
   };
 
+  // Clear parsed data and return the wizard to Step 1 so another batch can be imported
   const resetMigration = () => {
     setCurrentStep(1);
     setRawText('');
@@ -322,6 +347,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
     setMigrationResult(null);
   };
 
+  // Render nothing while the migration modal is closed
   if (!isMigrationModalOpen) return null;
 
   return (
@@ -693,7 +719,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* 5-row Sample Preview */}
+              {/* Sample Preview Table (First 3 Parsed Records) */}
               {normalizedRows.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-bold text-slate-800">Preview: First 3 Parsed Records</div>

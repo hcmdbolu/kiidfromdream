@@ -1,3 +1,9 @@
+/**
+ * ParkedOrdersModal.tsx
+ * Displays the queue of held/parked walk-in customer orders so cashiers can search,
+ * resume a paused basket back to the active POS register, or void abandoned orders.
+ * Wrapped in an ErrorBoundary to guard checkout availability against malformed queue data.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { ParkedOrder } from '../../types';
@@ -19,17 +25,23 @@ import {
 import { VoidOrderModal } from './VoidOrderModal';
 import { ErrorBoundary } from '../common/ErrorBoundary';
 
+/** Props controlling visibility, dismissal, and resume callback for the held-orders modal. */
 interface ParkedOrdersModalProps {
   isOpen: boolean;
   onClose: () => void;
   onResumeOrder?: (orderId: string) => void;
 }
 
+/**
+ * Inner modal body that renders searchable parked order cards, empty states,
+ * and a nested VoidOrderModal when staff choose to cancel a held basket.
+ */
 const ParkedOrdersModalContent: React.FC<ParkedOrdersModalProps> = ({
   isOpen,
   onClose,
   onResumeOrder,
 }) => {
+  // POS queue state and local search/modal status controls
   const { parkedOrders, resumeParkedOrder } = usePos();
   const [search, setSearch] = useState('');
   const [orderToVoid, setOrderToVoid] = useState<ParkedOrder | null>(null);
@@ -37,12 +49,13 @@ const ParkedOrdersModalContent: React.FC<ParkedOrdersModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Defensive array fallback
+  // Defensive array fallback to filter out any malformed or null queue entries
   const safeOrders: ParkedOrder[] = useMemo(() => {
     if (!Array.isArray(parkedOrders)) return [];
     return parkedOrders.filter(Boolean);
   }, [parkedOrders]);
 
+  // Filter parked orders by label, customer name, hold reason, or basket item names
   const filteredOrders = useMemo(() => {
     const s = search.trim().toLowerCase();
     if (!s) return safeOrders;
@@ -60,6 +73,7 @@ const ParkedOrdersModalContent: React.FC<ParkedOrdersModalProps> = ({
     });
   }, [safeOrders, search]);
 
+  // Restores the selected parked order back onto the active checkout tab and closes the modal
   const handleResume = (orderId: string) => {
     if (!orderId) return;
     const res = resumeParkedOrder(orderId);
@@ -316,6 +330,7 @@ const ParkedOrdersModalContent: React.FC<ParkedOrdersModalProps> = ({
   );
 };
 
+/** Exported modal wrapper providing an ErrorBoundary around the parked orders queue UI. */
 export const ParkedOrdersModal: React.FC<ParkedOrdersModalProps> = (props) => {
   if (!props.isOpen) return null;
   return (

@@ -1,3 +1,15 @@
+/**
+ * StaffAndRolesManager.tsx
+ *
+ * Enterprise RBAC and staff administration panel (rendered either as a full
+ * workspace tab or inside StaffManagerModal). Restricts access to Admins and
+ * Super Admins and provides five sub-tabs:
+ * 1. Staff Directory & Credentials (CRUD, PIN reveal/reset, suspend/activate, session switch, CSV export)
+ * 2. Roles & Permissions Matrix (granular capability breakdown across all 5 tiers)
+ * 3. Shift Scheduling & Roster (Morning, Afternoon, and Full Day assignments)
+ * 4. Security & Access Logs (filtered SHA-256 security audit entries)
+ * 5. Security & System Administration (sync health, backup/restore trigger, and Super Admin factory reset)
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Employee, UserRole } from '../../types';
@@ -40,14 +52,16 @@ import {
   Database
 } from 'lucide-react';
 
+/** Props allowing StaffAndRolesManager to adapt padding and close controls when hosted in a modal. */
 interface StaffAndRolesManagerProps {
   isModal?: boolean;
   onCloseModal?: () => void;
 }
 
+/** Available administration sub-tabs inside the staff & security console. */
 type ActiveSubTab = 'directory' | 'roles' | 'shifts' | 'security_log' | 'system_admin';
 
-// Detailed permission definitions grouped for standard enterprise matrix
+// Detailed permission groups displayed in the Roles & Permissions Matrix table
 const PERMISSION_GROUPS: {
   category: string;
   description: string;
@@ -100,7 +114,12 @@ const PERMISSION_GROUPS: {
   },
 ];
 
+/**
+ * Main Staff & Role Security Administration view managing personnel profiles,
+ * RBAC visibility, shift rosters, security logs, and system maintenance tools.
+ */
 export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isModal = false, onCloseModal }) => {
+  // Pull employee directory, CRUD handlers, audit logs, sync telemetry, and admin modal triggers from POS context
   const { 
     employees, 
     addStaff, 
@@ -121,24 +140,24 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     forceSync
   } = usePos();
 
-  // Navigation sub-tab
+  // Active sub-tab navigation state
   const [subTab, setSubTab] = useState<ActiveSubTab>('directory');
 
-  // Search & Filter state
+  // Directory search and multi-facet filter controls
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [shiftFilter, setShiftFilter] = useState<string>('ALL');
 
-  // PIN visibility state (map staff_id -> boolean)
+  // Tracks which staff rows currently have their 4-digit PIN revealed (staff_id -> boolean)
   const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
 
-  // Staff creation / edit modal drawer
+  // Add / Edit staff modal drawer visibility and edit mode tracking
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
 
-  // Form Fields
+  // Controlled form state for creating or updating a staff account
   const [formData, setFormData] = useState({
     staff_name: '',
     username: '',
@@ -150,22 +169,23 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     status: 'Active' as 'Active' | 'Inactive',
   });
 
+  // Inline form validation error and top-level toast feedback state
   const [formError, setFormError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Quick PIN Reset Modal
+  // Quick PIN Reset modal target and input state
   const [pinResetTarget, setPinResetTarget] = useState<Employee | null>(null);
   const [newPinInput, setNewPinInput] = useState('');
   const [pinResetError, setPinResetError] = useState<string | null>(null);
 
-  // RBAC Matrix selected role inspection
+  // Currently highlighted role tier in the Roles & Permissions Matrix tab
   const [inspectedRole, setInspectedRole] = useState<UserRole>('Cashier');
 
-  // Security guard: Admin and Super Admin access checks
+  // Role-based access guards for the active signed-in operator
   const isAdmin = activeStaff.role === 'Admin' || activeStaff.role === 'Super Admin';
   const isSuperAdmin = activeStaff.role === 'Super Admin';
 
-  // Toggle PIN visibility
+  // Toggle masked/plain-text PIN visibility for a single staff row
   const togglePinReveal = (staffId: string) => {
     setRevealedPins(prev => ({
       ...prev,
@@ -173,7 +193,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     }));
   };
 
-  // Open Add Staff Form
+  // Initialize and open the staff drawer in Create mode with an auto-generated 4-digit PIN
   const handleOpenAddForm = () => {
     setIsEditing(false);
     setEditingStaffId(null);
@@ -191,7 +211,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setIsFormOpen(true);
   };
 
-  // Open Edit Staff Form
+  // Populate and open the staff drawer in Edit mode for an existing employee
   const handleOpenEditForm = (emp: Employee) => {
     setIsEditing(true);
     setEditingStaffId(emp.staff_id);
@@ -209,17 +229,18 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setIsFormOpen(true);
   };
 
-  // Generate random 4-digit PIN
+  // Populate the form's PIN field with a random 4-digit numeric string (1000–9999)
   const handleGenerateRandomPin = () => {
     const randomPin = Math.floor(1000 + Math.random() * 9000).toString();
     setFormData(prev => ({ ...prev, pin: randomPin }));
   };
 
-  // Handle Form Submit
+  // Validate staff form inputs, enforce Admin/Super Admin hierarchy rules, and save via POS context
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
+    // Validate required full name and strict 4-digit numeric PIN format
     const trimmedName = formData.staff_name.trim();
     if (!trimmedName) {
       setFormError('Staff full name is required.');
@@ -297,7 +318,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setTimeout(() => setFeedbackMessage(null), 4000);
   };
 
-  // Toggle Staff Status (Active <-> Inactive)
+  // Toggle an employee's Active/Inactive status while preventing lockout of Super Admin, self, or last Admin
   const handleToggleStatus = async (emp: Employee) => {
     if (emp.role === 'Super Admin' || emp.username?.toLowerCase() === 'boluwatife') {
       alert('Security Protection: The Super Admin account (Boluwatife) cannot be suspended.');
@@ -326,7 +347,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setTimeout(() => setFeedbackMessage(null), 3000);
   };
 
-  // Delete staff member safely
+  // Permanently delete a staff account after confirming and enforcing Admin/Super Admin safeguards
   const handleDeleteStaff = async (emp: Employee) => {
     if (emp.role === 'Super Admin' || emp.username?.toLowerCase() === 'boluwatife') {
       alert('Security Protection: The Super Admin account (Boluwatife) cannot be deleted.');
@@ -356,7 +377,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     }
   };
 
-  // Quick switch session for test
+  // Immediately switch the active operator session to another staff account (for testing or handoff)
   const handleSwitchSession = (emp: Employee) => {
     if (emp.staff_id === activeStaff.staff_id) {
       alert('You are already operating under this account.');
@@ -370,7 +391,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setTimeout(() => setFeedbackMessage(null), 4000);
   };
 
-  // Submit Quick PIN Reset
+  // Validate a new 4-digit PIN in the Quick PIN Reset modal and persist it to the target employee
   const handleSubmitPinReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pinResetTarget) return;
@@ -391,7 +412,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     setTimeout(() => setFeedbackMessage(null), 4000);
   };
 
-  // Export Staff Directory
+  // Export the full staff roster as a client-side downloadable CSV or JSON file
   const handleExportStaffRoster = (format: 'csv' | 'json') => {
     if (format === 'json') {
       const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(employees, null, 2));
@@ -424,7 +445,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     }
   };
 
-  // Filtered employees list
+  // Derive filtered staff rows based on search query, role, status, and shift filters
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {
       const q = searchQuery.toLowerCase().trim();
@@ -442,7 +463,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     });
   }, [employees, searchQuery, roleFilter, statusFilter, shiftFilter]);
 
-  // Role metrics
+  // Count employees per RBAC role tier for the executive summary bar
   const roleCounts = useMemo(() => {
     const counts: Record<UserRole, number> = { 'Super Admin': 0, Admin: 0, Manager: 0, Supervisor: 0, Cashier: 0 };
     employees.forEach(e => {
@@ -451,7 +472,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     return counts;
   }, [employees]);
 
-  // Shift metrics
+  // Count employees assigned to each standard shift window
   const shiftCounts = useMemo(() => {
     const counts = { Morning: 0, Afternoon: 0, 'Full Day': 0 };
     employees.forEach(e => {
@@ -461,7 +482,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     return counts;
   }, [employees]);
 
-  // Filtered Security Audit Logs
+  // Extract the 30 most recent security, auth, and staff-related entries from the audit ledger
   const securityLogs = useMemo(() => {
     const securityActions = [
       'PRODUCT_CREATED', 
@@ -482,7 +503,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
     ).slice(0, 30);
   }, [auditLogs]);
 
-  // Enforce Admin Access Check
+  // Early-return access guard blocking non-Admin operators from viewing or editing staff security settings
   if (!isAdmin) {
     return (
       <div className={`${isModal ? 'p-6' : 'p-6 max-w-7xl mx-auto'}`}>
@@ -1538,6 +1559,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
               </button>
             </div>
 
+            {/* Staff Profile Form */}
             <form onSubmit={handleFormSubmit} className="p-6 space-y-4">
               {formError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center space-x-2 text-xs text-rose-800">
@@ -1546,6 +1568,7 @@ export const StaffAndRolesManager: React.FC<StaffAndRolesManagerProps> = ({ isMo
                 </div>
               )}
 
+              {/* Identity, Contact, Credentials & Shift Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">

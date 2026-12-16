@@ -1,3 +1,22 @@
+/**
+ * SmartSales POS — Centralized Express & Real-Time Sync Server (server.ts)
+ *
+ * Core backend server powering both the Electron desktop app and LAN-connected
+ * POS terminals. Responsibilities include:
+ *  - Persistence: Maintains a fast in-memory snapshot (`db`) backed by an atomic
+ *    SQLite WAL database (`PosDatabase`) plus debounced/sync JSON safety backups.
+ *  - Real-Time Sync: Broadcasts state changes to all connected terminals over
+ *    Server-Sent Events (`/api/events`) with an incremental polling fallback.
+ *  - Security: Handles staff authentication with brute-force lockout protection,
+ *    cryptographic PIN hashing, role checks, and immutable audit logging.
+ *  - Business Operations: Exposes REST APIs for sales, atomic inventory updates,
+ *    validated refunds, parked/voided orders, customer credit/debt ledgers,
+ *    product catalog & categories, physical cycle counts, stock transfers,
+ *    multi-item purchase orders & receiving, discount policies, cash-to-bank
+ *    reconciliation, image uploads, receipt branding, and backup/restore/mirroring.
+ *  - Frontend Delivery: Mounts Vite dev middleware in development or serves the
+ *    compiled SPA bundle in production, and flushes/checkpoints cleanly on exit.
+ */
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
@@ -6,12 +25,15 @@ import { fileURLToPath } from 'url';
 import { PosDatabase } from './server/db/sqlite.ts';
 import { verifyPin, hashPin, isHashedPin, createSessionToken, verifySessionToken } from './src/utils/security.ts';
 
+// Resolve ESM equivalents of CommonJS __filename and __dirname
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Server mode and listening port
 const isProduction = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
 
+// Resolve persistent data directory (explicit POS_DATA_DIR -> OS Roaming AppData -> local ./data)
 const defaultDataDir = process.env.POS_DATA_DIR || (
   process.env.APPDATA
     ? path.resolve(process.env.APPDATA, 'smart-sales', 'data')
@@ -21,11 +43,16 @@ const DATA_DIR = defaultDataDir;
 const DB_FILE = path.resolve(DATA_DIR, 'pos_database.json');
 const SEED_FILE = process.env.POS_SEED_FILE || path.resolve(__dirname, 'src', 'data', 'seedData.json');
 
+// Ensure the local directory for uploaded product images exists before handling requests
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+/**
+ * In-memory snapshot schema representing every operational table and store
+ * configuration object synchronized between the server and POS terminals.
+ */
 // Interface for Centralized Database
 interface CentralDatabase {
   version: number;
@@ -51,12 +78,16 @@ interface CentralDatabase {
   customerDebtRepayments?: any[];
 }
 
-// In-memory Database instance
+// In-memory Database instance (fast read mirror kept in sync with SQLite)
 let db: CentralDatabase;
 
-// SSE connected clients
+// Active Server-Sent Events (SSE) response streams for connected POS terminals
 const sseClients = new Set<Response>();
 
+/**
+ * Pushes a real-time `pos_update` event containing the latest database version
+ * and changed payload to every connected terminal over SSE, pruning broken streams.
+ */
 function broadcast(eventType: string, payload: any) {
   const data = JSON.stringify({
     type: eventType,
@@ -74,8 +105,13 @@ function broadcast(eventType: string, payload: any) {
   }
 }
 
+// Primary SQLite database controller (WAL-backed persistent storage)
 const sqliteDb = new PosDatabase(DATA_DIR);
 
+/**
+ * Hydrates the in-memory `CentralDatabase` mirror from SQLite (loading up to
+ * 500 recent audit log entries to keep memory and payload sizes fast).
+ */
 function loadDatabase(): CentralDatabase {
   try {
     const snapshot = sqliteDb.getSnapshot({ auditLogLimit: 500 });
@@ -90,10 +126,16 @@ function loadDatabase(): CentralDatabase {
   return sqliteDb.getSnapshot({ auditLogLimit: 500 });
 }
 
+// State flags for debouncing and serializing background JSON backup mirror writes
 let jsonBackupTimer: ReturnType<typeof setTimeout> | null = null;
 let jsonBackupInFlight = false;
 let jsonBackupDirty = false;
 
+/**
+ * Asynchronously writes a JSON safety mirror (`pos_database.json`) via atomic
+ * temp-file write + rename so checkout requests are never blocked on disk I/O.
+ * If another write arrives while one is in flight, marks dirty and reschedules.
+ */
 function flushJsonBackupAsync(dataToSave: CentralDatabase) {
   if (jsonBackupInFlight) {
     jsonBackupDirty = true;
@@ -118,6 +160,10 @@ function flushJsonBackupAsync(dataToSave: CentralDatabase) {
     });
 }
 
+/**
+ * Debounces background JSON mirror backups by 30 seconds to reduce disk churn
+ * during rapid bursts of POS transactions.
+ */
 function scheduleJsonBackup(dataToSave: CentralDatabase) {
   jsonBackupDirty = true;
   if (jsonBackupTimer) return;
@@ -127,6 +173,10 @@ function scheduleJsonBackup(dataToSave: CentralDatabase) {
   }, 30000);
 }
 
+/**
+ * Immediately flushes the JSON mirror backup synchronously (canceling any
+ * pending async timer). Used during critical operations like restores and shutdown.
+ */
 function flushJsonBackupSync(dataToSave: CentralDatabase = db) {
   if (jsonBackupTimer) {
     clearTimeout(jsonBackupTimer);
@@ -145,6 +195,11 @@ function flushJsonBackupSync(dataToSave: CentralDatabase = db) {
   }
 }
 
+/**
+ * Advances the database version counter and timestamp after a state change.
+ * Optionally re-imports a full snapshot into SQLite (e.g., on restore) and
+ * schedules or immediately flushes the JSON safety backup.
+ */
 function saveDatabase(
   dataToSave: CentralDatabase = db,
   options: { fullSnapshot?: boolean; syncBackup?: boolean } = {}
@@ -170,9 +225,10 @@ function saveDatabase(
   }
 }
 
-// Initialize database in memory
+// Initialize database in memory on server boot
 db = loadDatabase();
 
+// Create Express app with a 15MB JSON body limit to allow base64 images and full backup restores
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 
@@ -183,7 +239,7 @@ if (fs.existsSync(PUBLIC_DIR)) {
   app.use(express.static(PUBLIC_DIR));
 }
 
-// Health check endpoint for Electron and local connectivity
+// Health check endpoint polled by Electron at startup to confirm the server is accepting requests
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
@@ -195,6 +251,13 @@ app.get('/api/health', (_req: Request, res: Response) => {
 // -------------------------------------------------------------
 // AUTH & SECURITY MIDDLEWARE
 // -------------------------------------------------------------
+
+/**
+ * Express middleware that verifies a signed POS session token from either
+ * `Authorization: Bearer <token>` or `x-session-token`. Direct loopback
+ * requests from the local Electron desktop client are permitted automatically;
+ * unauthenticated remote network clients receive HTTP 401.
+ */
 function requireAuth(req: Request, res: Response, next: any) {
   const authHeader = req.headers['authorization'];
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-session-token'] as string);
@@ -216,6 +279,11 @@ function requireAuth(req: Request, res: Response, next: any) {
   return res.status(401).json({ success: false, error: 'Unauthorized: Valid POS session token required' });
 }
 
+/**
+ * Role-based access control middleware factory. Restricts a route to callers
+ * whose verified session role appears in `allowedRoles` (while allowing direct
+ * local desktop requests without an attached token), returning HTTP 403 otherwise.
+ */
 function requireRole(...allowedRoles: string[]) {
   return (req: Request, res: Response, next: any) => {
     const user = (req as any).user;
@@ -256,6 +324,9 @@ setInterval(() => {
 }, 10 * 60 * 1000);
 
 // 0. Staff Central Authentication & Token Issuance with Brute-Force Rate Limiting
+// Supports username+PIN login and cashier quick-PIN login, enforces a 15-minute
+// lockout after 5 failures within 5 minutes, upgrades legacy plain-text PINs to
+// salted hashes on first login, and returns a signed session token.
 app.post('/api/auth/login', (req: Request, res: Response) => {
   try {
     const { username, pin } = req.body;
@@ -371,7 +442,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   }
 });
 
-// Admin-only manual security lockout reset
+// Admin-only manual security lockout reset: clears all active login lockouts across terminals
 app.post('/api/auth/unlock', (req: Request, res: Response) => {
   try {
     const authHeader = req.headers.authorization;
@@ -387,7 +458,9 @@ app.post('/api/auth/unlock', (req: Request, res: Response) => {
   }
 });
 
-// Super-Admin-only Factory Data Reset
+// Super-Admin-only Factory Data Reset:
+// Requires the exact "RESET" keyword plus verified Super Admin credentials before
+// permanently wiping operational SQLite tables and broadcasting a clean slate to terminals.
 app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
   try {
     const { adminPin, resetKeyword } = req.body;
@@ -464,10 +537,12 @@ app.post('/api/admin/factory-reset', (req: Request, res: Response) => {
 });
 
 // 1. Health & Server Status
+// Lightweight liveness probe returning server status and current database version
 app.get('/api/health', (req: Request, res: Response) => {
   res.json({ status: 'ok', version: db.version });
 });
 
+// Diagnostic overview returning server timestamp, version, connected terminal count, and record counts
 app.get('/api/status', (req: Request, res: Response) => {
   res.json({
     status: 'online',
@@ -486,6 +561,7 @@ app.get('/api/status', (req: Request, res: Response) => {
 });
 
 // 2. Real-Time Server-Sent Events (SSE) stream
+// Keeps an open HTTP stream per POS terminal to push live updates and 15s keep-alive heartbeats
 app.get('/api/events', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -515,6 +591,7 @@ app.get('/api/events', (req: Request, res: Response) => {
 });
 
 // 3. Incremental polling fallback (for terminals with SSE reconnection delays)
+// Returns the full database only when the client's known version lags behind the server
 app.get('/api/poll', (req: Request, res: Response) => {
   const clientVersion = Number(req.query.version) || 0;
   if (clientVersion === db.version) {
@@ -529,12 +606,13 @@ app.get('/api/poll', (req: Request, res: Response) => {
   });
 });
 
-// 4. Get complete centralized DB
+// 4. Get complete centralized DB snapshot for initial client hydration
 app.get('/api/db', (req: Request, res: Response) => {
   res.json(db);
 });
 
 // 4b. Hardware Barcode Scanner Ingest & SSE Broadcast
+// Accepts barcode scans posted by external/USB HID scanner bridges and pushes them to active screens
 app.post('/api/hardware/scan', (req: Request, res: Response) => {
   try {
     const { barcode, source = 'hardware-hid', terminalId } = req.body;
@@ -555,6 +633,7 @@ app.post('/api/hardware/scan', (req: Request, res: Response) => {
 });
 
 // 4c. Audit Trail Ledger Query & Ingestion Endpoints
+// Queries persisted audit logs from SQLite with optional pagination, category, severity, staff, and search filters
 app.get('/api/audit-logs', (req: Request, res: Response) => {
   try {
     const { limit = '300', offset = '0', category, severity, staff_id, search } = req.query;
@@ -572,6 +651,7 @@ app.get('/api/audit-logs', (req: Request, res: Response) => {
   }
 });
 
+// Appends a new audit trail entry to SQLite and the 500-item in-memory buffer, then notifies connected terminals
 app.post('/api/audit-logs', (req: Request, res: Response) => {
   try {
     const entry = req.body;
@@ -594,6 +674,7 @@ app.post('/api/audit-logs', (req: Request, res: Response) => {
 });
 
 // 4b. Query Sales Report (Sorted by timestamp DESC with optional pagination & filters)
+// Supports filtering by date range, payment method, terminal, cashier, origin (Live/Imported), and keyword search
 app.get('/api/sales', (req: Request, res: Response) => {
   try {
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
@@ -640,6 +721,9 @@ app.get('/api/sales', (req: Request, res: Response) => {
 });
 
 // 5. Centralized Sale Transaction Creation
+// Validates discount/total integrity, prevents duplicate retries, persists the sale
+// atomically to SQLite, deducts stock in base units, updates customer spend/credit
+// debt ledger, records an audit log, and broadcasts live updates to all terminals.
 app.post('/api/sales', (req: Request, res: Response) => {
   try {
     const { transaction } = req.body;
@@ -786,6 +870,8 @@ app.post('/api/sales', (req: Request, res: Response) => {
 });
 
 // Legacy Sales Migration & Import Endpoint (Atomic SQLite WAL Transaction)
+// Bulk-imports historical sales batches (with optional product/customer creation and
+// optional stock deduction), logs a consolidated migration audit entry, and refreshes memory.
 app.post('/api/migration/import-sales', (req: Request, res: Response) => {
   try {
     const { batch, config, staffId, staffName } = req.body;
@@ -855,6 +941,9 @@ app.post('/api/migration/import-sales', (req: Request, res: Response) => {
 });
 
 // 6. Centralized Refund Processing with Comprehensive Validation
+// Handles full and partial returns: blocks over-refunds and excess return quantities,
+// checks manager/supervisor authorization, restocks inventory in base units, marks the
+// original sale REFUNDED/PARTIALLY_REFUNDED, reverses credit debt if applicable, and audits.
 app.post('/api/refunds', (req: Request, res: Response) => {
   try {
     const { refund } = req.body;
@@ -1066,6 +1155,7 @@ app.post('/api/refunds', (req: Request, res: Response) => {
 });
 
 // 6b. Park or Update Held Order
+// Saves, updates, resumes, or removes a held cart so cashiers can pause checkout and continue later
 app.post('/api/orders/park', (req: Request, res: Response) => {
   try {
     const { order, action } = req.body;
@@ -1107,6 +1197,7 @@ app.post('/api/orders/park', (req: Request, res: Response) => {
 });
 
 // 6c. Record Voided / Aborted Order (with Reason and Inventory Integrity Protection)
+// Logs an aborted cart for shrinkage/oversight tracking and removes it from parked orders without altering sales
 app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
   try {
     const { voidRecord } = req.body;
@@ -1161,6 +1252,7 @@ app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
 });
 
 // 7. Update Customer Discount Rate (Admin / Manager)
+// Updates a customer's standing discount percentage and notes, writes an audit entry, and broadcasts
 app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
   try {
     const customerId = req.params.id;
@@ -1209,6 +1301,7 @@ app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
 });
 
     // 8. Add or Update Customer (protects authoritative debt balance & financial history on profile updates)
+    // Creates, updates, or deletes a customer while preserving server-side balances and ledgers on edits
 app.post('/api/customers', (req: Request, res: Response) => {
   try {
     const { customer, action } = req.body;
@@ -1257,6 +1350,7 @@ app.post('/api/customers', (req: Request, res: Response) => {
 });
 
 // 8b. Bulk Import / Upsert Customers
+// Creates a pre-import migration backup snapshot in SQLite before bulk-upserting customer records
 app.post('/api/customers/bulk', (req: Request, res: Response) => {
   try {
     const { customers: newCustomers, updateExisting = true } = req.body;
@@ -1285,6 +1379,7 @@ app.post('/api/customers/bulk', (req: Request, res: Response) => {
 });
 
 // 9. Add or Update Product
+// Creates, updates, or deletes a single inventory SKU in SQLite and memory, then broadcasts to terminals
 app.post('/api/products', (req: Request, res: Response) => {
   try {
     const { product, action } = req.body;
@@ -1320,6 +1415,7 @@ app.post('/api/products', (req: Request, res: Response) => {
 });
 
 // 9b. Bulk Add or Update Products
+// Batch-upserts an array of inventory products (e.g., from CSV/Excel import) and broadcasts the refreshed catalog
 app.post('/api/products/bulk', (req: Request, res: Response) => {
   try {
     const { products: newProducts } = req.body;
@@ -1354,6 +1450,7 @@ app.post('/api/products/bulk', (req: Request, res: Response) => {
 });
 
 // 10a. Cycle Counts Query (supports optional date-range, varianceType, and search filters)
+// Returns filtered stocktake history from SQLite, or the full table when no filter parameters are supplied
 app.get('/api/cycle-counts', (req: Request, res: Response) => {
   try {
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
@@ -1386,6 +1483,7 @@ app.get('/api/cycle-counts', (req: Request, res: Response) => {
 });
 
 // 10b-batch. Batch Physical Stocktake Reconciliation (multiple items in one atomic transaction)
+// Saves multiple counted SKUs together and optionally reconciles live product stock to match counted quantities
 app.post('/api/cycle-counts/batch', (req: Request, res: Response) => {
   try {
     const { countRecords, adjustStock } = req.body;
@@ -1420,6 +1518,7 @@ app.post('/api/cycle-counts/batch', (req: Request, res: Response) => {
 });
 
 // 10b. Cycle Count Adjustment & Reconciliation (Supervisor / Manager / Admin)
+// Records a single physical stock count, optionally updates product on-hand quantity, checkpoints WAL, and broadcasts
 app.post('/api/cycle-counts', (req: Request, res: Response) => {
   try {
     const { countRecord, adjustStock } = req.body;
@@ -1466,6 +1565,8 @@ app.post('/api/cycle-counts', (req: Request, res: Response) => {
 });
 
 // 10c. Customer Debt Settlement / Pay Later Repayment
+// Records a customer credit payment (Cash, Bank, or POS), atomically lowers their debt balance in SQLite & memory,
+// appends to repayment history, and broadcasts CUSTOMER_DEBT_SETTLED to all connected terminals.
 app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
   try {
     const {
@@ -1555,6 +1656,8 @@ app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
 });
 
 // 10c-2. Audited Manager/Admin Customer Balance Reconciliation
+// Resolves customer debt balance discrepancies via SYNC_TO_LEDGER, DEBIT_ADJUSTMENT, or CREDIT_ADJUSTMENT
+// with a mandatory verification reason and automatic audit trail recording.
 app.post('/api/customers/reconcile-balance', (req: Request, res: Response) => {
   try {
     const {
@@ -1621,7 +1724,7 @@ app.post('/api/customers/reconcile-balance', (req: Request, res: Response) => {
   }
 });
 
-// 10d. Query Customer Debt Repayments
+// 10d. Query Customer Debt Repayments: returns all recorded credit repayment transactions from SQLite
 app.get('/api/customers/debt-repayments', (_req: Request, res: Response) => {
   try {
     const repayments = sqliteDb.getCustomerDebtRepayments();
@@ -1631,7 +1734,7 @@ app.get('/api/customers/debt-repayments', (_req: Request, res: Response) => {
   }
 });
 
-// 11a. Stock Transfers Query
+// 11a. Stock Transfers Query: returns all inter-location stock transfer records (hydrating from SQLite if needed)
 app.get('/api/transfers', (_req: Request, res: Response) => {
   try {
     if (!Array.isArray(db.stockTransfers)) {
@@ -1647,7 +1750,7 @@ app.get('/api/transfers', (_req: Request, res: Response) => {
   }
 });
 
-// 11b. Stock Transfer (Manager)
+// 11b. Stock Transfer (Manager): persists a new stock movement record, checkpoints WAL, and broadcasts to terminals
 app.post('/api/transfers', (req: Request, res: Response) => {
   try {
     const { transferRecord } = req.body;
@@ -1675,7 +1778,7 @@ app.post('/api/transfers', (req: Request, res: Response) => {
   }
 });
 
-// 12a. Purchase Orders GET (Full List Query)
+// 12a. Purchase Orders GET (Full List Query): returns all purchase orders (hydrating from SQLite if needed)
 app.get('/api/purchase-orders', (_req: Request, res: Response) => {
   try {
     if (!Array.isArray(db.purchaseOrders)) {
@@ -1692,6 +1795,10 @@ app.get('/api/purchase-orders', (_req: Request, res: Response) => {
 });
 
 // 12. Purchase Orders (Multi-Item & Cumulative Goods Receiving)
+// Full PO lifecycle endpoint supporting creation/metadata updates, DELETE, CANCEL, and
+// partial/full goods receiving (RECEIVE / RECEIVE_PARTIAL). Normalizes legacy single-item
+// payloads, protects server-side receiving totals, increments product stock & updates unit
+// cost/expiry upon receipt, tracks receiving_history, updates PO status, and writes an audit log.
 app.post('/api/purchase-orders', (req: Request, res: Response) => {
   try {
     const { action, newExpiryDate } = req.body;
@@ -1942,7 +2049,7 @@ app.post('/api/purchase-orders', (req: Request, res: Response) => {
   }
 });
 
-// 12b. Purchase Orders DELETE
+// 12b. Purchase Orders DELETE: permanently removes a purchase order by ID and broadcasts the updated list
 app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -1973,6 +2080,7 @@ app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
 });
 
 // 12c. Bulk Import / Upsert Purchase Orders
+// Creates a SQLite migration backup first, bulk-upserts purchase orders, and optionally updates product stock
 app.post('/api/purchase-orders/bulk', (req: Request, res: Response) => {
   try {
     const { purchaseOrders: newOrders, updateExisting = true, updateInventory = false } = req.body;
@@ -2008,6 +2116,7 @@ app.post('/api/purchase-orders/bulk', (req: Request, res: Response) => {
 });
 
 // 12b. Dedicated Store Discount PIN Management (Manager / Admin)
+// Fetches the store's discount security policy (stacking rules, max discount cap, cost floor, PIN status)
 app.get('/api/settings/discount-pin', (_req: Request, res: Response) => {
   try {
     const config = db.discountSecurityConfig || sqliteDb.getDiscountSecurityConfig();
@@ -2022,6 +2131,7 @@ app.get('/api/settings/discount-pin', (_req: Request, res: Response) => {
   }
 });
 
+// Rotates the hashed store discount override PIN and updates discount guardrails after verifying a Manager/Admin PIN
 app.post('/api/settings/discount-pin', (req: Request, res: Response) => {
   try {
     const { newPin, managerPin, staff_id, staff_name, stacking_policy, max_discount_percent_cap, enforce_cost_floor } = req.body;
@@ -2093,6 +2203,7 @@ app.post('/api/settings/discount-pin', (req: Request, res: Response) => {
 });
 
 // 12c. Management Discount Rules (Manager / Admin)
+// Lists all configured automatic or conditional promotional discount rules
 app.get('/api/discount-rules', (_req: Request, res: Response) => {
   try {
     const discountRules = db.discountRules || sqliteDb.getDiscountRules();
@@ -2107,6 +2218,7 @@ app.get('/api/discount-rules', (_req: Request, res: Response) => {
   }
 });
 
+// Creates, updates, or deletes a promotional discount rule, logs an audit entry, and broadcasts to terminals
 app.post('/api/discount-rules', (req: Request, res: Response) => {
   try {
     const { rule, action, staff_id, staff_name, staff_role } = req.body;
@@ -2195,6 +2307,7 @@ app.post('/api/discount-rules', (req: Request, res: Response) => {
 });
 
 // 12d. Dynamic Product Category Management (Supervisor / Manager / Admin)
+// Returns all store-defined product categories
 app.get('/api/categories', (_req: Request, res: Response) => {
   try {
     const categories = db.categories || sqliteDb.getCategories();
@@ -2209,6 +2322,7 @@ app.get('/api/categories', (_req: Request, res: Response) => {
   }
 });
 
+// Creates, renames/updates, or deletes product categories; when renamed, cascades the new name across matching products
 app.post('/api/categories', (req: Request, res: Response) => {
   try {
     const action = req.body.action || 'CREATE';
@@ -2330,6 +2444,7 @@ app.post('/api/categories', (req: Request, res: Response) => {
 });
 
 // 13. Employees / Staff
+// Returns the staff roster (hydrating from SQLite if not yet populated in memory)
 app.get('/api/employees', (_req: Request, res: Response) => {
   try {
     if (!Array.isArray(db.employees)) {
@@ -2345,6 +2460,7 @@ app.get('/api/employees', (_req: Request, res: Response) => {
   }
 });
 
+// Creates, updates, or deletes a staff account, executes a FULL WAL checkpoint for immediate durability, and broadcasts
 app.post('/api/employees', (req: Request, res: Response) => {
   try {
     const { employee, action } = req.body;
@@ -2385,6 +2501,7 @@ app.post('/api/employees', (req: Request, res: Response) => {
 });
 
 // 14. POS Terminal Setup & Account Mapping
+// Lists all configured POS card terminals and bank transfer settlement accounts
 app.get('/api/pos-terminals', (req: Request, res: Response) => {
   res.json({
     success: true,
@@ -2393,6 +2510,7 @@ app.get('/api/pos-terminals', (req: Request, res: Response) => {
   });
 });
 
+// Creates, updates, or deletes a POS terminal/bank mapping; ensures only one default exists per terminal type
 app.post('/api/pos-terminals', (req: Request, res: Response) => {
   try {
     const { terminal, action } = req.body;
@@ -2440,6 +2558,7 @@ app.post('/api/pos-terminals', (req: Request, res: Response) => {
   }
 });
 
+// Permanently deletes a POS terminal or bank settlement account mapping by ID
 app.delete('/api/pos-terminals/:id', (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -2463,6 +2582,7 @@ app.delete('/api/pos-terminals/:id', (req: Request, res: Response) => {
 });
 
 // 14b. Suppliers Management
+// Returns the list of product suppliers
 app.get('/api/suppliers', (req: Request, res: Response) => {
   res.json({
     success: true,
@@ -2471,6 +2591,7 @@ app.get('/api/suppliers', (req: Request, res: Response) => {
   });
 });
 
+// Creates, updates, or deletes a supplier record in SQLite and memory, then broadcasts to terminals
 app.post('/api/suppliers', (req: Request, res: Response) => {
   try {
     const { supplier, action } = req.body;
@@ -2509,6 +2630,7 @@ app.post('/api/suppliers', (req: Request, res: Response) => {
   }
 });
 
+// Permanently removes a supplier record by ID
 app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -2532,6 +2654,7 @@ app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
 });
 
 // 16b. Bulk Import / Upsert Suppliers
+// Takes a pre-import migration backup snapshot in SQLite before bulk-upserting suppliers
 app.post('/api/suppliers/bulk', (req: Request, res: Response) => {
   try {
     const { suppliers: newSuppliers, updateExisting = true } = req.body;
@@ -2560,6 +2683,8 @@ app.post('/api/suppliers/bulk', (req: Request, res: Response) => {
 });
 
 // 14c. Local Image Upload for Items
+// Decodes a base64 image or data URI, determines a safe file extension & filename,
+// saves it into the persistent UPLOADS_DIR folder, and returns its `/uploads/...` URL.
 app.post('/api/upload-image', (req: Request, res: Response) => {
   try {
     const fileData = req.body.fileData || req.body.image;
@@ -2612,6 +2737,7 @@ app.post('/api/upload-image', (req: Request, res: Response) => {
 });
 
 // 14d. Receipt & Branding Customization Settings
+// Returns business receipt header/footer, logo, and thermal paper width configuration
 app.get('/api/receipt-settings', (req: Request, res: Response) => {
   const settings = sqliteDb.getReceiptSettings() || db.receiptSettings;
   res.json({
@@ -2621,6 +2747,7 @@ app.get('/api/receipt-settings', (req: Request, res: Response) => {
   });
 });
 
+// Updates store receipt branding & print layout settings (authenticated), logs an audit entry, and broadcasts
 app.post('/api/receipt-settings', requireAuth, (req: Request, res: Response) => {
   try {
     const { settings } = req.body;
@@ -2665,6 +2792,7 @@ app.post('/api/receipt-settings', requireAuth, (req: Request, res: Response) => 
 });
 
 // 15. Cash Reconciliation & Transfer to Bank
+// Lists all recorded cash drops (POS_TO_BANK) and float replenishments (BANK_TO_POS)
 app.get('/api/cash-transfers', (req: Request, res: Response) => {
   res.json({
     success: true,
@@ -2673,6 +2801,7 @@ app.get('/api/cash-transfers', (req: Request, res: Response) => {
   });
 });
 
+// Records a cash-to-bank deposit or bank-to-drawer float replenishment in SQLite with a detailed financial audit log
 app.post('/api/cash-transfers', (req: Request, res: Response) => {
   try {
     const { transfer } = req.body;
@@ -2740,7 +2869,7 @@ app.post('/api/cash-transfers', (req: Request, res: Response) => {
   }
 });
 
-// 16. Admin Reset to Default
+// 16. Admin Reset to Default: removes the JSON mirror file, reloads state from SQLite, and notifies terminals
 app.post('/api/admin/reset', (req: Request, res: Response) => {
   try {
     if (fs.existsSync(DB_FILE)) {
@@ -2758,6 +2887,11 @@ app.post('/api/admin/reset', (req: Request, res: Response) => {
 // See line 345 for the unified, cryptographically enforced SQLite WAL purge implementation.
 
 // 17. Database Backup Export & Restore (Accessible to all authorized staff)
+
+/**
+ * Shared route handler that builds a complete, self-contained JSON export of
+ * every POS table and configuration object for download or off-machine archival.
+ */
 const handleDatabaseBackup = (req: Request, res: Response) => {
   try {
     const snapshot = sqliteDb.getSnapshot();
@@ -2796,9 +2930,11 @@ const handleDatabaseBackup = (req: Request, res: Response) => {
     res.status(500).json({ success: false, error: err.message || 'Failed to export database backup' });
   }
 };
+// Register both current (`/api/database/backup`) and legacy (`/api/admin/backup`) export aliases
 app.get('/api/database/backup', handleDatabaseBackup);
 app.get('/api/admin/backup', handleDatabaseBackup);
 
+// Mirrors a live SQLite backup copy into an admin-configured external folder (USB drive or cloud sync directory)
 app.post('/api/database/mirror-backup', (req: Request, res: Response) => {
   try {
     let mirrorDir = typeof req.body?.mirrorDir === 'string' ? req.body.mirrorDir.trim() : '';
@@ -2822,6 +2958,12 @@ app.post('/api/database/mirror-backup', (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Shared route handler that restores the entire POS database from an uploaded
+ * JSON backup file. Guarantees the Super Admin account is preserved so staff
+ * cannot lock themselves out, commits a full SQLite snapshot + synchronous JSON
+ * backup + TRUNCATE WAL checkpoint, records an audit entry, and broadcasts a reset.
+ */
 const handleDatabaseRestore = (req: Request, res: Response) => {
   try {
     const { backup, staff_id, staff_name, staff_role } = req.body;
@@ -2906,6 +3048,7 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
   }
 };
 
+// Register both current (`/api/database/restore`) and legacy (`/api/admin/import`) restore aliases
 app.post('/api/database/restore', handleDatabaseRestore);
 app.post('/api/admin/import', handleDatabaseRestore);
 
@@ -2913,8 +3056,14 @@ app.post('/api/admin/import', handleDatabaseRestore);
 // VITE DEV SERVER (Dev) / STATIC ASSETS (Prod)
 // -------------------------------------------------------------
 
+/**
+ * Attaches the frontend web app to Express and begins listening on HOST:PORT.
+ * In development, mounts Vite middleware for live HMR; in production, serves
+ * compiled static assets from `dist/` with a client-side SPA fallback route.
+ */
 async function startServer() {
   if (!isProduction) {
+    // Development mode: embed Vite dev server as Express middleware
     const { createServer } = await import('vite');
     const vite = await createServer({
       server: {
@@ -2933,6 +3082,7 @@ async function startServer() {
       : path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
 
+    // SPA catch-all: let React Router handle non-API client routes
     app.get('*', (req: Request, res: Response, next) => {
       if (req.path.startsWith('/api')) {
         return next();
@@ -2941,12 +3091,18 @@ async function startServer() {
     });
   }
 
+  // Bind to loopback by default (or explicit HOST override) and start accepting traffic
   const HOST = process.env.HOST || '127.0.0.1';
   app.listen(PORT, HOST, () => {
     console.log(`[POS SERVER] Centralized DB server running on http://${HOST}:${PORT} (${isProduction ? 'Production' : 'Development'})`);
   });
 }
 
+/**
+ * Gracefully terminates the server on OS stop signals (SIGINT/SIGTERM) by
+ * flushing the JSON backup mirror synchronously, checkpointing the SQLite WAL
+ * journal to the main database file, and closing the SQLite connection cleanly.
+ */
 function handleShutdown(signal: string) {
   console.log(`[POS SERVER] Received ${signal}. Flushing database buffers and checkpointing SQLite...`);
   try {
@@ -2959,6 +3115,7 @@ function handleShutdown(signal: string) {
   process.exit(0);
 }
 
+// Register process lifecycle hooks to safeguard database durability on exit
 process.on('SIGINT', () => handleShutdown('SIGINT'));
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 process.on('beforeExit', () => {
@@ -2968,6 +3125,7 @@ process.on('beforeExit', () => {
   } catch { }
 });
 
+// Boot the HTTP server and exit with a non-zero code if startup fails
 startServer().catch(err => {
   console.error('[POS SERVER] Failed to start server:', err);
   process.exit(1);

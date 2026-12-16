@@ -1,5 +1,11 @@
+/**
+ * Role-Based Access Control (RBAC) permission definitions, badge metadata, and audit hashing.
+ * Centralizes which operations each staff role (Cashier through Super Admin) can perform
+ * and provides visual styling metadata for role badges across the POS UI.
+ */
 import { UserRole } from '../types';
 
+/** Granular capability identifiers checked before allowing sensitive POS operations. */
 export type Permission =
   | 'CAN_POS_SALE'
   | 'CAN_RECEIVE_GOODS'
@@ -21,6 +27,7 @@ export type Permission =
   | 'CAN_FACTORY_RESET'
   | 'CAN_MANAGE_ADMINS';
 
+/** Master matrix mapping every staff role to its authorized set of POS permissions. */
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   Cashier: [
     'CAN_POS_SALE',
@@ -83,11 +90,15 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   ],
 };
 
+/**
+ * Checks whether a given staff role includes a specific RBAC permission.
+ */
 export const hasRolePermission = (role: UserRole, permission: Permission): boolean => {
   const permissions = ROLE_PERMISSIONS[role] || [];
   return permissions.includes(permission);
 };
 
+/** Visual badge styling and scope summary metadata for each staff role in headers and cards. */
 export const ROLE_BADGES: Record<UserRole, { label: string; bg: string; text: string; border: string; desc: string }> = {
   Cashier: {
     label: 'Cashier',

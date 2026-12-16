@@ -1,3 +1,8 @@
+/**
+ * Sticky top navigation header for SmartSales POS.
+ * Displays the active module title and subtitle, broadcast banners, a live local clock,
+ * central database sync status, stock alert shortcuts, operator switcher, and screen lock.
+ */
 import React, { useState, useEffect } from 'react';
 import { usePos } from '../context/PosContext';
 import { 
@@ -14,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ROLE_BADGES } from '../utils/rbac';
 
+/** Props controlling sidebar toggling and the active tab displayed in the header. */
 interface AppHeaderProps {
   currentTab: string;
   setCurrentTab: (tab: string) => void;
@@ -22,6 +28,7 @@ interface AppHeaderProps {
   onToggleMobileMenu: () => void;
 }
 
+// Human-readable title and description metadata mapped by navigation tab ID
 const TAB_TITLES: Record<string, { title: string; subtitle: string }> = {
   pos: {
     title: 'POS Sales Terminal',
@@ -77,6 +84,9 @@ const TAB_TITLES: Record<string, { title: string; subtitle: string }> = {
   },
 };
 
+/**
+ * Renders the top workspace bar with real-time status pills and quick session controls.
+ */
 export const AppHeader: React.FC<AppHeaderProps> = ({
   currentTab,
   setCurrentTab,
@@ -98,8 +108,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     openLoginModal
   } = usePos();
 
+  // Live formatted clock string refreshed every second
   const [currentTime, setCurrentTime] = useState<string>('');
 
+  // Start a 1-second interval to keep the header date and time readout current
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
@@ -119,6 +131,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  // Resolve active module heading and current operator's role badge styling
   const meta = TAB_TITLES[currentTab] || {
     title: 'SmartSales POS',
     subtitle: 'Retail Counter & Point of Sale Management',

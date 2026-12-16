@@ -1,3 +1,8 @@
+/**
+ * VoidOrderModal.tsx
+ * Audit-logged cancellation modal for aborting an active or parked walk-in POS order
+ * before payment completion, capturing a required void reason and optional incident notes.
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { ActiveWalkInOrder, ParkedOrder } from '../../types';
@@ -12,6 +17,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 
+/** Props specifying the target active or parked order and modal lifecycle callbacks. */
 interface VoidOrderModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -19,6 +25,7 @@ interface VoidOrderModalProps {
   onVoidConfirmed?: () => void;
 }
 
+/** Standardized cancellation reasons recorded in the audit ledger when voiding an order. */
 const COMMON_VOID_REASONS = [
   'Customer walked away / abandoned basket',
   'Insufficient funds / card or transfer declined',
@@ -30,12 +37,17 @@ const COMMON_VOID_REASONS = [
   'Other operational issue',
 ];
 
+/**
+ * Displays an order summary snapshot and captures a void reason before invoking
+ * cancelAndVoidOrder to abort the order without deducting catalog stock.
+ */
 export const VoidOrderModal: React.FC<VoidOrderModalProps> = ({
   isOpen,
   onClose,
   order,
   onVoidConfirmed,
 }) => {
+  // POS void action, logged-in cashier identity, and cancellation form state
   const { cancelAndVoidOrder, activeStaff } = usePos();
   const [selectedReason, setSelectedReason] = useState<string>(COMMON_VOID_REASONS[0]);
   const [customNotes, setCustomNotes] = useState<string>('');
@@ -44,11 +56,13 @@ export const VoidOrderModal: React.FC<VoidOrderModalProps> = ({
 
   if (!isOpen || !order) return null;
 
+  // Normalize fields across both ActiveWalkInOrder and ParkedOrder object shapes
   const orderId = 'order_id' in order ? order.order_id : order.id;
   const orderLabel = 'order_label' in order ? order.order_label : order.label;
   const items = 'items' in order ? order.items : order.cart;
   const totalAmount = items.reduce((sum, item) => sum + item.total_amount, 0);
 
+  // Validates the void reason, logs the cancellation via PosContext, and closes on success
   const handleConfirmVoid = () => {
     setErrorMsg(null);
     if (!selectedReason) {
@@ -95,7 +109,9 @@ export const VoidOrderModal: React.FC<VoidOrderModalProps> = ({
           </button>
         </div>
 
+        {/* Modal Body: Order Snapshot, Void Reason Form & Audit Notice */}
         <div className="p-6 space-y-4">
+          {/* Validation / Submission Error Alert */}
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center space-x-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />

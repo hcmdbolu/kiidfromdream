@@ -1,3 +1,7 @@
+/**
+ * Baseline seed records and empty collection defaults for SmartSales POS.
+ * Used when bootstrapping a fresh installation or after a Super Admin factory reset.
+ */
 import { 
   Product, 
   Customer, 
@@ -14,6 +18,7 @@ import {
   ProductCategoryItem
 } from '../types';
 
+// Default product categories pre-populated for retail and seafood/grocery catalogs
 export const INITIAL_PRODUCT_CATEGORIES: ProductCategoryItem[] = [
   { id: 'CAT-001', name: 'Freshwater Fish', description: 'Fresh catfish, tilapia, and carp varieties', created_at: '2026-01-01T00:00:00.000Z' },
   { id: 'CAT-002', name: 'Saltwater Fish', description: 'Croaker, mackerel, salmon, and sea bass', created_at: '2026-01-01T00:00:00.000Z' },
@@ -27,14 +32,18 @@ export const INITIAL_PRODUCT_CATEGORIES: ProductCategoryItem[] = [
   { id: 'CAT-010', name: 'Frozen Goods', description: 'Frozen foods and poultry', created_at: '2026-01-01T00:00:00.000Z' },
 ];
 
+// Empty initial product catalog (populated by store inventory setup or migration)
 export const INITIAL_PRODUCTS: Product[] = [];
 
 
+// Empty initial customer directory
 export const INITIAL_CUSTOMERS: Customer[] = [];
 
 
+// Empty initial supplier registry
 export const INITIAL_SUPPLIERS: Supplier[] = [];
 
+// Default root Super Admin account seeded so the system is always accessible on first boot
 export const INITIAL_EMPLOYEES: Employee[] = [
   {
     staff_id: 'STAFF-SUPER-001',
@@ -50,21 +59,29 @@ export const INITIAL_EMPLOYEES: Employee[] = [
   },
 ];
 
+// Empty initial physical stock cycle count audit history
 export const INITIAL_CYCLE_COUNTS: CycleCountRecord[] = [];
 
+// Empty initial inter-location stock transfer history
 export const INITIAL_STOCK_TRANSFERS: StockTransferRecord[] = [];
 
+// Empty initial cryptographic audit log ledger
 export const INITIAL_AUDIT_LOG: AuditLogEntry[] = [];
 
+// Empty initial supplier purchase order list
 export const INITIAL_PURCHASE_ORDERS: PurchaseOrder[] = [];
 
+// Empty initial sales transaction history
 export const INITIAL_SALES: SaleTransaction[] = [];
 
 
+// Empty initial wireless POS terminals and bank transfer accounts configuration
 export const INITIAL_POS_TERMINALS: PosTerminalConfig[] = [];
 
+// Empty initial cash drawer to bank transfer records
 export const INITIAL_CASH_TRANSFERS: CashToBankTransfer[] = [];
 
+// Default thermal receipt header, footer, and paper width branding configuration
 export const INITIAL_RECEIPT_CONFIG: ReceiptBrandingConfig = {
   id: 'DEFAULT_RECEIPT_CONFIG',
   business_name: 'SMARTSALES LTD',

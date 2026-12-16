@@ -1,3 +1,12 @@
+/**
+ * CustomerBulkImportModal
+ *
+ * Four-step legacy customer and opening-debt migration wizard for SmartSales POS:
+ *   1. Upload a CSV/TSV/Excel spreadsheet or paste raw CSV text.
+ *   2. Map source columns to SmartSales customer fields (with automatic heuristic matching).
+ *   3. Review pre-flight validation, duplicate matches, and opening debt totals.
+ *   4. Commit valid customer profiles into SQLite and display a migration summary.
+ */
 import React, { useState, useRef, useMemo, ChangeEvent, DragEvent } from 'react';
 import { usePos } from '../../context/PosContext';
 import { parseSpreadsheetFile } from '../../utils/spreadsheet';
@@ -22,12 +31,14 @@ import {
   AlertTriangle
 } from 'lucide-react';
 
+/** Props controlling visibility and completion notification for CustomerBulkImportModal. */
 interface CustomerBulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (count: number) => void;
 }
 
+/** Definition of a target SmartSales customer attribute used in column mapping. */
 export interface CustomerTargetField {
   key: string;
   label: string;
@@ -35,6 +46,7 @@ export interface CustomerTargetField {
   description: string;
 }
 
+/** Ordered list of SmartSales customer fields available during Step 2 column mapping. */
 const TARGET_FIELDS: CustomerTargetField[] = [
   { key: 'full_name', label: 'Full Name', required: true, description: 'Customer or business name (e.g., Alhaji Musa Sani, Green Supermarket)' },
   { key: 'phone_number', label: 'Phone Number', required: true, description: 'Mobile phone e.g. 08031234567 or +234 803 123 4567' },
@@ -48,6 +60,7 @@ const TARGET_FIELDS: CustomerTargetField[] = [
   { key: 'notes', label: 'Notes / Account Memo', required: false, description: 'Legacy remarks, references, or guarantor info' },
 ];
 
+/** Downloadable CSV template demonstrating expected headers and sample legacy debt rows. */
 const SAMPLE_CSV = `Full Name,Phone Number,Opening Debt Balance (NGN),Customer Type,Credit Limit (NGN),Custom Discount (%),Email Address,Physical Address,Historical Total Spent (NGN),Notes
 Alhaji Musa Sani,08031234567,45000,Wholesale,150000,5,musa.sani@example.com,Shop 14 Central Market Kaduna,850000,Frequent bulk buyer
 Chidinma Okonkwo,08129876543,0,Supermarket,100000,3,chidinma.o@example.com,12 Admiralty Way Lekki Phase 1,420000,Preferred payment via Bank Transfer
@@ -55,7 +68,10 @@ Emeka Super Stores,07055443322,120000,Restaurant,500000,8,accounts@emekastores.n
 Ibrahim & Sons Ltd,08023344556,0,Wholesale,250000,4,,Zone 3 Wuse Abuja,1100000,Cash on Delivery preferred
 Grace Folashade,09087654321,15500,Retail,50000,0,grace.folashade@gmail.com,8 Allen Avenue Ikeja Lagos,195000,Settles debt every month-end`;
 
-// Robust CSV parser supporting quotes, CRLF/LF
+/**
+ * Parses CSV text into a header row and data rows.
+ * Handles UTF-8 BOM prefixes, quoted commas, escaped double quotes (""), and CRLF/LF newlines.
+ */
 export function parseCSV(text: string): { headers: string[]; rows: string[][] } {
   const cleanText = text.replace(/^\uFEFF/, '').trim();
   if (!cleanText) return { headers: [], rows: [] };
@@ -107,6 +123,10 @@ export function parseCSV(text: string): { headers: string[]; rows: string[][] } 
   return { headers, rows };
 }
 
+/**
+ * Standardizes Nigerian phone numbers (10-digit, 11-digit leading-zero, or 13-digit 234-prefixed)
+ * into the "+234 XXX XXX XXXX" format; falls back to the trimmed raw string for other formats.
+ */
 function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
   if (!digits) return '';
@@ -122,6 +142,10 @@ function normalizePhone(raw: string): string {
   return raw.trim();
 }
 
+/**
+ * Strips currency symbols and thousand separators from a value and returns a signed number.
+ * Recognizes both leading minus signs and accounting parentheses as negative values.
+ */
 function cleanCurrency(raw: any): number {
   if (typeof raw === 'number') return raw;
   if (!raw) return 0;
@@ -132,9 +156,14 @@ function cleanCurrency(raw: any): number {
   return isNegative ? -num : num;
 }
 
+/**
+ * Interactive wizard modal for bulk importing customer directories and legacy opening balances.
+ */
 export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = ({ isOpen, onClose, onSuccess }) => {
+  // Existing customers for duplicate detection and bulk SQLite writer from POS context
   const { customers, bulkAddCustomers } = usePos();
   
+  // Wizard step progression and file/paste input state
   const [currentStep, setCurrentStep] = useState<'upload' | 'map' | 'preview' | 'success'>('upload');
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
   const [pastedText, setPastedText] = useState('');
@@ -142,18 +171,19 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Parsed CSV data
+  // Parsed spreadsheet headers, data rows, and target-field-to-column-index mapping
   const [parsedHeaders, setParsedHeaders] = useState<string[]>([]);
   const [parsedRows, setParsedRows] = useState<string[][]>([]);
   const [columnMapping, setColumnMapping] = useState<Record<string, number>>({});
 
-  // Options
+  // Merge behavior option, submission status, final summary, and hidden file input reference
   const [updateExisting, setUpdateExisting] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [importSummary, setImportSummary] = useState<{ count: number; totalDebt: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  /** Creates a downloadable CSV template file from SAMPLE_CSV and triggers a browser download. */
   const handleDownloadTemplate = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -166,6 +196,10 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     URL.revokeObjectURL(url);
   };
 
+  /**
+   * Parses raw CSV text (or accepts pre-parsed Excel rows), heuristically maps headers
+   * to SmartSales customer fields, and advances the wizard to the column mapping step.
+   */
   const processFileContent = (content: string, name?: string, preParsed?: { headers: string[]; rows: string[][] }) => {
     setUploadError(null);
     try {
@@ -208,6 +242,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     }
   };
 
+  /** Reads an uploaded CSV or Excel file via the shared spreadsheet parser utility. */
   const handleIncomingFile = async (file: File) => {
     try {
       const parsed = await parseSpreadsheetFile(file, parseCSV);
@@ -217,12 +252,14 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     }
   };
 
+  /** Handles file selection from the hidden <input type="file"> element. */
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     void handleIncomingFile(file);
   };
 
+  /** Handles drag-and-drop spreadsheet uploads onto the dropzone container. */
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -231,7 +268,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     void handleIncomingFile(file);
   };
 
-  // Pre-flight data mapping & validation
+  // Pre-flight row normalization, customer tier inference, required-field validation, and duplicate checks
   const previewData = useMemo(() => {
     if (currentStep !== 'preview' && currentStep !== 'success') return [];
 
@@ -299,9 +336,11 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     });
   }, [parsedRows, columnMapping, currentStep, customers]);
 
+  // Filtered valid rows ready for database commit and aggregate opening debt sum
   const validRows = useMemo(() => previewData.filter(r => r.isValid), [previewData]);
   const totalDebtToImport = useMemo(() => validRows.reduce((sum, r) => sum + r.balance, 0), [validRows]);
 
+  /** Builds the final customer payload and commits all valid rows to SQLite in one bulk call. */
   const handleConfirmImport = async () => {
     if (validRows.length === 0) return;
     setIsSubmitting(true);
@@ -332,6 +371,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
     }
   };
 
+  // Do not render modal DOM while closed
   if (!isOpen) return null;
 
   return (
@@ -399,6 +439,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
           {/* STEP 1: Upload / Paste */}
           {currentStep === 'upload' && (
             <div className="space-y-4">
+              {/* Input Source Toggle: File Upload vs Raw CSV Paste */}
               <div className="flex border-b border-slate-200 text-xs font-bold space-x-4 pb-1">
                 <button
                   type="button"
@@ -465,6 +506,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
                 </div>
               )}
 
+              {/* Upload / Parsing Error Alert */}
               {uploadError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center space-x-2">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -491,6 +533,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
                 </button>
               </div>
 
+              {/* Field-to-Column Mapping Table */}
               <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100 text-slate-700 uppercase font-bold text-[10px] border-b border-slate-200">

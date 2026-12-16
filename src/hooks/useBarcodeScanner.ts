@@ -1,5 +1,11 @@
+/**
+ * Unified barcode scanner React hook for SmartSales POS.
+ * Captures high-speed USB keyboard-wedge bursts (distinguishing them from normal human typing),
+ * custom browser/SSE scan events, and native Electron HID barcode scanner callbacks.
+ */
 import { useEffect, useRef, useState, useCallback } from 'react';
 
+/** Telemetry and origin metadata emitted alongside every recognized barcode scan. */
 export interface ScanMetadata {
   rawBarcode: string;
   scanDurationMs: number;
@@ -11,6 +17,7 @@ export interface ScanMetadata {
   intervals: number[];
 }
 
+/** Configuration options for enabling and tuning barcode scan detection. */
 export interface UseBarcodeScannerOptions {
   onScan: (barcode: string, meta: ScanMetadata) => void;
   minChars?: number;
@@ -20,6 +27,10 @@ export interface UseBarcodeScannerOptions {
   listenToHardware?: boolean;
 }
 
+/**
+ * Listens for barcode scans from keyboard-wedge hardware, custom DOM events, and Electron HID APIs.
+ * Returns the latest scan metadata, live burst capture indicator, and a manual buffer reset helper.
+ */
 export function useBarcodeScanner({
   onScan,
   minChars = 3,
@@ -28,19 +39,22 @@ export function useBarcodeScanner({
   allowInInputs = false,
   listenToHardware = true,
 }: UseBarcodeScannerOptions) {
+  // Public state exposing the most recent completed scan and whether a keystroke burst is in progress
   const [lastScan, setLastScan] = useState<ScanMetadata | null>(null);
   const [isCapturingBurst, setIsCapturingBurst] = useState(false);
 
+  // Mutable refs for accumulating keystrokes, inter-key timestamps, inactivity timers, and latest callback
   const bufferRef = useRef<string[]>([]);
   const timestampsRef = useRef<number[]>([]);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const onScanRef = useRef(onScan);
 
-  // Keep callback reference updated
+  // Keep callback reference updated without tearing down global event listeners
   useEffect(() => {
     onScanRef.current = onScan;
   }, [onScan]);
 
+  // Clear buffered keystrokes, timestamps, and pending suffix-less scan timeout
   const resetBuffer = useCallback(() => {
     bufferRef.current = [];
     timestampsRef.current = [];
@@ -51,6 +65,7 @@ export function useBarcodeScanner({
     setIsCapturingBurst(false);
   }, []);
 
+  // Finalize the buffered keystroke sequence, compute timing metrics, and invoke onScan
   const dispatchScan = useCallback((terminator: 'Enter' | 'Tab' | 'Timeout' | 'Direct', source: 'keyboard-wedge' | 'hardware-hid' | 'sse' = 'keyboard-wedge') => {
     const rawBarcode = bufferRef.current.join('').trim();
     const timestamps = timestampsRef.current;
@@ -86,9 +101,11 @@ export function useBarcodeScanner({
     resetBuffer();
   }, [minChars, resetBuffer]);
 
+  // Global capture-phase keydown listener that distinguishes rapid barcode scanner bursts from manual typing
   useEffect(() => {
     if (!enabled) return;
 
+    // Inspect each keystroke's timing interval and focus context to detect scanner bursts
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeElement = document.activeElement;
       const isInput = activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName);

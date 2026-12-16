@@ -1,3 +1,9 @@
+/**
+ * PosTerminal.tsx
+ * Primary Point-of-Sale checkout register orchestrating multi-tab walk-in orders,
+ * catalogue search/filtering, hardware barcode scanning, scale weighing, customer VIP pricing,
+ * pre-approved & PIN-protected discounts, and Single / Split / Credit payment checkout flows.
+ */
 import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { ProductCategory, PaymentMethod, SplitPaymentDetail, Product, Employee, ActiveWalkInOrder, ParkedOrder } from '../../types';
@@ -52,17 +58,23 @@ import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { playScanSuccessBeep, playScanErrorBeep } from '../../utils/soundEffects';
 import { BarcodeDiagnosticModal } from '../hardware/BarcodeDiagnosticModal';
 
+/** Props connecting PosTerminal with the parent shell's customer modal and parked-orders shortcut. */
 interface PosTerminalProps {
   onOpenCustomerModal: () => void;
   openParkedOrdersDirectly?: boolean;
   onClearOpenParkedOrdersDirectly?: () => void;
 }
 
+/**
+ * Main interactive POS register combining the searchable product catalogue on the left
+ * with the active customer cart, discount controls, and payment tender workspace on the right.
+ */
 export const PosTerminal: React.FC<PosTerminalProps> = ({ 
   onOpenCustomerModal,
   openParkedOrdersDirectly,
   onClearOpenParkedOrdersDirectly,
 }) => {
+  // Core POS store state, cart mutations, order-queue actions, and discount/checkout handlers
   const {
     products,
     customers,
@@ -108,7 +120,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     validateCartProfitMargin,
   } = usePos();
 
-  // Active POS Devices and Bank Accounts
+  // Derived lists of active POS card terminals and commercial bank transfer accounts
   const activePosDevices = useMemo(() => {
     return posTerminals.filter(t => t.type === 'POS_TERMINAL' && t.status === 'Active');
   }, [posTerminals]);
@@ -117,6 +129,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     return posTerminals.filter(t => t.type === 'BANK_TRANSFER_ACCOUNT' && t.status === 'Active');
   }, [posTerminals]);
 
+  // Resolve the store's default POS terminal and bank account (falling back to the first active entry)
   const defaultPosDevice = useMemo(() => {
     return activePosDevices.find(t => t.is_default) || activePosDevices[0];
   }, [activePosDevices]);
@@ -125,7 +138,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     return activeBankAccounts.find(t => t.is_default) || activeBankAccounts[0];
   }, [activeBankAccounts]);
 
-  // Terminal & Account Selection State
+  // Terminal & Bank Account Selection State across single, split, and credit-deposit channels
   const [selectedPosTerminalId, setSelectedPosTerminalId] = useState<string>('');
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>('');
   const [splitSecondPosTerminalId, setSplitSecondPosTerminalId] = useState<string>('');
@@ -134,6 +147,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [creditDepositBankAccountId, setCreditDepositBankAccountId] = useState<string>('');
   const [copiedBankAcc, setCopiedBankAcc] = useState(false);
 
+  // Auto-select the default POS terminal once terminal configurations load
   useEffect(() => {
     if (!selectedPosTerminalId && defaultPosDevice) {
       setSelectedPosTerminalId(defaultPosDevice.id);
@@ -146,6 +160,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   }, [defaultPosDevice, selectedPosTerminalId, splitSecondPosTerminalId, creditDepositPosTerminalId]);
 
+  // Auto-select the default bank transfer account once configurations load
   useEffect(() => {
     if (!selectedBankAccountId && defaultBankAccount) {
       setSelectedBankAccountId(defaultBankAccount.id);
@@ -164,6 +179,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [isVoidModalOpen, setIsVoidModalOpen] = useState(false);
   const [orderForVoidModal, setOrderForVoidModal] = useState<ActiveWalkInOrder | ParkedOrder | null>(null);
 
+  // Open the Held/Parked Orders modal immediately when triggered from an external navigation shortcut
   useEffect(() => {
     if (openParkedOrdersDirectly) {
       setIsParkedListOpen(true);
@@ -173,6 +189,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   }, [openParkedOrdersDirectly, onClearOpenParkedOrdersDirectly]);
 
+  // Product catalogue search query and category filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   
@@ -211,6 +228,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [isBarcodeDiagnosticOpen, setIsBarcodeDiagnosticOpen] = useState(false);
   const [scanNotice, setScanNotice] = useState<{ text: string; type: 'success' | 'error' | 'warning' } | null>(null);
 
+  /**
+   * Handles a matched product from the barcode scanner: checks stock, prompts the scale modal
+   * for weight-based (KG) items, or adds one base unit directly with audio and banner feedback.
+   */
   const handleAddToCartFromScan = (product: Product) => {
     if (product.quantity <= 0) {
       playScanErrorBeep();
@@ -241,6 +262,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   };
 
+  // Global keyboard-wedge barcode scanner listener (paused while blocking modals are open)
   useBarcodeScanner({
     onScan: (barcode) => {
       if (isBarcodeDiagnosticOpen || isVoidModalOpen || isParkPromptOpen || isWeighModalOpen || isDiscountPinModalOpen) {
@@ -268,6 +290,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     allowInInputs: false,
   });
 
+  // Checkout completion error and success banner state
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutSuccess, setCheckoutSuccess] = useState<string | null>(null);
 
@@ -283,13 +306,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     ruleId?: string;
   } | null>(null);
 
+  // Custom discount form inputs and error feedback
   const [discountType, setDiscountType] = useState<'percent' | 'fixed'>('percent');
   const [discountValue, setDiscountValue] = useState<string>('5');
   const [discountReasonText, setDiscountReasonText] = useState<string>('Manager Approved Discount');
   const [discountError, setDiscountError] = useState<string | null>(null);
 
+  // Role check for whether the current staff member can rotate the Store Discount PIN
   const canManageDiscountPin = ['Supervisor', 'Manager', 'Admin', 'Super Admin'].includes(activeStaff.role) || hasPermission('CAN_SYSTEM_CONFIG');
 
+  // Merged list of product category filter pills (database categories + catalog items + defaults)
   const categories = useMemo(() => {
     const fromDb = dynamicCategories.map(c => c.name);
     const fromProducts = products.map(p => p.product_category).filter(Boolean);
@@ -339,13 +365,14 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const splitCashHanded = parseFloat(splitCashTendered) || 0;
   const splitCashChangeDue = splitCashHanded > splitCashNum ? splitCashHanded - splitCashNum : 0;
 
-  // Open scale modal
+  // Open the scale weight override modal for a loose product
   const handleOpenWeigh = (product: Product, currentQty: number = 1) => {
     setWeighingProduct(product);
     setWeighingInitialQty(currentQty);
     setIsWeighModalOpen(true);
   };
 
+  // Applies the confirmed scale reading by updating an existing cart row or adding a new one
   const handleConfirmWeight = (quantity: number) => {
     if (!weighingProduct) return;
     const inCart = cart.find(c => c.item_sn === weighingProduct.item_sn);
@@ -358,12 +385,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     setWeighingProduct(null);
   };
 
-  // Helper to pre-set cash amount shortcuts
+  // Helper to pre-set the cash portion of a split payment from a percentage shortcut
   const handleSetCashShare = (fraction: number) => {
     const share = Math.round(cartFinalTotal * fraction);
     setSplitCashAmount(share.toString());
   };
 
+  /**
+   * Validates cart and tender amounts, builds terminal/bank/credit metadata for either
+   * Single Tender or Multi-Tender Split Payment mode, and finalizes the sale via processCheckout.
+   */
   const handleCheckout = () => {
     setCheckoutError(null);
     setCheckoutSuccess(null);
@@ -568,9 +599,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   };
 
+  // Check whether the logged-in user can apply custom discounts without a Store Discount PIN prompt
   const canDirectlyApplyDiscount = hasPermission('CAN_APPLY_DISCOUNT');
 
-  // Evaluated discount rules against active cart
+  // Evaluated management discount rules against the active cart and selected customer
   const evaluatedRules = useMemo(() => {
     return discountRules.map(rule => {
       const evalResult = evaluateDiscountRule(rule, cart, selectedCustomer || null, cartSubtotal);
@@ -586,16 +618,18 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     return validateCartProfitMargin();
   }, [cart, calculatedDiscounts, validateCartProfitMargin]);
 
-  // Detected bulk discount rule qualified by current cart
+  // First qualifying bulk/management discount rule not yet applied (drives the one-click banner)
   const qualifiedBulkRule = useMemo(() => {
     return evaluatedRules.find(r => r.isQualified && r.calculatedDiscount > 0 && selectedDiscountRuleId !== r.rule.rule_id);
   }, [evaluatedRules, selectedDiscountRuleId]);
 
+  // Opens the inline discount panel and clears previous validation errors
   const handleOpenDiscount = () => {
     setDiscountError(null);
     setIsDiscountPanelOpen(true);
   };
 
+  // Applies a pre-approved discount rule directly or requests Store Discount PIN authorization
   const handleSelectRule = (rule: DiscountRule, calculatedDiscount: number) => {
     setDiscountError(null);
     if (rule.requires_manager_approval) {
@@ -616,6 +650,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   };
 
+  /**
+   * Validates custom percentage or fixed-amount discount inputs against store policy caps,
+   * applying immediately for privileged roles or prompting cashiers for the Store Discount PIN.
+   */
   const handleApplyCustomDiscountSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setDiscountError(null);
@@ -674,6 +712,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   };
 
+  // Completes a PIN-gated discount once DiscountPinModal verifies the 4-digit Store Discount PIN
   const handleDiscountPinSuccess = (pin: string) => {
     if (!pendingDiscountAuth) return;
     const res = applyDiscountWithPin(
@@ -822,6 +861,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         </div>
       </div>
 
+      {/* Main Two-Column POS Register Workspace: Product Catalogue (Left) & Checkout Panel (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Left Section: Product Catalogue & Search (7 Cols) */}

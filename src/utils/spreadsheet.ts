@@ -1,5 +1,11 @@
+/**
+ * Spreadsheet import and Excel export utilities built on SheetJS (xlsx).
+ * Normalizes uploaded CSV, TXT, XLS, and XLSX files into string tables while preserving
+ * leading zeros on barcodes and phone numbers, and exports flat report rows to .xlsx workbooks.
+ */
 import * as XLSX from 'xlsx';
 
+/** Normalized tabular structure returned by spreadsheet and CSV parsers. */
 export interface ParsedSpreadsheet {
   headers: string[];
   rows: string[][];

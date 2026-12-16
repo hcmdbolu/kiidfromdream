@@ -1,3 +1,23 @@
+/**
+ * ReportingDashboard.tsx
+ *
+ * Executive Report & Profit or Loss (P&L) dashboard for SmartSales POS.
+ *
+ * Provides period-scoped financial and operational intelligence including:
+ * - Accrual P&L metrics (retail gross sales, discounts, refunds, net sales,
+ *   historical COGS, gross profit, and conversion margin)
+ * - Liquid payment channel reconciliation (Cash, Bank Transfer, POS Terminal,
+ *   Split Tender, Credit/Pay Later down payments, and past debt recoveries)
+ * - Live Accounts Receivable portfolio and periodic credit movement tracking
+ * - Interactive visual analytics (revenue vs. profit trend line chart,
+ *   category profit donut chart, and 6-step cash flow & margin waterfall)
+ * - Product Profitability & Cost-Floor Risk Matrix with margin tier filtering
+ * - Cashier performance leaderboard, shift handover balancing, and POS
+ *   terminal / commercial bank account settlement audits
+ * - Real-time inventory expiry and low-stock reorder alerts
+ * - Searchable itemized sales ledger and physical stock count discrepancy audit
+ * - Dedicated printable / PDF / Excel export sheets
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { exportRowsToExcel } from '../../utils/spreadsheet';
@@ -38,13 +58,22 @@ import {
   Activity
 } from 'lucide-react';
 
+/** Props accepted by the ReportingDashboard component. */
 interface ReportingDashboardProps {
+  /** Optional callback triggered from low-stock alerts to open a quick reorder PO for a supplier and SKU. */
   onQuickReorder?: (supplierId: string, itemSn: string) => void;
 }
 
+/** Supported reporting period presets used to filter dashboard metrics and print exports. */
 export type ReportDateRange = 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'all';
 
+/**
+ * Renders the Executive Report & Profit or Loss (P&L) dashboard along with
+ * dedicated print/PDF layouts for executive audits, profitability matrices,
+ * and stock count discrepancy reports.
+ */
 export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickReorder }) => {
+  // Pull transactional ledgers, inventory catalog, staff, terminals, receivables, and sync state from PosContext
   const { 
     products, 
     sales, 
@@ -64,6 +93,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     forceSync
   } = usePos();
 
+  /** Formats a Date instance as a local-timezone YYYY-MM-DD key to prevent UTC day-boundary drift. */
   const getLocalDateString = (d: Date = new Date()): string => {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -71,6 +101,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return `${y}-${m}-${day}`;
   };
 
+  // Active reporting period filter state (defaults to Today; custom range defaults to month-to-date)
   const [dateRange, setDateRange] = useState<ReportDateRange>('today');
   const [selectedQuarter, setSelectedQuarter] = useState<number>(() => Math.floor(new Date().getMonth() / 3) + 1);
   const [selectedQuarterYear, setSelectedQuarterYear] = useState<number>(() => new Date().getFullYear());
@@ -81,6 +112,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const [customEndDate, setCustomEndDate] = useState<string>(() => {
     return getLocalDateString(new Date());
   });
+
+  // Interactive chart hover states, profitability tier filter, and itemized sales ledger controls
   const [hoveredTrendIndex, setHoveredTrendIndex] = useState<number | null>(null);
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const [marginFilter, setMarginFilter] = useState<'all' | 'champions' | 'risks'>('all');
@@ -139,6 +172,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return cleanFirst || '';
   };
 
+  /**
+   * Checks whether a given transaction timestamp falls inside the currently selected
+   * reporting window (today, yesterday, rolling 7-day week, current calendar month,
+   * chosen quarter/year, custom inclusive date bounds, or all-time history).
+   */
   const matchesDateRange = (dateStr?: string | null) => {
     if (dateRange === 'all') return true;
     if (!dateStr) return false;
@@ -183,7 +221,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return true;
   };
 
-  // Filtered sales based on selected date range (Daily, Multi-day, Weekly, Monthly, All)
+  // Period-scoped sales filtered by the active date range and sorted newest-first
   const relevantSales = useMemo(() => {
     const filtered = dateRange === 'all'
       ? [...sales]
@@ -195,7 +233,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     });
   }, [sales, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
-  // Itemized Sales Report (filtered & sorted by timestamp DESC/ASC)
+  // Itemized Sales Ledger rows filtered by payment channel and free-text query, then sorted chronologically
   const sortedSalesReport = useMemo(() => {
     const q = salesSearchQuery.trim().toLowerCase();
     const filtered = relevantSales.filter(sale => {
@@ -229,7 +267,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return refunds.filter(r => matchesDateRange(r.date_time || (r as any).timestamp));
   }, [refunds, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
-  // Stock Count Discrepancy & Shrinkage Audit (Period-Scoped)
+  // Stock Count Discrepancy & Shrinkage Audit (period-scoped physical vs. system inventory variances)
+  // Computes per-item unit/cost variances (falling back to current catalog cost) and aggregates shortages vs. surpluses
   const stockDiscrepancyReport = useMemo(() => {
     const prodMap = new Map(products.map(p => [p.item_sn, p]));
     const periodAll = (cycleCounts || [])
@@ -293,8 +332,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return customerDebtRepayments.filter(r => matchesDateRange(r.date_time));
   }, [customerDebtRepayments, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
-  // Executive P&L Financial Calculations with Dynamic Discount & Refund Deductions (Gross Sales, Discounts, Net Sales, Net COGS, Gross Profit)
-  // Audited Multi-Item Historical COGS: Prioritizes item.cost_price recorded at time of sale over catalog cost
+  // Executive P&L Financial Calculations (accrual basis) with Dynamic Discount & Refund Deductions:
+  // - Retail Gross Sales -> minus Discounts -> Gross Invoiced Sales -> minus Refunds -> Net Revenue
+  // - Historical COGS prioritizes the item.cost_price snapshot recorded at sale time over current catalog cost
+  //   (falling back to 60% of unit price or ₦2,500 on legacy single-item records), minus COGS of returned goods
   const { 
     retailGrossSales,
     totalDiscountsGiven,
@@ -321,6 +362,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let grossCogs = 0;
     let grossQty = 0;
 
+    // Step 1: Accumulate retail gross sales, discounts, invoiced turnover, gross COGS, and unit volume
     relevantSales.forEach(sale => {
       const disc = Number(sale.discount_applied) || 0;
       const finalAmt = Number(sale.final_amount) || 0;
@@ -358,6 +400,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let retCogs = 0;
     let retQty = 0;
 
+    // Step 2: Accumulate refund amounts, restocked quantities, and reversed COGS for returned items
     relevantRefunds.forEach(ref => {
       refAmount += Number(ref.refund_amount) || 0;
       if (ref.items && ref.items.length > 0) {
@@ -382,6 +425,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
+    // Step 3: Derive net accrual P&L totals, gross profit, margin %, average order value, and discount rate
     const netRev = Math.max(0, Math.round((grossRev - refAmount) * 100) / 100);
     const netCostOfGoods = Math.max(0, Math.round((grossCogs - retCogs) * 100) / 100);
     const profit = Math.round(netRev - netCostOfGoods);
@@ -415,7 +459,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const totalCogs = netCogs;
   const totalQuantitySold = netQuantitySold;
 
-  // Comprehensive Payment Mode Reconciliation with Refund Deductions (Cash, Transfer, POS, Credit Deposits, & Debt Repayments)
+  // Comprehensive Liquid Payment Mode Reconciliation (Cash, Bank Transfer, POS Terminal) & Credit Receivables:
+  // - Routes single-tender sales, split-tender legs, credit down payments, and past debt recoveries into liquid channels
+  // - Tracks unpaid Credit / Pay Later balances separately from cash/bank inflows
+  // - Deducts refunds per channel (reversing unpaid credit first on credit returns; prorating split-payment refunds)
   const paymentReconciliation = useMemo(() => {
     let cashGross = 0;
     let cashCount = 0;
@@ -436,6 +483,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let splitTxCount = 0;
     let splitTotalAmount = 0;
 
+    // 1. Route direct sales, split-tender legs, and credit down payments into their respective channels
     relevantSales.forEach(s => {
       if (s.payment_splits && s.payment_splits.length > 0) {
         splitTxCount++;
@@ -500,7 +548,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // Also include debt repayments collected during this period
+    // 2. Include past-debt repayments collected during this reporting period into liquid channels
     let debtCashCollected = 0;
     let debtTransferCollected = 0;
     let debtPosCollected = 0;
@@ -527,7 +575,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // Calculate deductions per payment channel from relevant refunds (including Credit / Pay Later returns)
+    // 3. Deduct refunds per payment channel (credit returns reverse unpaid debt before refunding deposits; split returns prorate)
     let cashRefundAmount = 0;
     let cashRefundCount = 0;
     let transferRefundAmount = 0;
@@ -591,6 +639,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
+    // 4. Compute net reconciled collections, channel shares, and average ticket size per tender mode
     const netCash = Math.max(0, cashGross - cashRefundAmount);
     const netTransfer = Math.max(0, transferGross - transferRefundAmount);
     const netPos = Math.max(0, posGross - posRefundAmount);
@@ -650,7 +699,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     };
   }, [relevantSales, relevantRefunds, relevantDebtRepayments, sales]);
 
-  // Executive Credit & Debt Receivables Summary (Cumulative Live Debt vs Period Incurred & Recovered)
+  // Executive Credit & Debt Receivables Summary:
+  // Contrasts the all-time cumulative live customer debt balance against period-scoped
+  // credit sales invoiced, upfront down payments, credit refunds, new debt created, and recoveries
   const creditDebtSummary = useMemo(() => {
     // 1. All-time Active Debt Portfolio (Cumulative Live Debt across all registered customer accounts)
     const activeDebtors = customers.filter(c => (Number(c.balance) || 0) > 0);
@@ -710,7 +761,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     };
   }, [customers, relevantSales, relevantRefunds, relevantDebtRepayments]);
 
-  // Cashier Payment Breakdown Matrix (deducting cash, transfer, and POS refunds)
+  // Cashier Shift Payment Breakdown Matrix:
+  // Aggregates gross Cash, Bank Transfer, and POS collections per employee (including split tenders,
+  // credit down payments, and collected debt repayments) and deducts refunds attributed to their sales
   const cashierPaymentBreakdown = useMemo(() => {
     return employees.map(emp => {
       const empSales = relevantSales.filter(s => s.staff_id === emp.staff_id);
@@ -722,6 +775,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       let posCount = 0;
       let grossTotalRev = 0;
 
+      // Tally gross sales collections per payment channel for this cashier
       empSales.forEach(s => {
         if (s.payment_splits && s.payment_splits.length > 0) {
           grossTotalRev += s.final_amount;
@@ -801,6 +855,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       let empPosRefund = 0;
       let empTotalRefund = 0;
 
+      // Prorate or attribute each refund to the cashier's corresponding tender channel
       empRefunds.forEach(r => {
         const amt = Number(r.refund_amount) || 0;
         const origSale = sales.find(s => s.transaction_id === r.original_transaction_id);
@@ -861,12 +916,15 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.totalRev - a.totalRev);
   }, [employees, relevantSales, relevantRefunds, relevantDebtRepayments, sales]);
 
-  // POS Terminal & Bank Account Collections Breakdown with Refund Deductions
+  // POS Terminal & Commercial Bank Account Audit Matrix:
+  // Attributes single-tender sales, credit deposits, split legs, and debt repayments to each
+  // configured POS terminal or bank transfer account, then deducts terminal-linked refunds
   const terminalBreakdown = useMemo(() => {
     return posTerminals.map(term => {
       let grossAmount = 0;
       let count = 0;
 
+      // Match direct sales, credit down payments, and split-payment legs routed to this terminal/bank
       relevantSales.forEach(s => {
         if (s.payment_method === 'Credit / Pay Later') {
           const depAmt = Number(s.deposit_amount) || 0;
@@ -923,7 +981,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.amount - a.amount);
   }, [posTerminals, relevantSales, relevantRefunds, relevantDebtRepayments]);
 
-  // Cash Reconciliation Drawer Summary with selected date range synchronization
+  // Cash Reconciliation Drawer Summary:
+  // Synchronizes drawer float metrics with the active date filter (converting quarter selections
+  // into explicit custom start/end bounds) and totals physical cash in hand, collected, and transferred
   const cashReconciliationSummary = useMemo(() => {
     let drawerFilter: { dateRange: string; startDate?: string; endDate?: string } = {
       dateRange,
@@ -953,10 +1013,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     };
   }, [getCashierDrawerSummary, cashTransfers, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
-  // Top 3 Products (deducting returned quantities)
+  // Top 3 Best-Selling Products by Net Unit Volume (deducting returned quantities and refunded revenue)
   const topProducts = useMemo(() => {
     const productStats: { [sn: string]: { name: string; sn: string; qty: number; revenue: number } } = {};
 
+    // Accumulate gross units sold and gross line revenue per SKU
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(item => {
@@ -975,7 +1036,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // Deduct refunded product quantities and revenues
+    // Deduct refunded product quantities and revenues from SKU totals
     relevantRefunds.forEach(ref => {
       if (ref.items && ref.items.length > 0) {
         ref.items.forEach(item => {
@@ -997,7 +1058,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       .slice(0, 3);
   }, [relevantSales, relevantRefunds]);
 
-  // Staff Performance (reporting Net Sales, Discounts & Refunds)
+  // Staff Performance Leaderboard: ranks employees by net sales revenue alongside discounts and refunds
   const staffPerformance = useMemo(() => {
     return employees.map(emp => {
       const empSales = relevantSales.filter(s => s.staff_id === emp.staff_id);
@@ -1026,7 +1087,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.revenue - a.revenue);
   }, [employees, relevantSales, relevantRefunds, sales]);
 
-  // Inventory Alerts: Expiring Soon (3 days) & Low Stock
+  // Inventory Risk Alerts: products expiring within 3 days (or already expired) and items at/below reorder level
   const expiringProducts = useMemo(() => {
     const todayMs = Date.now();
     return products.filter(p => {
@@ -1036,15 +1097,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     });
   }, [products]);
 
+  // Items whose on-hand quantity has reached or dropped below their configured reorder threshold
   const lowStockProducts = useMemo(() => {
     return products.filter(p => p.quantity <= p.reorder_level);
   }, [products]);
 
-  // Daily / Periodic Realized Revenue & Gross Profit Trend Data for SVG Charts
+  // Time-Series Revenue & Gross Profit Trend Data for the dual-axis SVG line chart:
+  // Groups transactions into 2-hour intraday buckets for Today/Yesterday or daily YYYY-MM-DD buckets otherwise
   const trendData = useMemo(() => {
     const isSingleDay = dateRange === 'today' || dateRange === 'yesterday';
     const buckets: { [key: string]: { label: string; revenue: number; cogs: number; profit: number; count: number } } = {};
 
+    // Bucket gross sales revenue, historical COGS, and profit by 2-hour slot or calendar day
     relevantSales.forEach(sale => {
       let key = '';
       let label = '';
@@ -1096,7 +1160,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       buckets[key].count += 1;
     });
 
-    // Deduct refunds from corresponding bucket
+    // Deduct refunds and returned COGS from their matching time bucket
     relevantRefunds.forEach(ref => {
       const refDateStr = ref.date_time || (ref as any).timestamp || '';
       let key = '';
@@ -1146,10 +1210,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }));
   }, [relevantSales, relevantRefunds, dateRange, products]);
 
-  // Category-Wise Realized Profit & Revenue Contribution
+  // Category-Wise Realized Profit & Revenue Contribution for the SVG donut chart
+  // Rolls up line-item sales and historical COGS by product category, then computes profit share and color coding
   const categoryProfitData = useMemo(() => {
     const catMap: { [cat: string]: { category: string; revenue: number; cogs: number; profit: number; qty: number } } = {};
 
+    // Aggregate revenue, COGS, profit, and unit volume per product category
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(item => {
@@ -1220,10 +1286,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       .sort((a, b) => b.profit - a.profit);
   }, [relevantSales, products]);
 
-  // Product Margin Matrix: Champions vs Cost-Floor Risks
+  // Product Profitability & Cost-Floor Risk Matrix:
+  // Computes per-SKU net sales, historical COGS, gross profit, margin %, and live available stock,
+  // classifying products into High-Margin Champions (>=30%), Healthy (15%-29%), or Cost-Floor Risks (<15%)
   const productProfitabilityMatrix = useMemo(() => {
     const pStats: { [sn: string]: { sn: string; name: string; category: string; qty: number; revenue: number; cogs: number; profit: number; currentCost: number; currentPrice: number } } = {};
 
+    // Accumulate gross sales volume, revenue, historical COGS, and profit per product SKU
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(item => {
@@ -1280,7 +1349,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // Deduct returned items from product volume, revenue, and COGS
+    // Deduct returned items from each SKU's volume, net revenue, historical COGS, and profit
     relevantRefunds.forEach(ref => {
       const refItems = Array.isArray(ref.items) && ref.items.length > 0
         ? ref.items
@@ -1304,6 +1373,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       });
     });
 
+    // Enrich each SKU with live inventory stock, clean rounding, and profitability health status
     return Object.values(pStats).map(p => {
       const prod = products.find(pr => pr.item_sn === p.sn);
       const cleanQty = Math.round(Math.max(0, p.qty) * 1000) / 1000;
@@ -1331,7 +1401,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.profit - a.profit);
   }, [relevantSales, relevantRefunds, products]);
 
-  // Step-by-Step Financial Movement (Cash Flow & Margin Waterfall)
+  // 6-Step Financial Bridge (Cash Flow & Margin Waterfall) from Retail Gross Sales down to Gross Profit
   const waterfallData = useMemo(() => {
     return [
       {
@@ -1391,14 +1461,17 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     ];
   }, [retailGrossSales, totalDiscountsGiven, discountPercentageOfSales, discountedSalesCount, totalRefundAmount, totalRefundCount, netRevenue, netCogs, grossProfit, profitMargin]);
 
+  /** Triggers browser printing scoped to the full Executive Audit & Reconciliation sheet. */
   const handlePrintReport = () => {
     triggerPrintSection('printing-report');
   };
 
+  /** Generates and downloads a dated PDF soft copy of the full Executive Report sheet. */
   const handleDownloadReportPdf = () => {
     void triggerDownloadPdf('printing-report', `smartsales_executive_report_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
+  // Human-readable reporting period label shown in header badges, chart subtitles, and printed reports
   const dateRangeLabel = useMemo(() => {
     const todayDate = new Date();
     const yesterdayDate = new Date(todayDate);
@@ -1435,8 +1508,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   return (
     <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
+      {/* Interactive Screen Dashboard (excluded from print output via .no-print) */}
       <div className="no-print space-y-6">
-      {/* Row 1: Top Header & Primary Export Controls */}
+      {/* Row 1: Executive Header, Active Period Badge, Live DB Sync Status & Export/Print Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="min-w-0">
           <h2 className="text-xl font-bold text-slate-900 flex items-center flex-wrap gap-2.5">
@@ -1478,6 +1552,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
           <div className="hidden sm:block h-6 w-px bg-slate-200" />
 
+          {/* PDF Soft-Copy Export Dropdown (Full Report, Profitability Matrix, Stock Discrepancies) */}
           <ActionMenu
             label="Export & PDF"
             icon={<Download className="w-4 h-4 text-indigo-600" />}
@@ -1536,7 +1611,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         </div>
       </div>
 
-      {/* Row 2: Dedicated Reporting Schedule Bar */}
+      {/* Row 2: Reporting Period Selector Toolbar (Today, Yesterday, 7d, Month, Quarter, Custom, All Time) */}
       <div className="bg-white px-4 py-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 shrink-0">
           <Calendar className="w-4 h-4 text-emerald-600" />
@@ -1635,7 +1710,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         </div>
       )}
 
-      {/* KPI Cards Grid */}
+      {/* Executive 6-Card KPI Summary Grid (Retail Gross, Discounts, Refunds, Net Sales, Gross Profit, Receivables) */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
         
         {/* Card 1: Retail Gross Sales */}
@@ -1935,8 +2010,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     );
                   })}
 
-                  {/* Render Lines & Areas */}
+                  {/* Render Net Revenue & Gross Profit SVG Curves, Shaded Areas, and Interactive Hover Dots */}
                   {(() => {
+                    // Add 15% Y-axis headroom so curves never clip against the top border
                     const maxVal = Math.max(...trendData.map(d => Math.max(d.revenue, d.profit)), 1000) * 1.15;
                     const chartW = 670;
                     const chartH = 150;
@@ -1944,6 +2020,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     const top = 25;
                     const n = trendData.length;
 
+                    // Single data-point fallback: draw a centered vertical bar instead of a degenerate polyline
                     if (n === 1) {
                       const d = trendData[0];
                       const x = left + chartW / 2;
@@ -2055,6 +2132,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <div className="relative w-44 h-44 shrink-0">
                     <svg viewBox="0 0 220 220" className="w-full h-full transform -rotate-90">
                       {(() => {
+                        // Draw concentric SVG stroke-dasharray arcs sized by each category's share of total profit
                         const radius = 70;
                         const circumference = 2 * Math.PI * radius;
                         let accumulatedOffset = 0;
@@ -2297,8 +2375,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             </div>
           </div>
 
-          {/* Table */}
+          {/* Filtered Product Profitability Table & Grand Totals Footer */}
           {(() => {
+            // Apply active margin tier filter (All / Champions >=30% / Risk Alerts <15%) and compute footer totals
             const filteredMatrix = productProfitabilityMatrix.filter(p => {
               if (marginFilter === 'champions') return p.status === 'champion';
               if (marginFilter === 'risks') return p.status === 'risk';
@@ -2425,7 +2504,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
       </div>
 
-      {/* Grid: Top Products & Staff Performance */}
+      {/* Operational Highlights Grid: Top 3 Best-Selling Products & Cashier Performance Leaderboard */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Top 3 Best-Selling Products (6 cols) */}
@@ -2537,7 +2616,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
       </div>
 
-      {/* Grid: Real-time Inventory Alerts & Payment Breakdown */}
+      {/* Inventory Risk & Tender Split Grid: Expiry/Low-Stock Alerts + Payment Mode Breakdown Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Inventory Action Alerts (7 cols) */}
@@ -2746,7 +2825,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
       </div>
 
-      {/* FULL-WIDTH PAYMENT RECONCILIATION & SHIFT AUDIT SUITE */}
+      {/* Full-Width Payment Reconciliation & Shift Audit Suite:
+          5 highlight cards, channel audit table, 5-pillar cash/credit strip, cashier handover matrix, and POS/bank audit */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
         
         {/* Section Header */}
@@ -3213,7 +3293,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
       </div>
 
-      {/* Dedicated Itemized Sales Report & Transaction Ledger */}
+      {/* Itemized Sales Report & Transaction Ledger (searchable, payment-filterable, sortable, with Excel/PDF/Print exports) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50/70">
           <div>
@@ -3373,7 +3453,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         </div>
       </div>
 
-      {/* Physical Stock Count Discrepancy & Shrinkage Summary */}
+      {/* Physical Stock Count Discrepancy & Shrinkage Audit (period-scoped variance KPIs, table, and Excel/PDF/Print exports) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -3554,7 +3634,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       </div>
       </div>
 
-      {/* Printable End-Of-Day Report Sheet (Official Audit Copy) */}
+      {/* ===================================================================== */}
+      {/* PRINTABLE & PDF EXPORT SHEETS                                         */}
+      {/* ===================================================================== */}
+
+      {/* Print Sheet 1: Official Executive Audit & Reconciliation Report (targeted by 'printing-report') */}
       <div id="printable-daily-report" className="bg-slate-50 p-6 rounded-2xl border border-slate-300 font-mono text-xs space-y-4 text-slate-900">
         <div className="border-b-2 border-slate-900 pb-3 text-center">
           <h2 className="text-base font-black tracking-wider uppercase">SMARTSALES - AUDIT & RECONCILIATION REPORT</h2>
@@ -3754,8 +3838,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         </div>
       </div>
 
-      {/* Dedicated Printable Product Profitability & Cost-Floor Risk Matrix Sheet */}
+      {/* Print Sheet 2: Dedicated Printable/PDF Product Profitability & Cost-Floor Risk Matrix (targeted by 'printing-profitability-matrix') */}
       {(() => {
+        // Mirror the active marginFilter selection and compute print-sheet grand totals
         const filteredMatrix = productProfitabilityMatrix.filter(p => {
           if (marginFilter === 'champions') return p.status === 'champion';
           if (marginFilter === 'risks') return p.status === 'risk';
@@ -3828,7 +3913,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         );
       })()}
 
-      {/* Dedicated Printable Executive Stock Count Discrepancy Report Sheet */}
+      {/* Print Sheet 3: Dedicated Printable/PDF Executive Stock Count Discrepancy & Shrinkage Report (targeted by 'printing-exec-discrepancy') */}
       <div id="printable-exec-discrepancy" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
         <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
           <div>

@@ -1,3 +1,15 @@
+/**
+ * InventoryManager — Primary Product Catalog & Stock Management View (SmartSales POS)
+ *
+ * Manages the store's product inventory with real-time stock quantities, wholesale vs.
+ * retail pricing and margin tracking, multi-unit bulk-to-loose packaging conversion,
+ * low-stock and expiry alerts, quick Purchase Order reorder links, local image uploads
+ * (with automatic base64 fallback), and role-based Manager/Admin PIN override protection.
+ *
+ * Also integrates companion modals (Add/Edit Product, Cycle Count, Bulk Import, Category
+ * Management, PIN Auth) and three hidden print/PDF A4 reports (All Stock & Balance,
+ * Expired Stocks, and Blank Physical Stock Count Worksheet).
+ */
 import React, { useState, useMemo, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product, ProductCategory, ProductUnit, ProductStatus } from '../../types';
@@ -31,6 +43,7 @@ import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
 import { ActionMenu, ActionMenuItem } from '../common/ActionMenu';
 
+// Default retail categories offered alongside database-defined categories
 const RETAIL_CATEGORIES: ProductCategory[] = [
   'General',
   'Groceries',
@@ -48,6 +61,7 @@ const RETAIL_CATEGORIES: ProductCategory[] = [
   'Dried Fish',
 ];
 
+// Supported base and bulk units of measure (UOM) for catalog items
 const MEASURE_UNITS: ProductUnit[] = [
   'PCS',
   'PIECES',
@@ -66,10 +80,14 @@ const MEASURE_UNITS: ProductUnit[] = [
   'TONS',
 ];
 
+/** Props accepted by the InventoryManager component. */
 interface InventoryManagerProps {
   onQuickOrderPO?: (supplierId: string, itemSn: string) => void;
 }
 
+/**
+ * Full-page Inventory Management console for catalog CRUD, alerts, bulk tools, and stock reports.
+ */
 export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrderPO }) => {
   const { 
     products, 
@@ -84,10 +102,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     receiptSettings
   } = usePos();
 
+  // Role-based capability flags controlling direct access vs. PIN override prompts
   const canManageProducts = hasPermission('CAN_MANAGE_PRODUCTS');
   const canCycleCount = hasPermission('CAN_CYCLE_COUNT');
   const canManageCategories = hasPermission('CAN_MANAGE_CATEGORIES') || ['Supervisor', 'Manager', 'Admin', 'Super Admin'].includes(activeStaff.role);
 
+  // Table search and dropdown filter states
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
@@ -125,6 +145,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     onAuthorized: () => {},
   });
 
+  // Opens Bulk Import directly for authorized roles, or prompts for Manager/Admin PIN override
   const handleRequestBulkImport = () => {
     if (canManageProducts) {
       setIsBulkImportOpen(true);
@@ -137,7 +158,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
-  // Form states
+  // Add/Edit product form state (includes base SKU attributes and multi-unit bulk packaging fields)
   const [formData, setFormData] = useState({
     item_name: '',
     item_picture: '',
@@ -161,11 +182,15 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
 
   const now = new Date();
 
-  // Calculated profit margin for form
+  // Live percentage markup preview based on current form wholesale cost and selling price
   const formProfitMargin = formData.item_cost > 0
     ? Math.round(((formData.selling_price - formData.item_cost) / formData.item_cost) * 100)
     : 0;
 
+  /**
+   * Reads a local image file as a base64 Data URL and uploads it to `/api/upload-image`.
+   * Gracefully falls back to storing the inline base64 Data URL if the upload endpoint is unavailable.
+   */
   const processImageUpload = async (file: File) => {
     if (!file.type.startsWith('image/')) {
       setUploadError('Selected file must be an image (PNG, JPG, WebP, etc.)');
@@ -211,12 +236,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
+  // File picker change handler for product photos
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     await processImageUpload(file);
   };
 
+  // Drag-and-drop handler for the product photo drop zone
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOver(false);
@@ -225,6 +252,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
+  /** Resets form defaults (30-day expiry window, primary supplier) and opens the modal for a new SKU. */
   const openAddModal = () => {
     setEditingItemSn(null);
     setUploadError(null);
@@ -253,6 +281,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     setIsModalOpen(true);
   };
 
+  // Permission guard for adding a new catalog item (falls back to Manager/Admin PIN override)
   const handleRequestAdd = () => {
     if (canManageProducts) {
       openAddModal();
@@ -265,6 +294,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
+  /** Populates the modal form with an existing product's values, including multi-unit defaults. */
   const openEditModal = (product: Product) => {
     setEditingItemSn(product.item_sn);
     setFormData({
@@ -290,6 +320,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     setIsModalOpen(true);
   };
 
+  // Permission guard for editing an existing product (falls back to PIN override)
   const handleRequestEdit = (product: Product) => {
     if (canManageProducts) {
       openEditModal(product);
@@ -302,6 +333,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
+  // Permission guard and confirmation prompt before deleting a product from inventory
   const handleRequestDelete = (product: Product) => {
     if (canManageProducts) {
       if (confirm(`Are you sure you want to delete ${product.item_name} (${product.item_sn})?`)) {
@@ -320,6 +352,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     }
   };
 
+  /**
+   * Normalizes multi-unit packaging parameters (conversion factor, bulk prices, loose-sales flag)
+   * and persists either an update to an existing SKU or creation of a new product.
+   */
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.item_name.trim()) return;
@@ -341,7 +377,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     setIsModalOpen(false);
   };
 
-  // Filter products
+  // Filter catalog rows by text search (name/SKU), category, status, and low-stock / 3-day expiry alerts
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
       const matchSearch = 
@@ -364,6 +400,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     });
   }, [products, search, selectedCategory, statusFilter, stockAlertFilter]);
 
+  // Menu items for the "Reports & Print" toolbar dropdown (A4 print + PDF downloads)
   const inventoryReportItems: ActionMenuItem[] = [
     {
       id: 'print-stock',
@@ -426,6 +463,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     },
   ];
 
+  // Permission-filtered menu items for the "Inventory Tools" dropdown
   const inventoryToolItems: ActionMenuItem[] = [
     ...(canCycleCount
       ? [
@@ -466,6 +504,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     },
   ];
 
+  // Indicates whether any search or dropdown filter is active (shows the Reset Filters bar)
   const hasActiveFilters = Boolean(search.trim() || selectedCategory !== 'All' || stockAlertFilter !== 'All');
 
   return (
@@ -610,6 +649,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                 </tr>
               ) : (
                 filteredProducts.map(product => {
+                  // Per-row stock alert, expiry countdown, profit markup %, and supplier lookup
                   const isLowStock = product.quantity <= product.reorder_level;
                   const expiry = new Date(product.expiry_date);
                   const diffDays = Math.ceil((expiry.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
@@ -840,7 +880,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Item Name */}
                 {/* Item Name */}
                 <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -1277,6 +1316,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
 
       {/* Printable Report 1: All Stock & Balance */}
       {(() => {
+        // Aggregate total stock units, wholesale cost valuation, and retail selling valuation
         const totalUnits = products.reduce((s, p) => s + (Number(p.quantity) || 0), 0);
         const totalCostVal = products.reduce((s, p) => s + ((Number(p.quantity) || 0) * (Number(p.item_cost) || 0)), 0);
         const totalRetailVal = products.reduce((s, p) => s + ((Number(p.quantity) || 0) * (Number(p.selling_price) || 0)), 0);
@@ -1337,6 +1377,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
 
       {/* Printable Report 2: Expired Stocks */}
       {(() => {
+        // Identify items with expiry dates strictly earlier than local midnight today and sum write-off cost
         const todayMidnight = new Date();
         todayMidnight.setHours(0, 0, 0, 0);
         const expiredList = products.filter(p => {

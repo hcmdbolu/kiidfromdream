@@ -1,3 +1,17 @@
+/**
+ * CashReconciliationManager.tsx
+ *
+ * Cash Drawer Reconciliation & Bank Treasury workspace for SmartSales POS.
+ *
+ * Key capabilities:
+ * - Track real-time physical cash balances and inflow/outflow breakdowns per
+ *   cashier drawer (counter sales, debt repayments, refunds, bank deposits,
+ *   injected float, and authorized discounts).
+ * - Execute PIN-authorized bidirectional fund transfers between cashier tills
+ *   and commercial bank accounts (POS-to-Bank deposits & Bank-to-POS float).
+ * - Filter the transfer audit log by search query, cashier, and time range,
+ *   export filtered history to CSV, and print signed handover vouchers.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -31,11 +45,18 @@ import {
 } from 'lucide-react';
 import { CashToBankTransfer, CashTransferType, CashierDrawerSummary, Employee } from '../../types';
 
+/** Props for CashReconciliationManager. */
 interface CashReconciliationManagerProps {
+  /** Optional callback to navigate directly to POS terminal / bank account setup. */
   onOpenPosSetup?: () => void;
 }
 
+/**
+ * Manages live cashier cash drawer reconciliation, bidirectional bank/till
+ * transfers, CSV audit log exports, and printable handover slips.
+ */
 export const CashReconciliationManager: React.FC<CashReconciliationManagerProps> = ({ onOpenPosSetup }) => {
+  // Retrieve employees, active staff, bank accounts, transfer logs, and ledger actions from POS context
   const { 
     employees, 
     activeStaff, 
@@ -48,12 +69,13 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     refunds 
   } = usePos();
 
+  // Workspace view tab and transfer audit log filter state
   const [activeTab, setActiveTab] = useState<'drawers' | 'transfers'>('drawers');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCashierId, setSelectedCashierId] = useState<string>('all');
   const [timeRange, setTimeRange] = useState<'all' | 'today' | 'week' | 'month'>('all');
   
-  // Transfer Modal State
+  // Bidirectional fund transfer modal form inputs and submission state
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [transferType, setTransferType] = useState<CashTransferType>('POS_TO_BANK');
   const [targetCashier, setTargetCashier] = useState<Employee | null>(null);
@@ -65,20 +87,23 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState<CashToBankTransfer | null>(null);
 
-  // Voucher / Receipt View Modal
+  // Transfer record selected for previewing/printing in the handover voucher modal
   const [selectedVoucher, setSelectedVoucher] = useState<CashToBankTransfer | null>(null);
 
-  // Get active bank accounts for transfer destination / source
+  // Active commercial bank accounts eligible as deposit destinations or float sources
   const bankAccounts = useMemo(() => {
     return posTerminals.filter(t => t.type === 'BANK_TRANSFER_ACCOUNT' && t.status === 'Active');
   }, [posTerminals]);
 
-  // Drawer summaries for all cashiers / staff who have handled cash
+  // Live drawer summaries for every cashier/staff member handling physical cash
   const drawerSummaries: CashierDrawerSummary[] = useMemo(() => {
     return getCashierDrawerSummary();
   }, [getCashierDrawerSummary, employees, sales, refunds, cashTransfers, customerDebtRepayments]);
 
-  // Helper to filter dates by timeRange
+  /**
+   * Checks whether a timestamp falls within the active quick time-range chip
+   * ('all', 'today', rolling 7-day 'week', or current calendar 'month').
+   */
   const matchesTimeRange = (dateStr: string) => {
     if (timeRange === 'all') return true;
     const itemDate = new Date(dateStr);
@@ -99,7 +124,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     return true;
   };
 
-  // Filtered transfers based on search, cashier, and time range
+  // Audit log entries narrowed by search term, selected cashier, and active time range
   const filteredTransfers = useMemo(() => {
     return cashTransfers.filter(t => {
       const matchSearch = 
@@ -118,13 +143,13 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     });
   }, [cashTransfers, searchQuery, selectedCashierId, timeRange]);
 
-  // Aggregate stats
+  // Top-level KPI metrics across cashier drawers and time-filtered bank transfers
   const stats = useMemo(() => {
     const totalCashInHand = drawerSummaries.reduce((sum, d) => sum + d.current_cash_in_hand, 0);
     const totalCashCollected = drawerSummaries.reduce((sum, d) => sum + d.total_cash_collected, 0);
     const totalCashRefunded = drawerSummaries.reduce((sum, d) => sum + d.total_cash_refunded, 0);
     
-    // Distinguish POS-to-Bank and Bank-to-POS
+    // Separate outbound till-to-bank deposits from inbound bank-to-till float replenishments
     const totalBankTransferred = cashTransfers
       .filter(t => (t.transfer_type === 'POS_TO_BANK' || !t.transfer_type) && matchesTimeRange(t.date_time))
       .reduce((sum, t) => sum + t.amount_transferred, 0);
@@ -145,7 +170,10 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     };
   }, [drawerSummaries, cashTransfers, timeRange]);
 
-  // Open modal for a specific cashier and transfer direction
+  /**
+   * Opens the bidirectional cash transfer modal for a specific cashier,
+   * pre-populating suggested amount, audit note, slip ref, default bank, and PIN.
+   */
   const handleOpenTransferModal = (cashier: Employee, type: CashTransferType = 'POS_TO_BANK') => {
     const summary = drawerSummaries.find(d => d.staff_id === cashier.staff_id);
     const availableCash = summary?.current_cash_in_hand || 0;
@@ -153,6 +181,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     setTargetCashier(cashier);
     setTransferType(type);
 
+    // Pre-fill form defaults based on whether funds leave or enter the cashier drawer
     if (type === 'POS_TO_BANK') {
       setTransferAmount(availableCash > 0 ? availableCash.toString() : '');
       setTransferNotes(`Cash handover from ${cashier.staff_name} for bank deposit`);
@@ -163,19 +192,23 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
       setDepositSlipNumber(`FLT-${Date.now().toString().slice(-6)}`);
     }
     
-    // Default to first active bank account or default one
+    // Default to the designated primary bank account, falling back to the first active account
     const defaultBank = bankAccounts.find(b => b.is_default) || bankAccounts[0];
     if (defaultBank) {
       setSelectedBankAccountId(defaultBank.id);
     }
     
+    // Auto-fill PIN when the active session already belongs to a Manager or Admin
     setManagerPin(activeStaff.role === 'Manager' || activeStaff.role === 'Admin' ? activeStaff.pin : '');
     setTransferError(null);
     setTransferSuccess(null);
     setIsTransferModalOpen(true);
   };
 
-  // Preset float helper
+  /**
+   * Calculates and fills quick-preset transfer amounts (clearing the entire till,
+   * leaving ₦5k/₦10k/₦20k float behind, or injecting fixed float increments).
+   */
   const handleApplyPresetTransfer = (preset: 'all' | 'keep5k' | 'keep10k' | 'keep20k' | 'add5k' | 'add10k' | 'add20k' | 'add50k') => {
     if (!targetCashier) return;
     const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
@@ -200,7 +233,10 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     }
   };
 
-  // Submit transfer
+  /**
+   * Validates transfer inputs (amount, available drawer balance, audit note, and
+   * 4-digit Manager/Admin PIN) and executes the transfer through POS context.
+   */
   const handleExecuteTransfer = (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
@@ -216,6 +252,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
       return;
     }
 
+    // Ensure bank deposits do not exceed the cashier's current physical cash in hand
     if (transferType === 'POS_TO_BANK') {
       const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
       const cash = summary?.current_cash_in_hand || 0;
@@ -235,6 +272,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
       return;
     }
 
+    // Submit transfer to PosContext for PIN verification and persistent ledger logging
     const res = processCashToBankTransfer({
       cashierStaffId: targetCashier.staff_id,
       amount: numAmount,
@@ -252,7 +290,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
     }
   };
 
-  // Printable transfer voucher trigger
+  /** Opens the browser print dialog to print the active transfer handover voucher. */
   const handlePrintVoucher = () => {
     window.print();
   };
@@ -279,7 +317,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
 
         {/* Action Buttons */}
         <div className="flex items-center space-x-2">
-          {/* Replenish Float Button */}
+          {/* Quick-open float replenishment for the first available cashier */}
           <button
             type="button"
             onClick={() => {
@@ -292,7 +330,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
             <span>Replenish Cash Float</span>
           </button>
 
-          {/* Transfer Cash to Bank Button */}
+          {/* Quick-open bank deposit, preferring a cashier currently holding cash in till */}
           <button
             type="button"
             onClick={() => {
@@ -628,10 +666,11 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                 ))}
               </select>
 
+              {/* CSV Export Trigger for Filtered Transfers */}
               <button
                 type="button"
                 onClick={() => {
-                  // Export CSV of transfers
+                  // Build RFC-4180-escaped CSV columns and rows from the active filtered transfer list
                   const headers = ['Transfer ID', 'Type', 'Date & Time', 'Cashier', 'Manager Authorizer', 'Amount (₦)', 'Cash Before (₦)', 'Remaining Float (₦)', 'Bank', 'Account Number', 'Deposit Slip', 'Notes'];
                   const rows = filteredTransfers.map(t => [
                     t.transfer_id,
@@ -647,6 +686,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                     `"${t.deposit_slip_number || ''}"`,
                     `"${t.notes.replace(/"/g, '""')}"`,
                   ]);
+                  // Encode CSV data URI and trigger an immediate browser file download
                   const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
                   const encodedUri = encodeURI(csvContent);
                   const link = document.createElement('a');
@@ -969,8 +1009,9 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                     </select>
                   </div>
 
-                  {/* Dynamic Cash in Hand Calculation Banner */}
+                  {/* Dynamic Cash in Hand Calculation Banner (Projects Till Before / Delta / Till After) */}
                   {(() => {
+                    // Compute live preview of resulting drawer cash balance after the entered transfer
                     const currentSummary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
                     const currentCash = currentSummary?.current_cash_in_hand || 0;
                     const parsedTransfer = parseFloat(transferAmount) || 0;
@@ -1220,6 +1261,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
             
+            {/* Modal Header Bar */}
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <FileText className="w-5 h-5 text-emerald-400" />

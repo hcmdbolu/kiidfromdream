@@ -1,24 +1,44 @@
+/**
+ * SmartSales POS — Electron Desktop Main Process (electron/main.cjs)
+ *
+ * Entry point for the desktop application shell. Responsible for:
+ *  1. Setting up persistent user data storage in the OS Roaming AppData folder
+ *     and migrating databases/uploads from earlier product brand folders.
+ *  2. Starting and health-checking the embedded Express + SQLite POS backend
+ *     server in packaged production builds.
+ *  3. Creating and configuring the main application window with context isolation.
+ *  4. Providing native desktop capabilities to the UI via IPC handlers (thermal
+ *     receipt printing, A4 PDF report export, backup/restore file dialogs,
+ *     off-disk mirror folder selection, USB scanner detection, and direct
+ *     SQLite audit log reads).
+ *  5. Managing application startup, reactivation, and clean shutdown.
+ */
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+// Enable Node's built-in `node:sqlite` module inside the Electron runtime
 app.commandLine.appendSwitch('experimental-sqlite');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { spawn } = require('child_process');
 
+// Core runtime state and environment configuration
 let mainWindow = null;
 let serverProcess = null;
 const PORT = process.env.PORT || 3000;
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
 
-// Ensure data directory in OS Roaming AppData to allow persistence across rebrands & updates
+// Ensure the persistent data directory exists in OS Roaming AppData so sales,
+// inventory, and settings survive app updates and product rebrands
 const appDataRoot = app.getPath('appData');
 const appDataDir = path.join(appDataRoot, 'smart-sales', 'data');
 if (!fs.existsSync(appDataDir)) {
   fs.mkdirSync(appDataDir, { recursive: true });
 }
+// Share the resolved data path with the embedded backend server
 process.env.POS_DATA_DIR = appDataDir;
 
-// Migrate legacy database from previous app/brand folders if smart-sales DB doesn't exist yet
+// Migrate legacy database from previous app/brand folders if the SmartSales DB doesn't exist yet
+// Also carries over SQLite WAL/SHM journal files and uploaded product images to avoid data loss
 const userDbPath = path.join(appDataDir, 'pos_database.db');
 const userJsonPath = path.join(appDataDir, 'pos_database.json');
 
@@ -54,7 +74,7 @@ if (!fs.existsSync(userDbPath)) {
   }
 }
 
-// Copy initial seed template if database does not yet exist in AppData
+// Copy initial seed template into AppData on first launch when no database file exists yet
 if (!fs.existsSync(userDbPath) && !fs.existsSync(userJsonPath)) {
   const resourceJsonPath = path.join(process.resourcesPath || '', 'data', 'pos_database.json');
   const appJsonPath = path.join(__dirname, '..', 'data', 'pos_database.json');
@@ -71,7 +91,8 @@ if (!fs.existsSync(userDbPath) && !fs.existsSync(userJsonPath)) {
 }
 
 /**
- * Checks if the backend server is responding on http://localhost:PORT
+ * Probes the local backend server health endpoint (http://127.0.0.1:PORT/api/health)
+ * with an 800ms timeout to check whether the HTTP API is accepting requests.
  */
 function checkServerReady(port) {
   return new Promise((resolve) => {
@@ -87,7 +108,8 @@ function checkServerReady(port) {
 }
 
 /**
- * Polls until backend is online or timeout expires
+ * Repeatedly polls `checkServerReady` every 500ms (up to `maxAttempts`) so the
+ * desktop window waits for the backend to come online instead of showing an error page.
  */
 async function waitForServer(port, maxAttempts = 30) {
   for (let i = 0; i < maxAttempts; i++) {
@@ -98,6 +120,12 @@ async function waitForServer(port, maxAttempts = 30) {
   return false;
 }
 
+/**
+ * Starts the local POS backend server when running as a packaged desktop app.
+ * In development, the backend is launched separately (`npm run dev`). In production,
+ * this tries to import `dist/server.js` directly in-process and falls back to
+ * spawning an isolated Node child process if in-process import fails.
+ */
 async function startBackendServer() {
   if (isDev) {
     // In dev mode, server is run externally with npm run dev (or tsx server.ts)
@@ -137,6 +165,12 @@ async function startBackendServer() {
   }
 }
 
+/**
+ * Creates and maximizes the main SmartSales POS desktop window with strict
+ * renderer isolation (`contextIsolation: true`, `nodeIntegration: false`) and
+ * the preload bridge (`preload.cjs`). Waits for the local backend server to
+ * respond before loading the app URL, falling back to `dist/index.html` if needed.
+ */
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -158,11 +192,12 @@ function createWindow() {
 
   const appUrl = `http://127.0.0.1:${PORT}`;
 
+  // Wait until the local POS server responds before navigating the window
   waitForServer(PORT).then((ready) => {
     if (ready) {
       mainWindow.loadURL(appUrl);
     } else {
-      // Fallback: try loading or load packaged dist/index.html
+      // Fallback: try loading packaged dist/index.html if the HTTP probe timed out
       const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
       if (fs.existsSync(distIndex)) {
         mainWindow.loadFile(distIndex);
@@ -172,7 +207,7 @@ function createWindow() {
     }
   });
 
-  // Open external links in default browser
+  // Route external HTTP/HTTPS links to the OS default browser instead of spawning popups inside the POS
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       shell.openExternal(url);
@@ -180,21 +215,30 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  // Release the window reference when closed so garbage collection and reactivation work cleanly
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
 
+// =====================================================================
 // IPC Handlers for Native Desktop Capabilities
+// Exposed safely to the React UI via `electron/preload.cjs`
+// =====================================================================
+
+// Returns the installed desktop app version string from package.json
 ipcMain.handle('get-app-version', () => app.getVersion());
 
+// Returns the absolute path to the persistent AppData storage folder
 ipcMain.handle('get-data-dir', () => appDataDir);
 
+// Opens the persistent AppData folder in the operating system's file explorer
 ipcMain.handle('open-data-folder', async () => {
   await shell.openPath(appDataDir);
   return true;
 });
 
+// Lists all printers installed on this workstation for receipt/report printer selection
 ipcMain.handle('get-printers', async () => {
   if (!mainWindow) return [];
   try {
@@ -206,6 +250,8 @@ ipcMain.handle('get-printers', async () => {
   }
 });
 
+// Prints a customer receipt from the active window. If no explicit printer is
+// passed, auto-detects common thermal POS printers before falling back to the OS default.
 ipcMain.handle('print-receipt', async (event, options = {}) => {
   if (!mainWindow) return false;
   
@@ -248,7 +294,7 @@ ipcMain.handle('print-receipt', async (event, options = {}) => {
   });
 });
 
-// Native Save Report / Document as PDF Soft Copy
+// Native Save Report / Document as PDF Soft Copy: renders the current view to an A4 PDF and prompts where to save it
 ipcMain.handle('save-pdf', async (_event, options = {}) => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
   try {
@@ -278,6 +324,7 @@ ipcMain.handle('save-pdf', async (_event, options = {}) => {
   }
 });
 
+// Toggles the desktop application window between fullscreen and normal windowed mode
 ipcMain.handle('toggle-fullscreen', () => {
   if (!mainWindow) return false;
   const isFullScreen = mainWindow.isFullScreen();
@@ -285,7 +332,7 @@ ipcMain.handle('toggle-fullscreen', () => {
   return !isFullScreen;
 });
 
-// Native Save Dialog for Database Backup
+// Native Save Dialog for Database Backup: writes an exported JSON database snapshot to a user-chosen file
 ipcMain.handle('save-backup-file', async (event, { filename, content }) => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
   try {
@@ -305,7 +352,7 @@ ipcMain.handle('save-backup-file', async (event, { filename, content }) => {
   }
 });
 
-// Native Open Dialog for Database Restore
+// Native Open Dialog for Database Restore: prompts the user to select a JSON backup file and returns its contents
 ipcMain.handle('open-backup-file', async () => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
   try {
@@ -326,7 +373,7 @@ ipcMain.handle('open-backup-file', async () => {
   }
 });
 
-// Select & persist External Off-Disk Backup Mirror folder
+// Reads the previously configured external off-disk backup mirror folder (e.g., USB drive or cloud sync folder)
 ipcMain.handle('get-backup-mirror-dir', async () => {
   try {
     const cfgPath = path.join(appDataDir, 'backup_mirror_config.json');
@@ -338,6 +385,7 @@ ipcMain.handle('get-backup-mirror-dir', async () => {
   return null;
 });
 
+// Opens a native folder picker to select an external backup mirror directory and saves it in backup_mirror_config.json
 ipcMain.handle('select-backup-mirror-dir', async () => {
   if (!mainWindow) return { success: false, error: 'No active application window' };
   try {
@@ -358,7 +406,8 @@ ipcMain.handle('select-backup-mirror-dir', async () => {
   }
 });
 
-// Hardware Barcode Scanner & USB HID Detection (Optional Fallback)
+// Hardware Barcode Scanner & USB HID Detection (Optional Fallback):
+// Inspects connected USB HID devices for POS barcode scanner usage pages or known scanner manufacturers
 ipcMain.handle('get-connected-scanners', async () => {
   try {
     const HID = require('node-hid');
@@ -378,7 +427,8 @@ ipcMain.handle('get-connected-scanners', async () => {
   }
 });
 
-// Native Audit Log IPC Handler (Desktop SQLite direct query fallback)
+// Native Audit Log IPC Handler (Desktop SQLite direct query fallback):
+// Reads recent audit entries straight from pos_database.db (clamped to 1–500 rows) when HTTP access is unavailable
 ipcMain.handle('get-audit-logs', async (_event, options = {}) => {
   try {
     const dbPath = path.join(appDataDir, 'pos_database.db');
@@ -395,11 +445,16 @@ ipcMain.handle('get-audit-logs', async (_event, options = {}) => {
   }
 });
 
-// App lifecycle
+// =====================================================================
+// Application Lifecycle Hooks
+// =====================================================================
+
+// Once Electron finishes initializing, boot the backend server and open the POS window
 app.whenReady().then(() => {
   startBackendServer();
   createWindow();
 
+  // On macOS, recreate the window when clicking the Dock icon if no windows are open
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
@@ -407,6 +462,7 @@ app.whenReady().then(() => {
   });
 });
 
+// Clean up any spawned backend child process when all windows close, and quit on Windows/Linux
 app.on('window-all-closed', () => {
   if (serverProcess) {
     serverProcess.kill();
@@ -416,6 +472,7 @@ app.on('window-all-closed', () => {
   }
 });
 
+// Ensure any spawned backend child process is terminated before the desktop app exits
 app.on('before-quit', () => {
   if (serverProcess) {
     serverProcess.kill();

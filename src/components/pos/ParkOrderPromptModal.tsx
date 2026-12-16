@@ -1,13 +1,20 @@
+/**
+ * ParkOrderPromptModal.tsx
+ * Confirmation dialog used by cashiers to place the active checkout basket on hold
+ * with a customer reference label and standardized hold reason so the next customer can be served.
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Clock, PauseCircle, X, AlertCircle, Sparkles } from 'lucide-react';
 
+/** Props controlling open state, dismissal, and optional post-park callback. */
 interface ParkOrderPromptModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
 }
 
+/** Standard operational hold reasons shown in the quick-select dropdown. */
 const COMMON_HOLD_REASONS = [
   'Awaiting bank transfer credit alert / confirmation',
   'Customer stepped away to withdraw cash at ATM',
@@ -17,15 +24,21 @@ const COMMON_HOLD_REASONS = [
   'General walk-in queue hold',
 ];
 
+/**
+ * Captures an identifying label and hold reason before moving the active cart
+ * into the held/parked orders queue via PosContext.
+ */
 export const ParkOrderPromptModal: React.FC<ParkOrderPromptModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
 }) => {
+  // Active cart, customer, and order context data
   const { parkActiveOrder, activeOrders, activeOrderId, cart, cartFinalTotal, customers, selectedCustomerId } = usePos();
   const currentOrder = activeOrders.find(o => o.id === activeOrderId);
   const currentCustomer = customers.find(c => c.customer_id === selectedCustomerId);
 
+  // Hold form state: selected reason, editable customer/order reference label, and error banner
   const [reason, setReason] = useState<string>(COMMON_HOLD_REASONS[0]);
   const [customLabel, setCustomLabel] = useState<string>(() => {
     if (currentCustomer && currentCustomer.customer_id !== 'Walk-in') {
@@ -37,6 +50,7 @@ export const ParkOrderPromptModal: React.FC<ParkOrderPromptModalProps> = ({
 
   if (!isOpen) return null;
 
+  // Validates the basket is non-empty and parks the active order in the held queue
   const handleConfirmPark = () => {
     setErrorMsg(null);
     if (cart.length === 0) {
@@ -76,7 +90,9 @@ export const ParkOrderPromptModal: React.FC<ParkOrderPromptModalProps> = ({
           </button>
         </div>
 
+        {/* Modal Form Body */}
         <div className="p-6 space-y-4">
+          {/* Validation Error Banner */}
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
@@ -128,6 +144,7 @@ export const ParkOrderPromptModal: React.FC<ParkOrderPromptModalProps> = ({
             </select>
           </div>
 
+          {/* Queue Behavior Helper Notice */}
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
             Once parked, this order moves to your <strong>Held / Parked Queue</strong>. The register clears so you can immediately attend to the next waiting customer.
           </div>

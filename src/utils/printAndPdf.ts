@@ -1,3 +1,10 @@
+/**
+ * Document printing and PDF export helpers for SmartSales POS.
+ * Coordinates temporary <body> CSS classes with @media print isolation rules in index.css
+ * to print clean multi-page reports or generate PDF files via Electron's printToPDF bridge.
+ */
+
+// Body classes corresponding to printable report containers defined in src/index.css
 const ALL_PRINT_BODY_CLASSES = [
   'printing-report',
   'printing-profitability-matrix',
@@ -10,6 +17,7 @@ const ALL_PRINT_BODY_CLASSES = [
   'printing-inventory-expired',
 ];
 
+// Remove any stale print mode classes from document.body before activating a new print target
 function clearPrintClasses() {
   ALL_PRINT_BODY_CLASSES.forEach((cls) => document.body.classList.remove(cls));
 }

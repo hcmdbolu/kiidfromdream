@@ -1,8 +1,13 @@
-// Web Audio API Synthesizer for POS Barcode Scanner & Alerts
-// Works purely in-browser without needing external MP3/WAV files
+/**
+ * Web Audio API sound synthesizer for SmartSales POS barcode scanner alerts.
+ * Generates confirmation chimes and error buzzes directly in the browser
+ * without relying on external MP3 or WAV audio files.
+ */
 
+// Lazily initialized singleton AudioContext shared across all synthesized POS chimes
 let audioCtx: AudioContext | null = null;
 
+// Return the active Web Audio context, initializing or resuming it after browser autoplay suspension
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   try {

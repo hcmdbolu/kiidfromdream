@@ -1,26 +1,42 @@
+/**
+ * RefundVoucherModal.tsx
+ * Printable thermal refund voucher modal for SmartSales POS.
+ * Displays an official full or partial return slip with business branding,
+ * voucher and original transaction references, returned line items, disbursement
+ * channel details, customer/manager signature lines, and a thermal barcode stamp.
+ */
 import React from 'react';
 import { RefundRecord } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { Printer, X, RotateCcw, ShieldCheck } from 'lucide-react';
 
+/** Props for rendering a printable refund voucher for a completed refund record. */
 interface RefundVoucherModalProps {
   refund: RefundRecord | null;
   onClose: () => void;
 }
 
+/**
+ * Displays a print-formatted thermal refund voucher modal (58mm or 80mm width)
+ * with modal controls automatically hidden during printing via `print:hidden`.
+ */
 export const RefundVoucherModal: React.FC<RefundVoucherModalProps> = ({ refund, onClose }) => {
   const { customers, employees, receiptSettings } = usePos();
 
+  // Do not render if no refund record is provided
   if (!refund) return null;
 
+  // Resolve display names for the customer, processing staff member, and authorizing manager
   const customer = customers.find(c => c.customer_id === refund.customer_id);
   const cashier = employees.find(e => e.staff_id === refund.staff_id);
   const authorizer = employees.find(e => e.staff_id === refund.authorized_by);
 
+  // Trigger standard browser/Electron print dialog for the voucher
   const handlePrint = () => {
     window.print();
   };
 
+  // Normalize multi-item batch refunds and legacy single-item refund records into one uniform list
   const items = Array.isArray(refund.items) && refund.items.length > 0
     ? refund.items
     : [{

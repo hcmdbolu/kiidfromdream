@@ -1,14 +1,24 @@
+/**
+ * StockTransferModal — Internal Stock Movement Authorization Modal (SmartSales POS)
+ *
+ * Allows authorized staff to transfer product stock between internal storage zones
+ * (warehouse rooms, backroom restock areas, prep stations, and front display shelves).
+ * Validates transfer quantities and distinct source/destination locations, then records
+ * the transfer via PosContext with automatic audit-trail logging.
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
 import { ArrowLeftRight, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 
+/** Props accepted by the StockTransferModal component. */
 interface StockTransferModalProps {
   isOpen: boolean;
   onClose: () => void;
   preselectedProduct?: Product;
 }
 
+// Predefined internal warehouse, backroom, and sales-floor storage locations
 const STORAGE_LOCATIONS = [
   'Main Warehouse Storage A',
   'Front Store Display Shelf 1',
@@ -18,6 +28,9 @@ const STORAGE_LOCATIONS = [
   'Retail Prep Station',
 ];
 
+/**
+ * Modal form for authorizing and executing internal stock transfers between locations.
+ */
 export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   isOpen,
   onClose,
@@ -25,6 +38,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 }) => {
   const { products, performStockTransfer, activeStaff } = usePos();
 
+  // Transfer form inputs and status feedback state
   const [selectedSn, setSelectedSn] = useState<string>(
     preselectedProduct?.item_sn || products[0]?.item_sn || ''
   );
@@ -35,10 +49,16 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // Do not render modal markup while closed
   if (!isOpen) return null;
 
+  // Resolve the currently selected product record (falling back to the first catalog item)
   const currentProduct = products.find(p => p.item_sn === selectedSn) || products[0];
 
+  /**
+   * Validates transfer inputs (product, positive quantity, distinct locations),
+   * commits the internal stock movement, and auto-closes the modal after confirmation.
+   */
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -101,7 +121,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
           </button>
         </div>
 
+        {/* Transfer Details Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {/* Validation & Confirmation Feedback Banners */}
           {error && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center space-x-2 text-xs text-rose-800">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
@@ -196,6 +218,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
             />
           </div>
 
+          {/* Authorizing Staff & Audit Trail Notice */}
           <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200 flex items-center justify-between">
             <span>Authorizing Manager: <strong className="text-slate-800">{activeStaff.staff_name}</strong> ({activeStaff.role})</span>
             <span className="font-mono text-purple-600 font-semibold">Auto-Logged to Audit</span>

@@ -1,3 +1,11 @@
+/**
+ * FactoryResetModal.tsx
+ *
+ * Super Admin-only danger-zone modal that irreversibly wipes all operational
+ * and transactional POS data (sales, inventory, customers, staff, audit logs,
+ * and local cache) to prepare a clean production launch while retaining the
+ * Super Admin account and hardware/bank terminal settings.
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -16,19 +24,26 @@ import {
   Flame
 } from 'lucide-react';
 
+/** Props for controlling modal visibility, dismissal, and post-reset notification. */
 interface FactoryResetModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
 }
 
+/**
+ * Confirmation modal requiring both the exact "RESET" keyword and the
+ * Super Administrator's password/PIN before invoking `factoryDataReset`.
+ */
 export const FactoryResetModal: React.FC<FactoryResetModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
 }) => {
+  // Access current operator role and factory reset action from POS context
   const { activeStaff, factoryDataReset } = usePos();
 
+  // Confirmation inputs and reset execution status state
   const [keywordInput, setKeywordInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -36,13 +51,16 @@ export const FactoryResetModal: React.FC<FactoryResetModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
 
+  // Render nothing when modal is closed
   if (!isOpen) return null;
 
+  // Derived authorization and form validation flags
   const isSuperAdmin = activeStaff.role === 'Super Admin';
   const isKeywordValid = keywordInput.trim() === 'RESET';
   const isPinEntered = pinInput.trim().length >= 4;
   const canSubmit = isSuperAdmin && isKeywordValid && isPinEntered && !isProcessing;
 
+  // Submit handler that authenticates the Super Admin PIN and triggers the full system wipe
   const handleExecuteReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
@@ -65,6 +83,7 @@ export const FactoryResetModal: React.FC<FactoryResetModalProps> = ({
     }
   };
 
+  // Reset local form inputs and close modal (disabled while wipe is in progress)
   const handleClose = () => {
     if (isProcessing) return;
     setKeywordInput('');

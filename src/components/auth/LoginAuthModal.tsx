@@ -1,3 +1,15 @@
+/**
+ * LoginAuthModal.tsx
+ *
+ * Unified authentication screen and overlay modal supporting three flows:
+ * - LOGIN: Full-screen initial application sign-in.
+ * - SWITCH: In-session operator switching overlay.
+ * - LOCK: Fast terminal lock-screen resume for the currently active operator.
+ *
+ * Supports both Cashier Quick-PIN entry (touchscreen numpad + physical keyboard
+ * shortcuts with auto-submit at 4 digits) and Manager/Admin username/password
+ * authentication, with brute-force lockout countdown and remembered username.
+ */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -17,17 +29,23 @@ import {
   LogOut
 } from 'lucide-react';
 
+/** Props controlling modal visibility, dismissal callback, and authentication flow mode. */
 interface LoginAuthModalProps {
   isOpen: boolean;
   onClose?: () => void;
   mode?: 'LOGIN' | 'SWITCH' | 'LOCK';
 }
 
+/**
+ * Renders either the standalone sign-in page, an operator-switch modal, or the
+ * quick-PIN lock screen depending on authentication state and `mode`.
+ */
 export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
   isOpen,
   onClose,
   mode = 'LOGIN',
 }) => {
+  // Pull auth action, session state, store branding, and sync status from POS context
   const { 
     login, 
     isAuthenticated,
@@ -49,19 +67,19 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
   const [pinDigits, setPinDigits] = useState<string>('');
   const pinInputRef = useRef<HTMLInputElement>(null);
 
-  // Status & Feedback States
+  // Status & Feedback States (error banner, async submit spinner, shake animation, help card)
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [shake, setShake] = useState<boolean>(false);
   const [showHelpNotice, setShowHelpNotice] = useState<boolean>(false);
   
-  // Brute-force lockout countdown state (seconds)
+  // Brute-force lockout countdown state (seconds remaining before retry is allowed)
   const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
 
-  // Switch operator view inside Lock screen
+  // Allows switching from the single-operator Lock screen to full operator/manager login
   const [overrideLockScreen, setOverrideLockScreen] = useState<boolean>(false);
 
-  // Sync remembered username on mount/open
+  // Reset transient inputs and restore any remembered username from localStorage whenever the modal opens
   useEffect(() => {
     if (isOpen) {
       setError(null);
@@ -87,7 +105,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     }
   }, [isOpen, mode]);
 
-  // Lockout countdown timer
+  // Tick down the brute-force lockout timer once per second and clear the lockout error when it expires
   useEffect(() => {
     if (lockoutSeconds <= 0) return;
     const interval = setInterval(() => {
@@ -102,20 +120,20 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     return () => clearInterval(interval);
   }, [lockoutSeconds]);
 
-  // Trigger tactile shake animation on error
+  // Trigger a short tactile shake animation on the card when validation or login fails
   const triggerShake = useCallback(() => {
     setShake(true);
     setTimeout(() => setShake(false), 500);
   }, []);
 
-  // Format lockout timer for display (MM:SS)
+  // Format remaining security lockout seconds as MM:SS for the countdown banner
   const formatLockoutTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // Submit Handler for Alphanumeric Sign-In (Manager / Admin)
+  // Validate and submit Manager/Admin username + password sign-in, updating remembered username preference
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (lockoutSeconds > 0) return;
@@ -138,12 +156,14 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
 
     setIsLoading(true);
 
+    // Persist or clear the remembered username in localStorage before authenticating
     if (rememberMe) {
       localStorage.setItem('smartsales_saved_username', cleanUser);
     } else {
       localStorage.removeItem('smartsales_saved_username');
     }
 
+    // Call PosContext login handler and apply brute-force lockout if reported
     const res = await login(cleanUser, cleanPass);
     setIsLoading(false);
 
@@ -162,7 +182,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     }
   };
 
-  // Submit Handler for Cashier Quick-PIN
+  // Validate and submit 4-digit Cashier Quick-PIN (locks to activeStaff on lock screen unless overridden)
   const handlePinSubmit = async (pinValue?: string) => {
     if (lockoutSeconds > 0) return;
 
@@ -200,7 +220,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     }
   };
 
-  // Handle Touch Numpad Key Press
+  // Handle touchscreen numpad button presses (digits, CLEAR, BACK) and auto-submit on the 4th digit
   const handleNumpadPress = (digit: string) => {
     if (lockoutSeconds > 0 || isLoading) return;
     setError(null);
@@ -221,7 +241,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     }
   };
 
-  // Keyboard navigation for Cashier Quick-PIN Mode
+  // Global keyboard listener enabling physical numpad/keyboard entry in Quick-PIN mode
   useEffect(() => {
     if (!isOpen || activeTab !== 'PIN' || lockoutSeconds > 0) return;
 
@@ -252,8 +272,10 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, activeTab, pinDigits, lockoutSeconds, isLoading]);
 
+  // Render nothing while the modal is hidden
   if (!isOpen) return null;
 
+  // Derived display flags and store branding metadata for standalone vs overlay rendering
   const isStandalone = !isAuthenticated || mode === 'LOGIN';
   const isLockScreen = mode === 'LOCK' && !overrideLockScreen;
   const storeName = receiptSettings?.business_name || 'SMARTSALES LTD';

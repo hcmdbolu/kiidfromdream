@@ -1,14 +1,25 @@
+/**
+ * CategoryManagementModal — Product Category CRUD Modal (SmartSales POS)
+ *
+ * Provides inventory managers and supervisors with an interface to search, create,
+ * rename (with automatic cascading updates across existing products), and delete
+ * item classification categories. Displays live assigned-product counts per category.
+ */
 import React, { useState } from 'react';
 import { Tag, Plus, Edit2, Trash2, X, Check, AlertCircle, Layers, Search, AlertTriangle } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 import { ProductCategoryItem } from '../../types';
 
+/** Props accepted by the CategoryManagementModal component. */
 interface CategoryManagementModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCategoryCreated?: (categoryName: string) => void;
 }
 
+/**
+ * Modal dialog for creating, searching, inline-editing, and deleting product categories.
+ */
 export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = ({
   isOpen,
   onClose,
@@ -16,6 +27,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
 }) => {
   const { categories, addCategory, updateCategory, deleteCategory, products } = usePos();
 
+  // Search filter, new-category creation inputs, inline row edit state, and alert banners
   const [search, setSearch] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
@@ -25,19 +37,24 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // Do not render modal markup while closed
   if (!isOpen) return null;
 
-  // Filtered categories
+  // Filter categories case-insensitively by name or optional description
   const filteredCategories = categories.filter(c => 
     c.name.toLowerCase().includes(search.toLowerCase()) ||
     (c.description && c.description.toLowerCase().includes(search.toLowerCase()))
   );
 
-  // Count products per category
+  // Count how many catalog products currently belong to a given category name
   const getProductCount = (categoryName: string) => {
     return products.filter(p => p.product_category?.toLowerCase() === categoryName.toLowerCase()).length;
   };
 
+  /**
+   * Validates uniqueness and creates a new product category, notifying the parent
+   * via onCategoryCreated so callers can auto-select the newly added category.
+   */
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -69,6 +86,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
     }
   };
 
+  /** Enters inline edit mode for the chosen category row. */
   const startEdit = (cat: ProductCategoryItem) => {
     setEditingId(cat.id);
     setEditName(cat.name);
@@ -76,6 +94,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
     setError(null);
   };
 
+  /** Exits inline edit mode and clears temporary edit inputs. */
   const cancelEdit = () => {
     setEditingId(null);
     setEditName('');
@@ -83,6 +102,10 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
     setError(null);
   };
 
+  /**
+   * Validates the edited category name against duplicates and commits the rename,
+   * which cascades to all products assigned to the category.
+   */
   const handleSaveEdit = async (cat: ProductCategoryItem) => {
     setError(null);
     const trimmed = editName.trim();
@@ -107,6 +130,10 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
     }
   };
 
+  /**
+   * Confirms deletion with the user (warning if products are currently assigned)
+   * and removes the category record.
+   */
   const handleDelete = async (cat: ProductCategoryItem) => {
     setError(null);
     const count = getProductCount(cat.name);
@@ -254,6 +281,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
                     const isEditing = editingId === cat.id;
                     const count = getProductCount(cat.name);
 
+                    // Inline-editing row for renaming a category or updating its description
                     if (isEditing) {
                       return (
                         <tr key={cat.id} className="bg-amber-50/70">
@@ -303,6 +331,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
                       );
                     }
 
+                    // Standard read-only category row with product count and edit/delete actions
                     return (
                       <tr key={cat.id} className="hover:bg-slate-50 transition-colors">
                         <td className="py-2.5 px-3 font-semibold text-slate-900">
@@ -349,6 +378,7 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
             </table>
           </div>
 
+          {/* Cascade Rename Info Notice */}
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-start space-x-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div>

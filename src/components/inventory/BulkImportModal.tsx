@@ -1,3 +1,14 @@
+/**
+ * BulkImportModal — Multi-Step Inventory CSV / Excel Import Wizard (SmartSales POS)
+ *
+ * Guides authorized staff through a 4-step workflow to mass-import catalog SKUs:
+ *   1. Upload a CSV/Excel spreadsheet (.csv, .txt, .xlsx, .xls) or paste raw CSV text
+ *   2. Auto-detect and review/override source-to-target column mappings
+ *   3. Validate rows, normalize categories/units/decimals, and inspect KPI totals
+ *   4. Commit valid items in batch via PosContext and display an import summary
+ *
+ * Also exports the standalone `parseCSV` utility used by spreadsheet parsing helpers.
+ */
 import React, { useState, useRef, useMemo, ChangeEvent, DragEvent } from 'react';
 import { usePos } from '../../context/PosContext';
 import { parseSpreadsheetFile } from '../../utils/spreadsheet';
@@ -21,13 +32,14 @@ import {
   CheckCheck
 } from 'lucide-react';
 
+/** Props accepted by the BulkImportModal component. */
 interface BulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (count: number) => void;
 }
 
-// Available standard target fields for mapping
+/** Schema descriptor for a target product field exposed during column mapping. */
 export interface TargetField {
   key: string;
   label: string;
@@ -36,6 +48,7 @@ export interface TargetField {
   defaultFallback?: any;
 }
 
+// Ordered list of catalog attributes that incoming spreadsheet columns can map to
 const TARGET_FIELDS: TargetField[] = [
   { key: 'item_name', label: 'Product Name', required: true, description: 'Product title (e.g., Basmati Rice 5kg, Milk 1L)' },
   { key: 'product_category', label: 'Category', required: true, description: 'General, Groceries, Beverages, Food & Snacks, Perishables, Frozen Goods, etc.' },
@@ -49,6 +62,7 @@ const TARGET_FIELDS: TargetField[] = [
   { key: 'barcode', label: 'Barcode / EAN / UPC', required: false, description: 'Product barcode or EAN/UPC for handheld scanners' },
 ];
 
+// Starter CSV template used both for downloadable templates and the one-click sample batch demo
 const SAMPLE_CSV_DATA = `Product Name,Category,Unit Price (NGN),Initial Stock,Measurement Type,Wholesale Cost (NGN),Reorder Level,Expiry Date,Supplier ID
 Basmati Rice (5kg),Groceries,12500,50,BAG,9500,10,2026-12-31,SUP-00001
 Full Cream Milk (1L),Beverages,2200,120,PIECES,1700,25,2026-11-25,SUP-00001
@@ -73,7 +87,11 @@ const CATEGORY_IMAGES: Partial<Record<ProductCategory, string>> = {
   'Home & Living': '/placeholder-product.svg',
 };
 
-// Robust CSV parser supporting quotes, commas within quotes, CRLF/LF
+/**
+ * Parses a raw CSV string into a header row and array of data rows.
+ * Handles UTF-8 BOM stripping, quoted fields containing commas, escaped double quotes (""),
+ * both CRLF and LF line endings, and drops completely blank rows.
+ */
 export function parseCSV(text: string): { headers: string[]; rows: string[][] } {
   const cleanText = text.replace(/^\uFEFF/, '').trim();
   if (!cleanText) return { headers: [], rows: [] };
@@ -83,6 +101,7 @@ export function parseCSV(text: string): { headers: string[]; rows: string[][] } 
   let currentField = '';
   let inQuotes = false;
 
+  // Character-by-character state machine to respect quoted delimiters and line breaks
   for (let i = 0; i < cleanText.length; i++) {
     const char = cleanText[i];
     const nextChar = cleanText[i + 1];
@@ -122,13 +141,17 @@ export function parseCSV(text: string): { headers: string[]; rows: string[][] } 
 
   if (lines.length === 0) return { headers: [], rows: [] };
 
+  // Treat the first non-empty line as headers and discard blank trailing rows
   const headers = (lines[0] as unknown as string[]).map(h => h.trim());
   const rows = (lines.slice(1) as unknown as string[][]).filter(r => r.some(col => col.trim().length > 0));
 
   return { headers, rows };
 }
 
-// Normalizer for Product Category
+/**
+ * Maps arbitrary category text from an imported sheet to a canonical ProductCategory
+ * using keyword matching, defaulting to 'General' when unrecognized.
+ */
 function normalizeCategory(raw: string): ProductCategory {
   const s = raw.toLowerCase().trim();
   if (s.includes('grocer') || s.includes('rice') || s.includes('cereal') || s.includes('noodle')) return 'Groceries';
@@ -146,7 +169,10 @@ function normalizeCategory(raw: string): ProductCategory {
   return 'General';
 }
 
-// Normalizer for Measurement Unit
+/**
+ * Normalizes unit-of-measure abbreviations and plurals (e.g., KGS, PIECES, CTN, LTR)
+ * into a standard ProductUnit, defaulting to 'PCS' when unrecognized.
+ */
 function normalizeMeasureUnit(raw: string): ProductUnit {
   const s = raw.toUpperCase().trim();
   if (s === 'KG' || s === 'KGS' || s === 'KILOGRAM' || s === 'KILOGRAMS') return 'KG';
@@ -162,7 +188,10 @@ function normalizeMeasureUnit(raw: string): ProductUnit {
   return 'PCS';
 }
 
-// Clean numeric strings (removes ₦, $, commas)
+/**
+ * Extracts a floating-point number from formatted spreadsheet strings by stripping
+ * currency symbols (₦, $), commas, and spaces; returns `fallback` if unparseable.
+ */
 function parseNumeric(val: any, fallback = 0): number {
   if (typeof val === 'number') return isNaN(val) ? fallback : val;
   if (!val) return fallback;
@@ -171,6 +200,9 @@ function parseNumeric(val: any, fallback = 0): number {
   return isNaN(parsed) ? fallback : parsed;
 }
 
+/**
+ * Four-step modal wizard for bulk-importing inventory products from CSV or Excel files.
+ */
 export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const { suppliers, bulkAddProducts, products } = usePos();
   
@@ -226,7 +258,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     processRawCSV(SAMPLE_CSV_DATA, 'demo_sample_products.csv');
   };
 
-  // Process raw CSV string
+  /**
+   * Parses raw CSV text (or accepts pre-parsed Excel sheet rows), verifies headers and
+   * data exist, populates auto-detected column mappings, and advances to the mapping step.
+   */
   const processRawCSV = (text: string, sourceName: string, preParsed?: { headers: string[]; rows: string[][] }) => {
     setUploadError(null);
     try {
@@ -262,7 +297,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     }
   };
 
-  // Smart auto-detection of column headers
+  /**
+   * Matches normalized spreadsheet column headers against known field aliases to suggest
+   * initial mappings for each catalog target field.
+   */
   const autoDetectHeader = (targetKey: string, availableHeaders: string[]): string | null => {
     const lowerHeaders = availableHeaders.map(h => ({ raw: h, norm: h.toLowerCase().replace(/[^a-z0-9]/g, '') }));
 
@@ -319,6 +357,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     }
   };
 
+  /**
+   * Validates the chosen spreadsheet file extension (.csv, .txt, .xlsx, .xls),
+   * parses it via parseSpreadsheetFile, and forwards the result to the mapping step.
+   */
   const handleFileSelected = async (file: File) => {
     const lower = file.name.toLowerCase();
     if (!lower.endsWith('.csv') && !lower.endsWith('.txt') && !lower.endsWith('.xlsx') && !lower.endsWith('.xls')) {
@@ -342,7 +384,11 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     }));
   };
 
-  // Move from Mapping step to Preview step with validation
+  /**
+   * Enforces required column mappings, transforms each CSV row into a normalized Product
+   * payload (applying fallbacks for wholesale cost, reorder level, expiry date, and supplier),
+   * collects per-row validation errors, and transitions to the Preview step.
+   */
   const handleProceedToPreview = () => {
     // Check required fields
     const missingRequired = TARGET_FIELDS.filter(tf => tf.required && (!fieldMappings[tf.key] || fieldMappings[tf.key] === '__none__'));
@@ -507,11 +553,13 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     setImportedCount(0);
   };
 
+  // Resets all wizard state and closes the modal
   const handleClose = () => {
     handleReset();
     onClose();
   };
 
+  // Do not render modal markup while closed
   if (!isOpen) return null;
 
   return (

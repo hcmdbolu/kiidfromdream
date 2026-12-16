@@ -1,20 +1,35 @@
+/**
+ * ConfigureDiscountPinModal.tsx
+ * Management security modal for rotating the store-wide 4-digit Discount Authorization PIN
+ * and configuring anti-stacking rules, maximum discount percentage caps, and cost-floor protection.
+ */
 import React, { useState } from 'react';
 import { KeyRound, ShieldCheck, X, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 
+/** Props controlling visibility and dismissal of the discount security configuration modal. */
 interface ConfigureDiscountPinModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+/**
+ * Lets authorized managers update discount profit-protection rules and optionally rotate
+ * the shared cashier Store Discount PIN after authenticating with their personal login PIN.
+ */
 export const ConfigureDiscountPinModal: React.FC<ConfigureDiscountPinModalProps> = ({
   isOpen,
   onClose,
 }) => {
+  // POS context actions and current store discount security configuration
   const { updateDiscountPin, activeStaff, discountSecurityConfig } = usePos();
+
+  // Authentication and optional Store Discount PIN rotation inputs
   const [managerLoginPin, setManagerLoginPin] = useState('');
   const [newDiscountPin, setNewDiscountPin] = useState('');
   const [confirmDiscountPin, setConfirmDiscountPin] = useState('');
+
+  // Store-wide anti-stacking and margin protection policy controls
   const [stackingPolicy, setStackingPolicy] = useState<'BEST_DISCOUNT' | 'CONTROLLED_STACKING'>(
     discountSecurityConfig.stacking_policy || 'BEST_DISCOUNT'
   );
@@ -22,11 +37,17 @@ export const ConfigureDiscountPinModal: React.FC<ConfigureDiscountPinModalProps>
   const [enforceCostFloor, setEnforceCostFloor] = useState<boolean>(
     discountSecurityConfig.enforce_cost_floor !== false
   );
+
+  // Submission status banners
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
+  /**
+   * Validates manager login PIN and optional new 4-digit discount PIN, persists updated
+   * policies through PosContext, and auto-closes the modal after showing confirmation.
+   */
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -102,6 +123,7 @@ export const ConfigureDiscountPinModal: React.FC<ConfigureDiscountPinModalProps>
 
         {/* Form Body */}
         <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto flex-1">
+          {/* Policy Overview Banner */}
           <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 space-y-1">
             <div className="font-bold flex items-center space-x-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -112,6 +134,7 @@ export const ConfigureDiscountPinModal: React.FC<ConfigureDiscountPinModalProps>
             </p>
           </div>
 
+          {/* Validation Error & Success Feedback Banners */}
           {error && (
             <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -259,6 +282,7 @@ export const ConfigureDiscountPinModal: React.FC<ConfigureDiscountPinModalProps>
             </div>
           </div>
 
+          {/* Modal Footer Action Buttons */}
           <div className="flex space-x-2 pt-2">
             <button
               type="button"

@@ -1,3 +1,15 @@
+/**
+ * CycleCountManager — Full-Page Cycle Count & Stock Discrepancy Audit Workspace (SmartSales POS)
+ *
+ * Provides three operational views for scheduled physical inventory audits:
+ *   1. Discrepancy Report & Audit Ledger: schedule-filtered (Daily, Yesterday, Weekly,
+ *      Monthly, Quarterly Q1–Q4, Custom Range, All Time) variance ledger with KPI summary
+ *      cards, grand totals, Excel export, A4 landscape PDF/print, and individual slips.
+ *   2. Batch Stocktake Sheet: multi-SKU physical count entry table with live per-row
+ *      and aggregate shortage/surplus cost previews plus printable blank worksheets.
+ *   3. Single Item Audit Form: focused single-product scale/count audit with immediate
+ *      SQLite reconciliation and slip printing.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { CycleCountRecord } from '../../types';
@@ -26,9 +38,13 @@ import {
   Layers,
 } from 'lucide-react';
 
+/** Supported reporting period windows for filtering the discrepancy ledger. */
 type ScheduleRange = 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'all';
+
+/** Filter modes for narrowing cycle count rows by variance direction or reconciliation state. */
 type VarianceFilter = 'DISCREPANCY' | 'SHORTAGE' | 'SURPLUS' | 'MATCH' | 'RECONCILED' | 'ALL';
 
+/** Formats a Date instance into a local YYYY-MM-DD key for lexical date comparisons and filenames. */
 const formatLocalDateKey = (d: Date = new Date()): string => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -36,16 +52,22 @@ const formatLocalDateKey = (d: Date = new Date()): string => {
   return `${y}-${m}-${day}`;
 };
 
+/**
+ * Extracts a normalized YYYY-MM-DD date key from ISO timestamps, slash-separated dates
+ * (DD/MM/YYYY or MM/DD/YYYY), or general JS-parseable date strings.
+ */
 const extractDateKey = (dateTimeStr?: string | null): string => {
   if (!dateTimeStr || typeof dateTimeStr !== 'string') return '';
   const trimmed = dateTimeStr.trim();
   if (!trimmed) return '';
 
+  // Fast path for ISO-like leading YYYY-MM-DD dates
   const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
 
+  // Handle slash-formatted dates (treat first segment > 12 as DD/MM/YYYY)
   const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
   if (slashMatch) {
     const p1 = parseInt(slashMatch[1], 10);
@@ -55,6 +77,7 @@ const extractDateKey = (dateTimeStr?: string | null): string => {
     return `${y}-${String(p1).padStart(2, '0')}-${String(p2).padStart(2, '0')}`;
   }
 
+  // Fallback to native Date parsing
   try {
     const parsed = new Date(trimmed);
     if (!isNaN(parsed.getTime())) return formatLocalDateKey(parsed);
@@ -62,8 +85,12 @@ const extractDateKey = (dateTimeStr?: string | null): string => {
   return trimmed.split(/[\s,T]+/)[0] || '';
 };
 
+/** Rounds stock quantities to 3 decimal places to prevent floating-point drift on fractional UOMs. */
 const roundQty = (val: number): number => Math.round((Number(val) || 0) * 1000) / 1000;
 
+/**
+ * Main workspace component managing discrepancy reporting, batch stocktakes, and single-item audits.
+ */
 export const CycleCountManager: React.FC = () => {
   const {
     products,
@@ -121,6 +148,7 @@ export const CycleCountManager: React.FC = () => {
     return map;
   }, [products]);
 
+  // Sorted unique product categories for the Batch Stocktake filter dropdown
   const categoriesList = useMemo(() => {
     const set = new Set<string>();
     products.forEach(p => set.add(p.product_category || 'General'));
@@ -196,6 +224,7 @@ export const CycleCountManager: React.FC = () => {
     return true;
   };
 
+  // Human-readable title for the active reporting period (used in badges, prints, and Excel totals)
   const scheduleRangeLabel = useMemo(() => {
     const today = new Date();
     const fmt = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -315,11 +344,13 @@ export const CycleCountManager: React.FC = () => {
     return products.find(p => p.item_sn === selectedSn) || singleFilteredProducts[0] || products[0];
   }, [products, selectedSn, singleFilteredProducts]);
 
+  // Live single-item variance and financial cost impact metrics
   const systemQty = roundQty(currentProduct?.quantity ?? 0);
   const discrepancy = roundQty((countedQty ?? 0) - systemQty);
   const costPrice = Number(currentProduct?.item_cost) || 0;
   const financialVariance = Math.round(discrepancy * costPrice);
 
+  /** Updates the selected audit SKU and pre-fills the physical count with its current system balance. */
   const handleProductSelect = (sn: string) => {
     setSelectedSn(sn);
     const prod = products.find(p => p.item_sn === sn);
@@ -328,6 +359,10 @@ export const CycleCountManager: React.FC = () => {
     }
   };
 
+  /**
+   * Validates permissions and count input, submits a single-item cycle count to PosContext,
+   * and saves the committed record for immediate reconciliation slip printing.
+   */
   const handleExecuteCount = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -387,6 +422,7 @@ export const CycleCountManager: React.FC = () => {
     });
   }, [products, batchSearch, batchCategory, batchOnlyEntered, batchInputs]);
 
+  // Aggregate live counts and shortage/surplus financial totals across all entered batch rows
   const batchSummary = useMemo(() => {
     let entered = 0;
     let discrepancies = 0;
@@ -416,6 +452,10 @@ export const CycleCountManager: React.FC = () => {
     };
   }, [batchInputs, productMap]);
 
+  /**
+   * Validates every non-empty batch count input, commits all entered items together via
+   * performBatchCycleCount, clears the sheet on success, and reports logged discrepancies.
+   */
   const handleCommitBatch = () => {
     setBatchFeedback(null);
     if (!canCycleCount) {
@@ -467,6 +507,7 @@ export const CycleCountManager: React.FC = () => {
   };
 
   // Print & Export Handlers
+  /** Stages an individual audit record into the hidden slip DOM and triggers print. */
   const handlePrintSlip = (rec: CycleCountRecord) => {
     setPrintingSlip(rec);
     setTimeout(() => {
@@ -474,10 +515,12 @@ export const CycleCountManager: React.FC = () => {
     }, 150);
   };
 
+  /** Prints the A4 Stock Count Discrepancy Report for the active period and filter. */
   const handlePrintDiscrepancyReport = () => {
     triggerPrintSection('printing-cycle-count-report');
   };
 
+  /** Generates and downloads a landscape A4 PDF of the active Discrepancy Report. */
   const handleDownloadDiscrepancyPdf = () => {
     const slug = scheduleRange === 'quarter' ? `Q${selectedQuarter}_${selectedQuarterYear}` : scheduleRange;
     void triggerDownloadPdf(
@@ -487,6 +530,7 @@ export const CycleCountManager: React.FC = () => {
     );
   };
 
+  /** Exports the filtered discrepancy ledger rows plus a trailing GRAND TOTALS row to Excel (.xlsx). */
   const handleExportDiscrepancyExcel = () => {
     const rows: Record<string, any>[] = filteredHistory.map(r => ({
       'Count Ref': r.count_id,
@@ -507,6 +551,7 @@ export const CycleCountManager: React.FC = () => {
       'Reason / Notes': r.reason || '',
     }));
 
+    // Append summary footer row matching the on-screen table grand totals
     rows.push({
       'Count Ref': 'GRAND TOTALS',
       'Date & Time': scheduleRangeLabel,
@@ -534,10 +579,12 @@ export const CycleCountManager: React.FC = () => {
     );
   };
 
+  /** Prints the blank A4 Physical Stocktake Count Worksheet for manual shelf counts. */
   const handlePrintBlankSheet = () => {
     triggerPrintSection('printing-stock-count-sheet');
   };
 
+  /** Downloads a landscape A4 PDF copy of the blank Physical Stocktake Count Worksheet. */
   const handleDownloadBlankSheetPdf = () => {
     void triggerDownloadPdf(
       'printing-stock-count-sheet',
@@ -1722,6 +1769,7 @@ export const CycleCountManager: React.FC = () => {
       {/* PRINTABLE REPORT 3: INDIVIDUAL RECONCILIATION SLIP                    */}
       {/* ===================================================================== */}
       {printingSlip && (() => {
+        // Resolve enriched cost/variance fields for legacy records missing saved valuation columns
         const enrichedSlip = enrichedCounts.find(c => c.count_id === printingSlip.count_id) || {
           ...printingSlip,
           unit_cost: printingSlip.unit_cost ?? (productMap.get(printingSlip.item_sn)?.item_cost || 0),

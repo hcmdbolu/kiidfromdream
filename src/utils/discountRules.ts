@@ -1,8 +1,15 @@
+/**
+ * Discount rule engine, margin protection, and discount PIN verification for SmartSales POS.
+ * Provides default management discount rules, cart qualification evaluation, wholesale cost-floor
+ * validation, stacking/cap resolution, and manager PIN authorization checks.
+ */
 import { CartItem, Customer, DiscountRule, DiscountSecurityConfig, Product } from '../types';
 import { hashPin, verifyPin } from './security';
 
+// Default initial Manager/Admin discount authorization PIN (salted and hashed before storage)
 export const DEFAULT_DISCOUNT_PIN = '8888';
 
+// Default store-wide discount policy enforcing best-single-discount selection, a 25% cap, and cost-floor protection
 export const DEFAULT_DISCOUNT_SECURITY_CONFIG: DiscountSecurityConfig = {
   id: 'DISCOUNT_SECURITY_CONFIG',
   discount_pin: hashPin(DEFAULT_DISCOUNT_PIN),
@@ -14,6 +21,7 @@ export const DEFAULT_DISCOUNT_SECURITY_CONFIG: DiscountSecurityConfig = {
   updated_by_staff_name: 'Store Manager',
 };
 
+// Built-in catalog of bulk, wholesale, loyalty, and manager clearance discount rules
 export const DEFAULT_MANAGEMENT_DISCOUNT_RULES: DiscountRule[] = [
   {
     rule_id: 'RULE_BULK_10KG',
@@ -81,6 +89,7 @@ export const DEFAULT_MANAGEMENT_DISCOUNT_RULES: DiscountRule[] = [
   },
 ];
 
+/** Outcome returned after checking a single discount rule against the active POS cart. */
 export interface RuleEvaluationResult {
   isQualified: boolean;
   qualifyingDetails: string;
@@ -221,6 +230,10 @@ export interface ProfitMarginValidationResult {
   warningMessage?: string;
 }
 
+/**
+ * Checks cart revenue after a proposed discount against total wholesale acquisition cost
+ * to prevent accidental below-cost sales without management override.
+ */
 export function validateProfitMargin(
   cart: CartItem[],
   proposedDiscount: number,

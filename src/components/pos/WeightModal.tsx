@@ -1,7 +1,14 @@
+/**
+ * WeightModal.tsx
+ * Scale measurement and decimal quantity override modal used at the POS register
+ * to weigh loose/perishable products with quick presets, micro-steppers, stock checks,
+ * and live line-total price recalculation.
+ */
 import React, { useState, useEffect } from 'react';
 import { Product } from '../../types';
 import { Scale, Check, X, Plus, Minus, AlertCircle } from 'lucide-react';
 
+/** Props specifying the product being weighed, its initial quantity, and confirmation callback. */
 interface WeightModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -10,6 +17,10 @@ interface WeightModalProps {
   onConfirm: (quantity: number) => void;
 }
 
+/**
+ * Prompts the cashier for an exact scale reading or decimal quantity, validating
+ * against available store stock before updating the POS cart.
+ */
 export const WeightModal: React.FC<WeightModalProps> = ({
   isOpen,
   onClose,
@@ -17,9 +28,11 @@ export const WeightModal: React.FC<WeightModalProps> = ({
   currentQuantity,
   onConfirm,
 }) => {
+  // Raw weight input string (supports partial decimal typing) and validation error state
   const [weightStr, setWeightStr] = useState<string>('1.0');
   const [error, setError] = useState<string | null>(null);
 
+  // Sync the input field with the item's current cart quantity whenever the modal opens
   useEffect(() => {
     if (isOpen && product) {
       setWeightStr(currentQuantity > 0 ? currentQuantity.toString() : '1.0');
@@ -29,11 +42,13 @@ export const WeightModal: React.FC<WeightModalProps> = ({
 
   if (!isOpen || !product) return null;
 
+  // Parsed numeric weight, live line total preview, and quick-select scale presets
   const currentWeightNum = parseFloat(weightStr) || 0;
   const calculatedTotal = Math.round(currentWeightNum * product.selling_price);
 
   const presets = [0.5, 0.75, 1.0, 1.2, 1.3, 1.5, 2.0, 2.5, 3.0, 5.0];
 
+  // Applies a one-tap weight preset while clamping to available inventory if exceeded
   const handlePresetClick = (presetVal: number) => {
     setError(null);
     if (presetVal > product.quantity) {
@@ -44,6 +59,7 @@ export const WeightModal: React.FC<WeightModalProps> = ({
     setWeightStr(presetVal.toString());
   };
 
+  // Increments or decrements the current scale reading by +/-0.1 or +/-0.5 within stock bounds
   const handleAdjust = (delta: number) => {
     setError(null);
     const newQty = Math.max(0.1, Math.round((currentWeightNum + delta) * 100) / 100);
@@ -55,6 +71,7 @@ export const WeightModal: React.FC<WeightModalProps> = ({
     setWeightStr(newQty.toString());
   };
 
+  // Validates the final measured weight against stock, rounds to 3 decimals, and commits it
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseFloat(weightStr);

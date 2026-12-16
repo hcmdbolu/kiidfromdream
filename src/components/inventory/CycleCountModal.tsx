@@ -1,3 +1,11 @@
+/**
+ * CycleCountModal — Quick Physical Stock Cycle Count & Audit Modal (SmartSales POS)
+ *
+ * Launched from Inventory Management to let supervisors and managers audit a single
+ * product against its system stock balance, preview real-time quantity and cost
+ * variance, optionally reconcile live SQLite stock, browse past cycle count history,
+ * and print a standalone Stock Reconciliation Slip.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product, CycleCountRecord } from '../../types';
@@ -18,12 +26,16 @@ import {
   FileText,
 } from 'lucide-react';
 
+/** Props accepted by the CycleCountModal component. */
 interface CycleCountModalProps {
   isOpen: boolean;
   onClose: () => void;
   preselectedProduct?: Product;
 }
 
+/**
+ * Two-tab modal for performing quick single-item physical stock audits and inspecting audit history.
+ */
 export const CycleCountModal: React.FC<CycleCountModalProps> = ({
   isOpen,
   onClose,
@@ -31,6 +43,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
 }) => {
   const { products, cycleCounts, performCycleCount, activeStaff, receiptSettings } = usePos();
 
+  // Active tab, audit form inputs, submission feedback, history search, and active print slip
   const [activeTab, setActiveTab] = useState<'NEW_COUNT' | 'HISTORY'>('NEW_COUNT');
   const [selectedSn, setSelectedSn] = useState<string>(
     preselectedProduct?.item_sn || products[0]?.item_sn || ''
@@ -47,14 +60,18 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
   const [historySearch, setHistorySearch] = useState<string>('');
   const [printingRecord, setPrintingRecord] = useState<CycleCountRecord | null>(null);
 
+  // Do not render modal markup while closed
   if (!isOpen) return null;
 
+  // Live variance and cost-impact preview for the currently selected product
   const currentProduct = products.find(p => p.item_sn === selectedSn) || products[0];
   const systemQty = currentProduct?.quantity ?? 0;
+  // Round discrepancy to 3 decimal places to prevent floating-point drift on decimal UOMs (e.g., KG)
   const discrepancy = Math.round(((countedQty ?? 0) - systemQty) * 1000) / 1000;
   const costPrice = currentProduct?.item_cost || 0;
   const financialVariance = Math.round(discrepancy * costPrice);
 
+  // Filter historical cycle count records across item name, SKU, count ID, staff, and reason
   const filteredHistory = useMemo(() => {
     if (!historySearch.trim()) return cycleCounts || [];
     const q = historySearch.toLowerCase().trim();
@@ -68,6 +85,10 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
     );
   }, [cycleCounts, historySearch]);
 
+  /**
+   * Validates the physical count entry, records the cycle count (and optional stock
+   * reconciliation) via PosContext, and retains the saved record for instant slip printing.
+   */
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -106,6 +127,10 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
     }
   };
 
+  /**
+   * Stages a cycle count record into the hidden printable slip DOM and triggers browser print
+   * once React finishes rendering the print container.
+   */
   const handlePrintSlip = (record: CycleCountRecord) => {
     setPrintingRecord(record);
     setTimeout(() => {
@@ -171,10 +196,11 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
           </button>
         </div>
 
-        {/* Content Body */}
+        {/* Content Body (Tab 1: New Count Form | Tab 2: Audit History Ledger) */}
         <div className="p-6 overflow-y-auto flex-1">
           {activeTab === 'NEW_COUNT' ? (
             <form onSubmit={handleSubmit} className="space-y-4">
+              {/* Validation & Success Banners */}
               {error && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center space-x-2 text-xs text-rose-800">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
@@ -418,6 +444,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
                 />
               </div>
 
+              {/* Audit History Table (or empty state) */}
               {filteredHistory.length === 0 ? (
                 <div className="text-center py-12 text-slate-400 text-xs">
                   <FileText className="w-8 h-8 mx-auto mb-2 text-slate-300" />
@@ -503,6 +530,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
       </div>
       {printingRecord && (
         <div id="printable-cycle-count-slip" className="hidden print:block bg-white p-8 text-slate-900 font-mono text-xs w-full">
+          {/* Business Header */}
           <div className="text-center pb-4 border-b border-dashed border-slate-400">
             <h1 className="text-base font-bold uppercase">{receiptSettings.business_name || 'SMARTSALES'}</h1>
             <p className="text-[10px]">{receiptSettings.tagline}</p>
@@ -511,6 +539,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
             <h2 className="text-sm font-black mt-2 uppercase tracking-wider">STOCK RECONCILIATION SLIP</h2>
           </div>
 
+          {/* Audit Metadata (Reference ID, Timestamp, Inspector) */}
           <div className="py-3 border-b border-dashed border-slate-400 space-y-1">
             <div className="flex justify-between">
               <span>Count Reference:</span>
@@ -526,6 +555,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
             </div>
           </div>
 
+          {/* Stock Quantity, Variance & Financial Impact Summary */}
           <div className="py-3 border-b border-dashed border-slate-400 space-y-1.5">
             <div className="flex justify-between">
               <span className="font-bold">Item:</span>
@@ -562,6 +592,7 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
             <p className="text-[11px] text-slate-700 mt-0.5">{printingRecord.reason}</p>
           </div>
 
+          {/* Auditor & Manager Sign-Off Lines */}
           <div className="pt-6 space-y-4 text-center">
             <div className="flex justify-between pt-6 text-[10px]">
               <div className="border-t border-slate-400 w-32 pt-1">Auditor Sign</div>

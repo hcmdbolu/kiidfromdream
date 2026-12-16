@@ -1,7 +1,13 @@
+/**
+ * DiscountPinModal.tsx
+ * On-screen numeric keypad modal requiring the store's 4-digit Discount Authorization PIN
+ * before a cashier can apply a restricted custom discount or manager-approval discount rule.
+ */
 import React, { useState } from 'react';
 import { ShieldCheck, Lock, X, AlertCircle, Check, KeyRound } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 
+/** Props describing the proposed discount summary and authorization callbacks. */
 interface DiscountPinModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -13,18 +19,24 @@ interface DiscountPinModalProps {
   onSuccess: (pin: string) => void;
 }
 
+/**
+ * Renders the 4-digit Store Discount PIN entry modal with touch-friendly keypad
+ * and automatic verification once all four digits are entered.
+ */
 export const DiscountPinModal: React.FC<DiscountPinModalProps> = ({
   isOpen,
   onClose,
   discountSummary,
   onSuccess,
 }) => {
+  // Store PIN verification helper and local keypad entry state
   const { verifyDiscountAuthorizationPin } = usePos();
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
+  // Appends a keypad digit and automatically submits once 4 digits are entered
   const handleDigit = (digit: string) => {
     if (pin.length < 4) {
       const nextPin = pin + digit;
@@ -36,16 +48,19 @@ export const DiscountPinModal: React.FC<DiscountPinModalProps> = ({
     }
   };
 
+  // Removes the last entered PIN digit
   const handleBackspace = () => {
     setPin(prev => prev.slice(0, -1));
     setError(null);
   };
 
+  // Resets the entire PIN buffer and clears any prior error message
   const handleClear = () => {
     setPin('');
     setError(null);
   };
 
+  // Verifies the 4-digit code against PosContext and invokes onSuccess or shows an error
   const validateAndSubmit = (codeToVerify: string) => {
     if (codeToVerify.length !== 4) {
       setError('Please enter a complete 4-digit PIN.');
@@ -63,6 +78,7 @@ export const DiscountPinModal: React.FC<DiscountPinModalProps> = ({
     }
   };
 
+  // Handles explicit Authorize button clicks or form submission
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     validateAndSubmit(pin);

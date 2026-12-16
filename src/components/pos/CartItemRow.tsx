@@ -1,7 +1,13 @@
+/**
+ * CartItemRow.tsx
+ * Memoized POS cart line-item row displaying item metadata, loose vs. bulk pack badges,
+ * live unit profit margin, line subtotal, quantity stepper/decimal input, and scale trigger.
+ */
 import React, { memo } from 'react';
 import { CartItem, Product } from '../../types';
 import { Minus, Plus, Scale } from 'lucide-react';
 
+/** Props passed from PosTerminal to render and control an individual cart line item. */
 export interface CartItemRowProps {
   item: CartItem;
   product?: Product;
@@ -10,6 +16,10 @@ export interface CartItemRowProps {
   onOpenWeigh: (product: Product, currentQty: number) => void;
 }
 
+/**
+ * Renders a single product row inside the active POS cart with quantity adjustment,
+ * live gross margin visibility, and quick access to the scale-weighing modal.
+ */
 export const CartItemRow: React.FC<CartItemRowProps> = memo(({
   item,
   product,
@@ -17,11 +27,13 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
   onRemove,
   onOpenWeigh,
 }) => {
+  // Determine whether this line is sold as a bulk pack and resolve its matching acquisition cost
   const isBulk = item.sell_unit === 'BULK';
   const costPrice = isBulk
     ? (product?.bulk_item_cost ?? (product?.item_cost ? product.item_cost * (item.conversion_factor || 1) : item.cost_price ?? (item.unit_price * 0.6)))
     : (product?.item_cost ?? item.cost_price ?? (item.unit_price * 0.6));
 
+  // Compute real-time line gross profit and profit margin percentage for cashier visibility
   const lineProfit = Math.round(item.total_amount - (costPrice * item.quantity_sold));
   const marginPct = item.unit_price > 0 
     ? Math.round(((item.unit_price - costPrice) / item.unit_price) * 1000) / 10 
@@ -62,6 +74,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
           </div>
         </div>
 
+        {/* Line Subtotal & Remove Action */}
         <div className="text-right shrink-0">
           <div className="font-bold text-slate-900 font-mono">
             ₦{item.total_amount.toLocaleString()}
@@ -147,6 +160,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
     </div>
   );
 }, (prev, next) => {
+  // Custom shallow comparator: re-render only when this line's quantities, amounts, or backing stock change
   return (
     prev.item.item_sn === next.item.item_sn &&
     prev.item.sell_unit === next.item.sell_unit &&

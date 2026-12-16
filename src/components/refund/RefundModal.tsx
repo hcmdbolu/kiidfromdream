@@ -1,3 +1,12 @@
+/**
+ * RefundModal.tsx
+ * Customer return and batch refund workflow modal for SmartSales POS.
+ * Supports partial decimal line-item returns and one-click full-order refunds,
+ * proportional transaction-level discount calculations, disbursement channel
+ * selection (Original Channel, Store Voucher, Bank Reversal, or Cash Override),
+ * Manager/Admin role & PIN authorization, automatic inventory restocking, and
+ * handoff to `RefundVoucherModal` upon completion.
+ */
 import React, { useState, useEffect, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { SaleTransaction, RefundRecord } from '../../types';
@@ -22,12 +31,19 @@ import {
   Split
 } from 'lucide-react';
 
+/** Props controlling the initial transaction context and modal dismissal. */
 interface RefundModalProps {
   initialTransaction: SaleTransaction | null;
   onClose: () => void;
 }
 
+/**
+ * Interactive batch-refund form allowing authorized staff to select returnable
+ * quantities per SKU, preview financial/inventory impact, verify manager PINs,
+ * and submit refunds that update inventory, cash/bank balances, and audit logs.
+ */
 export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, onClose }) => {
+  // Access sales ledger, refund processors, staff directory, and POS terminals
   const { 
     sales, 
     products, 
@@ -39,12 +55,15 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     posTerminals 
   } = usePos();
 
+  // Transaction selection, per-SKU return quantities, return reason, and inline manager PIN override state
   const [selectedTxId, setSelectedTxId] = useState<string>(initialTransaction?.transaction_id || '');
   const [itemRefundQuantities, setItemRefundQuantities] = useState<Record<string, number>>({});
   const [reason, setReason] = useState<string>('Customer Changed Mind');
   const [customReasonNote, setCustomReasonNote] = useState<string>('');
   const [managerPin, setManagerPin] = useState<string>('');
   const [authorizedBy, setAuthorizedBy] = useState<string | null>(null);
+
+  // Submission status, completed refund voucher handoff, and non-cash disbursement channel state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -52,20 +71,21 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
   const [disbursementChannel, setDisbursementChannel] = useState<'ORIGINAL_CHANNEL' | 'STORE_VOUCHER' | 'BANK_REVERSAL' | 'CASH_OVERRIDE'>('ORIGINAL_CHANNEL');
   const [disbursementReference, setDisbursementReference] = useState<string>('');
 
+  // Check whether the currently logged-in operator holds direct refund approval privileges
   const isManagerOrAdmin = ['Manager', 'Admin', 'Super Admin', 'Supervisor'].includes(activeStaff.role);
 
-  // Current transaction
+  // Resolve the currently selected sale transaction from context (falling back to initialTransaction)
   const currentTx = useMemo(() => {
     return sales.find(s => s.transaction_id === selectedTxId) || initialTransaction;
   }, [sales, selectedTxId, initialTransaction]);
 
-  // Refundable items for current transaction
+  // Retrieve remaining returnable line items and quantities for the selected transaction
   const refundableItems = useMemo(() => {
     if (!currentTx) return [];
     return getRefundableItemsForTransaction(currentTx.transaction_id);
   }, [currentTx, getRefundableItemsForTransaction]);
 
-  // Summary of existing and remaining refunds for this transaction
+  // Compute aggregate original, previously refunded, and remaining refundable totals
   const refundSummary = useMemo(() => {
     if (!currentTx) {
       return {
@@ -80,7 +100,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     return getTransactionRefundSummary(currentTx.transaction_id);
   }, [currentTx, getTransactionRefundSummary]);
 
-  // Reset/sync quantities and default disbursement mode whenever selected transaction changes
+  // Reset per-item return inputs and pick a safe default disbursement channel whenever the transaction changes
   useEffect(() => {
     if (currentTx) {
       const initialQtys: Record<string, number> = {};
@@ -104,13 +124,13 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     }
   }, [selectedTxId, currentTx, getRefundableItemsForTransaction]);
 
-  // Proportional discount factor
+  // Proportional net-to-gross discount multiplier applied evenly across returned items
   const discountFactor = useMemo(() => {
     if (!currentTx || currentTx.total_amount <= 0) return 1;
     return currentTx.final_amount / currentTx.total_amount;
   }, [currentTx]);
 
-  // Check if ALL remaining returnable quantities are currently selected
+  // Detect when every remaining returnable SKU is filled to its maximum returnable quantity
   const isFullRefundSelected = useMemo(() => {
     if (refundableItems.length === 0) return false;
     return refundableItems.every(it => {
@@ -119,12 +139,12 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     }) && refundableItems.some(it => (itemRefundQuantities[it.item_sn] || 0) > 0);
   }, [refundableItems, itemRefundQuantities]);
 
-  // Total quantity being refunded across all items
+  // Aggregate total units/weight selected for inventory restocking
   const totalQuantityToRefund = useMemo(() => {
     return Object.values(itemRefundQuantities).reduce((sum, qty) => sum + (Number(qty) || 0), 0);
   }, [itemRefundQuantities]);
 
-  // Calculate total expected refund amount
+  // Compute net customer refund amount after proportional discounts, capped at remaining refundable balance
   const calculatedTotalRefundAmount = useMemo(() => {
     if (!currentTx) return 0;
 
@@ -145,7 +165,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     return Math.min(total, refundSummary.remainingRefundableTotal);
   }, [currentTx, isFullRefundSelected, refundSummary, refundableItems, itemRefundQuantities, discountFactor]);
 
-  // One-Click "Refund Entire Transaction" Handler
+  // Populate every line item with its full remaining returnable quantity in one click
   const handleRefundEntireTransaction = () => {
     if (!currentTx || refundableItems.length === 0) return;
     const fullQtys: Record<string, number> = {};
@@ -156,7 +176,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     setError(null);
   };
 
-  // Reset all quantities to 0
+  // Clear all item return quantities back to 0
   const handleResetQuantities = () => {
     const zeroQtys: Record<string, number> = {};
     refundableItems.forEach(it => {
@@ -166,7 +186,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     setError(null);
   };
 
-  // Update quantity for a specific item
+  // Parse and clamp a single item's return quantity between 0 and its remaining returnable limit
   const handleItemQuantityChange = (itemSn: string, value: string, maxQty: number) => {
     const val = parseFloat(value);
     if (isNaN(val) || val < 0) {
@@ -177,12 +197,12 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     setItemRefundQuantities(prev => ({ ...prev, [itemSn]: cleanQty }));
   };
 
-  // Quick set max for a single item
+  // Fill a single line item with its maximum remaining returnable quantity
   const handleSetItemMax = (itemSn: string, maxQty: number) => {
     setItemRefundQuantities(prev => ({ ...prev, [itemSn]: maxQty }));
   };
 
-  // Manager, Supervisor, or Admin PIN/Password Authorization
+  // Verify an inline Manager, Supervisor, or Admin PIN/password for non-privileged staff sessions
   const handleAuthorizePin = () => {
     const cleanPin = managerPin.trim();
     if (!cleanPin) {
@@ -205,7 +225,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     setError(null);
   };
 
-  // Submit Batch Refund
+  // Validate permissions and selected items, execute the batch refund, and open the printable refund voucher
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -227,7 +247,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
       return;
     }
 
-    // Prepare items payload
+    // Build rounded return-item payload excluding zero-quantity rows
     const itemsToRefund = Object.entries(itemRefundQuantities)
       .filter(([_, qty]) => (Number(qty) || 0) > 0)
       .map(([item_sn, quantity]) => ({
@@ -242,10 +262,12 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
 
     setIsSubmitting(true);
 
+    // Combine selected preset reason with any optional manager inspection notes
     const effectiveReason = customReasonNote.trim() 
       ? `${reason} - ${customReasonNote.trim()}` 
       : reason;
 
+    // Persist batch refund, restock inventory, reconcile settlement channels, and append audit entry
     const res = processBatchRefund({
       originalTxnId: currentTx.transaction_id,
       items: itemsToRefund,
@@ -263,6 +285,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     if (!res.success) {
       setError(res.error || 'Failed to process refund');
     } else {
+      // Transition directly into the printable RefundVoucherModal when a refund record is returned
       if (res.refundRecord) {
         setCompletedRefundRecord(res.refundRecord);
       } else {
@@ -274,7 +297,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     }
   };
 
-  // Payment mapping details of the original transaction
+  // Describe the original sale's payment channel(s) and deduction source for ledger transparency
   const paymentDetails = useMemo(() => {
     if (!currentTx) return null;
     if (currentTx.payment_splits && currentTx.payment_splits.length > 0) {
@@ -319,6 +342,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
     };
   }, [currentTx, employees]);
 
+  // Once the refund succeeds, replace this modal with the official printable voucher view
   if (completedRefundRecord) {
     return (
       <RefundVoucherModal
@@ -360,6 +384,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
 
         {/* Scrollable Form Body */}
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
+          {/* Validation error and completion status banners */}
           {error && (
             <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl flex items-start space-x-2.5 animate-fadeIn">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />

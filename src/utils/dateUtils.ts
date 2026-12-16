@@ -4,6 +4,10 @@
  * sales, refunds, drawers, transfers, and executive reports.
  */
 
+/**
+ * Formats a JavaScript Date object into a local-timezone YYYY-MM-DD key
+ * without UTC shifting.
+ */
 export const getLocalDateString = (d: Date): string => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -11,6 +15,10 @@ export const getLocalDateString = (d: Date): string => {
   return `${y}-${m}-${day}`;
 };
 
+/**
+ * Extracts a normalized YYYY-MM-DD date key from ISO, slash-formatted (MM/DD/YYYY or DD/MM/YYYY),
+ * or general locale date strings. Returns an empty string if unparseable.
+ */
 export const extractDateKey = (dateStr?: string | null): string => {
   if (!dateStr || typeof dateStr !== 'string') return '';
   const trimmed = dateStr.trim();
@@ -58,8 +66,13 @@ export const extractDateKey = (dateStr?: string | null): string => {
   return cleanFirst || '';
 };
 
+/** Preset and custom date filter modes shared across reports, sales history, and treasury views. */
 export type StandardDateRange = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom';
 
+/**
+ * Checks whether a timestamp or date string falls inside the requested preset
+ * ('all', 'today', 'yesterday', 'week', 'month') or inclusive custom YYYY-MM-DD bounds.
+ */
 export const matchesDateRange = (
   dateStr?: string | null,
   dateRange: string = 'all',

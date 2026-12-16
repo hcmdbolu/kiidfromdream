@@ -1,3 +1,11 @@
+/**
+ * CustomerBalanceAuditModal
+ *
+ * Manager/Admin forensic reconciliation dialog for SmartSales POS customer credit accounts.
+ * Compares each customer's stored balance against their reconstructed Unified Financial Ledger,
+ * pinpoints balance jumps across settlement receipt chains, and executes PIN-authorized
+ * reconciliations (either syncing stored balances to receipts or posting audited adjustments).
+ */
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -19,6 +27,7 @@ import {
 } from '../../utils/customerLedger';
 import { PinAuthModal } from '../security/PinAuthModal';
 
+/** Props for the CustomerBalanceAuditModal reconciliation workflow. */
 interface CustomerBalanceAuditModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -41,6 +50,10 @@ interface CustomerBalanceAuditModalProps {
   onOpenCustomerLedger?: (customer: Customer) => void;
 }
 
+/**
+ * Displays balance discrepancy diagnostics across all customer accounts and
+ * provides PIN-gated resolution actions that write permanent audit entries.
+ */
 export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps> = ({
   isOpen,
   onClose,
@@ -54,6 +67,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
   onReconcile,
   onOpenCustomerLedger,
 }) => {
+  // Filter, search, accordion expansion, per-customer verification notes, and status banner state
   const [filterMode, setFilterMode] = useState<'flagged' | 'all'>('flagged');
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(focusCustomerId || null);
@@ -61,7 +75,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // PIN verification gate before applying any audited balance reconciliation
+  // Pending reconciliation payload held while awaiting Manager/Admin PIN approval
   const [pendingAction, setPendingAction] = useState<{
     audit: CustomerReconciliationAudit;
     mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
@@ -70,8 +84,10 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
     reason: string;
   } | null>(null);
 
+  // Restrict balance reconciliation controls to senior staff roles
   const canDirectlyReconcile = ['Manager', 'Admin', 'Super Admin'].includes(activeStaff.role);
 
+  // Run reconciliation analysis for every customer; prioritize focused account, then largest variance
   const audits = useMemo(() => {
     return customers
       .map(c => analyzeCustomerReconciliation(c, sales, repayments, refunds, staffNameMap))
@@ -83,6 +99,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
       });
   }, [customers, sales, repayments, refunds, staffNameMap, focusCustomerId]);
 
+  // Summary counts and total absolute variance shown in the KPI strip
   const flaggedAudits = useMemo(() => audits.filter(a => a.hasDiscrepancy), [audits]);
   const healthyCount = audits.length - flaggedAudits.length;
   const totalAbsVariance = useMemo(
@@ -90,6 +107,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
     [flaggedAudits]
   );
 
+  // Apply flagged/all tab filter and free-text customer search
   const visibleAudits = useMemo(() => {
     const base = filterMode === 'flagged' ? flaggedAudits : audits;
     const q = search.trim().toLowerCase();
@@ -102,8 +120,13 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
     );
   }, [filterMode, flaggedAudits, audits, search]);
 
+  // Do not mount modal markup while closed
   if (!isOpen) return null;
 
+  /**
+   * Validates the audit verification note, computes the target balance and adjustment mode,
+   * and stages the action for Manager/Admin PIN confirmation.
+   */
   const initiateReconciliation = (
     audit: CustomerReconciliationAudit,
     actionType: 'sync' | 'adjustment'
@@ -143,6 +166,10 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
     });
   };
 
+  /**
+   * Commits the staged balance reconciliation once a Manager/Admin PIN is verified,
+   * then displays the resulting success or error feedback banner.
+   */
   const executeReconciliation = async (authorizer: Employee) => {
     if (!pendingAction) return;
     const { audit, mode, target_balance, adjustment_amount, reason } = pendingAction;
@@ -297,6 +324,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
             </div>
           </div>
 
+          {/* Reconciliation Status Feedback Banner */}
           {statusMessage && (
             <div
               className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
@@ -516,6 +544,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                             />
                           </div>
 
+                          {/* Sync-to-Ledger vs Keep-Stored-Balance Adjustment Actions */}
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <button
                               type="button"

@@ -1,3 +1,11 @@
+/**
+ * ReceiptBrandingManager.tsx
+ *
+ * Administration screen for configuring thermal receipt branding, including
+ * store header details, contact/tax numbers, monochrome-optimized company logo,
+ * paper roll width (80mm vs 58mm), and footer/return policies. Includes a
+ * sticky live thermal paper preview and broadcasts saved changes to all terminals.
+ */
 import React, { useState, useRef, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { ReceiptBrandingConfig } from '../../types';
@@ -21,10 +29,15 @@ import {
   Info
 } from 'lucide-react';
 
+/**
+ * Two-column settings view pairing receipt branding form controls on the left
+ * with an interactive live thermal receipt mockup on the right.
+ */
 export const ReceiptBrandingManager: React.FC = () => {
+  // Pull active receipt branding config, persistence handlers, and active staff details from POS context
   const { receiptSettings, updateReceiptSettings, resetReceiptSettings, activeStaff } = usePos();
 
-  // Local form state for draft edits
+  // Local draft form state, persistence feedback indicators, and logo metadata
   const [form, setForm] = useState<ReceiptBrandingConfig>(receiptSettings);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -32,9 +45,10 @@ export const ReceiptBrandingManager: React.FC = () => {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [logoFileSize, setLogoFileSize] = useState<string | null>(null);
 
+  // Hidden file input ref used to trigger logo image uploads
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync with context if it changes from SSE
+  // Keep local draft form and approximate logo size synced when settings update via SSE or reset
   useEffect(() => {
     setForm(receiptSettings);
     if (receiptSettings.logo_base64) {
@@ -134,6 +148,7 @@ export const ReceiptBrandingManager: React.FC = () => {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  // Clear the uploaded logo image from the draft form and hide it on receipts
   const handleRemoveLogo = () => {
     setForm(prev => ({
       ...prev,
@@ -143,6 +158,7 @@ export const ReceiptBrandingManager: React.FC = () => {
     setLogoFileSize(null);
   };
 
+  // Validate required store name and persist branding changes to the central database
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.business_name.trim()) {
@@ -164,6 +180,7 @@ export const ReceiptBrandingManager: React.FC = () => {
     }
   };
 
+  // Restore factory default receipt branding settings after user confirmation
   const handleReset = async () => {
     setIsSaving(true);
     const success = await resetReceiptSettings();
@@ -175,11 +192,12 @@ export const ReceiptBrandingManager: React.FC = () => {
     }
   };
 
+  // Open the browser/OS print dialog to print the live thermal receipt preview
   const handlePrintTestReceipt = () => {
     window.print();
   };
 
-  // Sample receipt data for live preview
+  // Static sample line items and totals rendered inside the live thermal receipt preview
   const sampleItems = [
     { name: 'Fresh Milk 1L', sn: 'ITEM-00045', qty: '4.00 PCS', unitPrice: 3200, total: 12800 },
     { name: 'Basmati Rice 5kg', sn: 'ITEM-00048', qty: '2.00 PACK', unitPrice: 7500, total: 15000 },

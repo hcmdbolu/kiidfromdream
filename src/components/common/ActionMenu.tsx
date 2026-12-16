@@ -1,6 +1,12 @@
+/**
+ * Reusable dropdown action menu component for toolbars and table headers.
+ * Supports grouped sections, semantic color tones, badges, Escape key closing,
+ * and automatic dismissal when clicking outside the menu container.
+ */
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronDown } from 'lucide-react';
 
+/** Configuration for a single clickable entry inside an ActionMenu dropdown. */
 export interface ActionMenuItem {
   id: string;
   label: string;
@@ -13,6 +19,7 @@ export interface ActionMenuItem {
   onClick: () => void;
 }
 
+/** Props controlling the ActionMenu trigger button, items list, and alignment. */
 interface ActionMenuProps {
   label: string;
   icon?: React.ReactNode;
@@ -22,6 +29,9 @@ interface ActionMenuProps {
   className?: string;
 }
 
+/**
+ * Renders a compact button that toggles a sectioned dropdown menu of actions.
+ */
 export const ActionMenu: React.FC<ActionMenuProps> = ({
   label,
   icon,
@@ -30,16 +40,20 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
   align = 'right',
   className = '',
 }) => {
+  // Dropdown open state and wrapper ref used to detect outside clicks
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // Attach outside-click and Escape-key listeners while the menu is open
   useEffect(() => {
     if (!open) return;
+    // Close dropdown if the user clicks anywhere outside this menu container
     const handleOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
+    // Close dropdown when pressing the Escape key
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
@@ -51,6 +65,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
     };
   }, [open]);
 
+  // Select visual styling classes for the trigger button based on variant
   const triggerStyles =
     variant === 'dark'
       ? 'bg-slate-900 hover:bg-slate-800 text-white border border-slate-900 shadow-xs'
@@ -71,6 +86,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
 
   return (
     <div ref={containerRef} className={`relative inline-block ${className}`}>
+      {/* Dropdown Trigger Button */}
       <button
         type="button"
         aria-haspopup="menu"
@@ -87,6 +103,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
         />
       </button>
 
+      {/* Sectioned Dropdown Menu Panel */}
       {open && (
         <div
           role="menu"

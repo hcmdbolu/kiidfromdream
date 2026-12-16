@@ -1,3 +1,18 @@
+/**
+ * CashDrawerTreasuryManager.tsx
+ *
+ * Unified Cash Drawer, Commercial Bank Treasury, and POS Terminal management
+ * workspace for SmartSales POS.
+ *
+ * Key capabilities:
+ * - Monitor real-time physical cash balances across all cashier drawers/tills.
+ * - Register, edit, activate/deactivate, and reconcile commercial bank accounts
+ *   and card POS terminals with live ledger balances.
+ * - Authorize bidirectional PIN-protected fund transfers (clearing till cash to
+ *   bank accounts or injecting change float from bank treasury into tills).
+ * - Filter all metrics and audit logs by reconciliation date range, inspect
+ *   treasury liquidity analytics, and print handover vouchers.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { 
@@ -45,6 +60,7 @@ import {
 import { matchesDateRange, extractDateKey, getLocalDateString } from '../../utils/dateUtils';
 import { BarcodeDiagnosticModal } from '../hardware/BarcodeDiagnosticModal';
 
+// Maps supported banks and POS terminal providers to badge styling classes.
 const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   Moniepoint: { bg: 'bg-blue-500/10', text: 'text-blue-700', border: 'border-blue-300' },
   OPay: { bg: 'bg-emerald-500/10', text: 'text-emerald-700', border: 'border-emerald-300' },
@@ -58,6 +74,7 @@ const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string
   Other: { bg: 'bg-slate-500/10', text: 'text-slate-700', border: 'border-slate-300' },
 };
 
+// Ordered list of providers available when registering a bank account or POS terminal.
 const PROVIDER_OPTIONS: PosProvider[] = [
   'Moniepoint',
   'OPay',
@@ -71,13 +88,20 @@ const PROVIDER_OPTIONS: PosProvider[] = [
   'Other'
 ];
 
+/** Props for CashDrawerTreasuryManager. */
 interface CashDrawerTreasuryManagerProps {
+  /** Optional default sub-view tab to open on initial render (defaults to 'drawers'). */
   initialTab?: 'drawers' | 'terminals_banks' | 'transfers' | 'analytics';
 }
 
+/**
+ * Unified treasury dashboard combining cashier drawer reconciliation, bank/POS
+ * ledger tracking, fund transfer authorization, and closing analytics.
+ */
 export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps> = ({ 
   initialTab = 'drawers' 
 }) => {
+  // Pull global staff, terminal/bank configs, transaction ledgers, and mutation actions from POS context
   const { 
     employees, 
     activeStaff, 
@@ -94,22 +118,22 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     refunds 
   } = usePos();
 
-  // Navigation State
+  // Active workspace tab navigation state
   const [activeTab, setActiveTab] = useState<'drawers' | 'terminals_banks' | 'transfers' | 'analytics'>(initialTab);
   
-  // Date Filtering Engine
+  // Reconciliation period filter state (preset ranges or custom start/end dates)
   const [dateRange, setDateRange] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
   
-  // Search & Filter state
+  // Search, list filter, clipboard feedback, and hardware diagnostic modal state
   const [searchQuery, setSearchQuery] = useState('');
   const [isBarcodeDiagnosticOpen, setIsBarcodeDiagnosticOpen] = useState(false);
   const [selectedCashierId, setSelectedCashierId] = useState<string>('all');
   const [terminalFilterType, setTerminalFilterType] = useState<'ALL' | 'POS_TERMINAL' | 'BANK_TRANSFER_ACCOUNT'>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Transfer Modal State
+  // Bidirectional cash transfer modal form inputs and submission feedback state
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [transferType, setTransferType] = useState<CashTransferType>('POS_TO_BANK');
   const [targetCashier, setTargetCashier] = useState<Employee | null>(null);
@@ -121,11 +145,12 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState<CashToBankTransfer | null>(null);
 
-  // Terminal & Bank Account Form Modal State
+  // Bank account / POS terminal registration and edit modal state
   const [isTerminalModalOpen, setIsTerminalModalOpen] = useState(false);
   const [editingTerminal, setEditingTerminal] = useState<PosTerminalConfig | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
+  // Controlled form fields for creating or updating a bank account / POS terminal
   const [formName, setFormName] = useState('');
   const [formType, setFormType] = useState<PosAccountType>('POS_TERMINAL');
   const [formProvider, setFormProvider] = useState<PosProvider>('Moniepoint');
@@ -139,15 +164,15 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
   const [formStatus, setFormStatus] = useState<'Active' | 'Inactive'>('Active');
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Printable Voucher Modal State
+  // Transfer record currently loaded in the printable handover voucher modal
   const [selectedVoucher, setSelectedVoucher] = useState<CashToBankTransfer | null>(null);
 
-  // Active bank accounts for transfer destination / source
+  // Active commercial bank accounts available as transfer destinations or float sources
   const bankAccounts = useMemo(() => {
     return posTerminals.filter(t => t.type === 'BANK_TRANSFER_ACCOUNT' && t.status === 'Active');
   }, [posTerminals]);
 
-  // Date Filter Parameter object passed to queries
+  // Normalized date filter options passed into drawer and bank/POS ledger queries
   const dateFilterOpts = useMemo(() => {
     return {
       dateRange,
@@ -156,17 +181,17 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     };
   }, [dateRange, customStartDate, customEndDate]);
 
-  // Drawer summaries for all cashiers / staff handling cash
+  // Per-cashier drawer summaries (cash sales, debt repayments, refunds, deposits, and live till balance)
   const drawerSummaries: CashierDrawerSummary[] = useMemo(() => {
     return getCashierDrawerSummary(undefined, dateFilterOpts);
   }, [getCashierDrawerSummary, dateFilterOpts, employees, sales, refunds, cashTransfers, customerDebtRepayments]);
 
-  // Bank & POS Ledgers computed with real-time sales, deposits, float outflows, and refunds
+  // Reconciled balances for all commercial bank accounts and POS terminals in the active period
   const bankAndPosLedgers: BankAndPosLedgerSummary[] = useMemo(() => {
     return getBankAndPosLedgerSummary(dateFilterOpts);
   }, [getBankAndPosLedgerSummary, dateFilterOpts, posTerminals, sales, customerDebtRepayments, cashTransfers, refunds]);
 
-  // Filtered transfers based on search, cashier, and date range
+  // Audit log transfers filtered by free-text search, selected cashier, and reconciliation date range
   const filteredTransfers = useMemo(() => {
     return cashTransfers.filter(t => {
       const matchSearch = 
@@ -200,22 +225,25 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     });
   }, [bankAndPosLedgers, terminalFilterType, searchQuery]);
 
-  // Aggregate stats across all treasury channels
+  // Aggregate treasury KPI metrics across physical tills, bank accounts, POS terminals, and period transfers
   const stats = useMemo(() => {
     const totalCashInHand = drawerSummaries.reduce((sum, d) => sum + d.current_cash_in_hand, 0);
     const periodCashCollected = drawerSummaries.reduce((sum, d) => sum + d.total_cash_collected, 0);
     const periodCashRefunded = drawerSummaries.reduce((sum, d) => sum + d.total_cash_refunded, 0);
     
+    // Separate commercial bank settlement accounts from card POS terminal ledgers
     const bankAccountsList = bankAndPosLedgers.filter(l => l.type === 'BANK_TRANSFER_ACCOUNT');
     const posTerminalsList = bankAndPosLedgers.filter(l => l.type === 'POS_TERMINAL');
 
     const totalBankBalance = bankAccountsList.reduce((sum, b) => sum + b.netLedgerBalance, 0);
     const totalPosVolume = posTerminalsList.reduce((sum, p) => sum + p.netLedgerBalance, 0);
 
+    // Sum outbound till-to-bank deposits (legacy records without transfer_type default to POS_TO_BANK)
     const periodDepositedToBank = filteredTransfers
       .filter(t => t.transfer_type === 'POS_TO_BANK' || !t.transfer_type)
       .reduce((sum, t) => sum + t.amount_transferred, 0);
 
+    // Sum inbound bank-to-till float replenishments
     const periodReplenishedFromBank = filteredTransfers
       .filter(t => t.transfer_type === 'BANK_TO_POS')
       .reduce((sum, t) => sum + t.amount_transferred, 0);
@@ -236,7 +264,10 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     };
   }, [drawerSummaries, bankAndPosLedgers, filteredTransfers]);
 
-  // Open modal for a specific cashier and transfer direction
+  /**
+   * Opens the bidirectional fund transfer modal for a cashier and pre-fills
+   * suggested amounts, slip reference, default bank account, and manager PIN.
+   */
   const handleOpenTransferModal = (cashier: Employee, type: CashTransferType = 'POS_TO_BANK') => {
     const summary = drawerSummaries.find(d => d.staff_id === cashier.staff_id);
     const availableCash = summary?.current_cash_in_hand || 0;
@@ -244,6 +275,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     setTargetCashier(cashier);
     setTransferType(type);
 
+    // Pre-populate amount, audit note, and slip prefix based on transfer direction
     if (type === 'POS_TO_BANK') {
       setTransferAmount(availableCash > 0 ? availableCash.toString() : '');
       setTransferNotes(`Cash handover from ${cashier.staff_name} for bank deposit`);
@@ -254,18 +286,23 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       setDepositSlipNumber(`FLT-${Date.now().toString().slice(-6)}`);
     }
     
+    // Pre-select the default commercial bank account (or first active account as fallback)
     const defaultBank = bankAccounts.find(b => b.is_default) || bankAccounts[0];
     if (defaultBank) {
       setSelectedBankAccountId(defaultBank.id);
     }
     
+    // Auto-fill the security PIN if the currently signed-in staff member is a Manager or Admin
     setManagerPin(activeStaff.role === 'Manager' || activeStaff.role === 'Admin' ? activeStaff.pin : '');
     setTransferError(null);
     setTransferSuccess(null);
     setIsTransferModalOpen(true);
   };
 
-  // Preset float helper
+  /**
+   * Applies quick-amount shortcuts for clearing the till (leaving a chosen float)
+   * or injecting fixed change float increments.
+   */
   const handleApplyPresetTransfer = (preset: 'all' | 'keep5k' | 'keep10k' | 'keep20k' | 'add5k' | 'add10k' | 'add20k' | 'add50k') => {
     if (!targetCashier) return;
     const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
@@ -290,7 +327,10 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     }
   };
 
-  // Submit fund transfer
+  /**
+   * Validates the transfer form (amount, drawer balance limit, audit note, and
+   * 4-digit Manager/Admin PIN) and submits the transfer via POS context.
+   */
   const handleExecuteTransfer = (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
@@ -306,6 +346,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       return;
     }
 
+    // Prevent depositing more physical cash than the cashier currently holds in the drawer
     if (transferType === 'POS_TO_BANK') {
       const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
       const cash = summary?.current_cash_in_hand || 0;
@@ -325,6 +366,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       return;
     }
 
+    // Commit transfer through PosContext (handles PIN verification and ledger persistence)
     const res = processCashToBankTransfer({
       cashierStaffId: targetCashier.staff_id,
       amount: numAmount,
@@ -342,7 +384,10 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     }
   };
 
-  // Handle Add / Edit Terminal Modal
+  /**
+   * Opens the bank account / POS terminal modal in creation mode with defaults
+   * tailored to either a commercial bank account or a hardware POS terminal.
+   */
   const handleOpenAddTerminalModal = (type: PosAccountType = 'POS_TERMINAL') => {
     setEditingTerminal(null);
     setFormName('');
@@ -360,6 +405,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     setIsTerminalModalOpen(true);
   };
 
+  /** Populates the bank account / POS terminal modal with an existing record for editing. */
   const handleOpenEditTerminalModal = (term: PosTerminalConfig) => {
     setEditingTerminal(term);
     setFormName(term.name);
@@ -377,6 +423,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     setIsTerminalModalOpen(true);
   };
 
+  /** Updates the selected financial provider and auto-fills the matching formal bank name. */
   const handleProviderChange = (provider: PosProvider) => {
     setFormProvider(provider);
     if (provider === 'Moniepoint') setFormBankName('Moniepoint Microfinance Bank');
@@ -390,6 +437,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     else if (provider === 'Kuda') setFormBankName('Kuda Microfinance Bank');
   };
 
+  /** Validates and persists a newly registered or edited bank account / POS terminal. */
   const handleSaveTerminal = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -442,12 +490,14 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
     setIsTerminalModalOpen(false);
   };
 
+  /** Copies an account number to the clipboard and briefly displays a copied state icon. */
   const handleCopy = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  /** Invokes the browser print dialog for the active treasury handover voucher. */
   const handlePrintVoucher = () => {
     window.print();
   };
@@ -484,6 +534,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
             <span>Add Bank / POS</span>
           </button>
 
+          {/* Quick-open float replenishment for the first available cashier */}
           <button
             type="button"
             onClick={() => {
@@ -498,6 +549,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
 
           <div className="hidden sm:block h-6 w-px bg-slate-200" />
 
+          {/* Quick-open bank deposit, prioritizing a cashier currently holding physical cash */}
           <button
             type="button"
             onClick={() => {
@@ -734,6 +786,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {/* ========================================================================= */}
       {activeTab === 'drawers' && (
         <div className="space-y-4">
+          {/* Responsive grid displaying live cash drawer cards for each staff member */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {drawerSummaries.map(summary => {
               const cashierStaff = employees.find(e => e.staff_id === summary.staff_id);
@@ -1053,7 +1106,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                     </div>
                   </div>
 
-                  {/* Actions Bar */}
+                  {/* Account & Terminal Management Actions (Set Default, Edit, Toggle Status, Delete) */}
                   <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                     <div className="flex items-center space-x-1">
                       {!term.is_default && (
@@ -1136,6 +1189,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               </div>
             </div>
 
+            {/* Empty State vs. Scrollable Fund Transfer History Table */}
             {filteredTransfers.length === 0 ? (
               <div className="p-12 text-center text-slate-500 space-y-2">
                 <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
@@ -1231,7 +1285,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {activeTab === 'analytics' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {/* Cash vs Bank Vault Distribution */}
+            {/* Cash vs Bank Vault Distribution (Visual Ratio Bars) */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
               <h3 className="font-bold text-slate-900 text-sm flex items-center space-x-2">
                 <Building2 className="w-4 h-4 text-emerald-600" />
@@ -1377,7 +1431,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               </button>
             </div>
 
-            {/* Modal Content */}
+            {/* Modal Body: Post-Transfer Confirmation Summary vs. Transfer Entry Form */}
             {transferSuccess ? (
               <div className="p-6 text-center space-y-4">
                 <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
@@ -1664,6 +1718,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {isTerminalModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-200 my-6 flex flex-col">
+            {/* Modal Header */}
             <div className="bg-slate-900 p-4 text-white flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <Building2 className="w-5 h-5 text-emerald-400" />
@@ -1680,6 +1735,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               </button>
             </div>
 
+            {/* Bank Account / POS Terminal Registration Form */}
             <form onSubmit={handleSaveTerminal} className="p-5 space-y-4 text-xs">
               {formError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
@@ -1844,6 +1900,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       {selectedVoucher && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 my-6 flex flex-col">
+            {/* Screen-Only Voucher Toolbar (Hidden During Printing) */}
             <div className="bg-slate-900 text-white p-3.5 px-4 flex items-center justify-between print:hidden">
               <div className="flex items-center space-x-2">
                 <Receipt className="w-4 h-4 text-emerald-400" />
@@ -1876,6 +1933,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 <div className="text-[10px] text-slate-400 mt-1">Ref: {selectedVoucher.transfer_id}</div>
               </div>
 
+              {/* Transfer Metadata Summary */}
               <div className="space-y-1.5 text-[11px]">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Date/Time:</span>

@@ -4,8 +4,12 @@
  * Provides salted SHA-256 PIN hashing, constant-time verification, and session token generation.
  */
 
-// Pure TypeScript SHA-256 implementation (zero external dependencies)
+/**
+ * Pure TypeScript SHA-256 digest generator (zero external dependencies) so hashing works
+ * identically and synchronously in both Node.js and browser contexts.
+ */
 function sha256(ascii: string): string {
+  // Bitwise circular right-rotate helper used by SHA-256 compression rounds
   function rightRotate(value: number, amount: number): number {
     return (value >>> amount) | (value << (32 - amount));
   }
@@ -159,6 +163,7 @@ export function verifyPin(enteredPin: string, storedValue: string): boolean {
   return timingSafeEqual(cleanEntered, cleanStored);
 }
 
+// Server-side or fallback signing secret used to authenticate bearer session tokens
 const SECRET_APP_KEY = (typeof process !== 'undefined' && process.env && process.env.SESSION_SECRET) 
   ? process.env.SESSION_SECRET 
   : 'SMARTSALES_POS_ENTERPRISE_2026_SECRET';
@@ -175,7 +180,7 @@ export function createSessionToken(staffId: string, role: string, ttlHours: numb
 }
 
 /**
- * Validates a session token
+ * Validates a signed bearer session token's format, expiration timestamp, and SHA-256 signature.
  */
 export function verifySessionToken(token: string): { valid: boolean; staffId?: string; role?: string; error?: string } {
   if (!token || typeof token !== 'string') {

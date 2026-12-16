@@ -1,3 +1,10 @@
+/**
+ * TypeScript declaration file for the Electron desktop preload bridge.
+ * Describes native filesystem, printing, PDF export, backup, and HID barcode scanner APIs
+ * exposed to the renderer process on window.electronAPI.
+ */
+
+/** Native desktop capabilities exposed to the web app by Electron's preload script. */
 export interface ElectronAPI {
   getAppVersion: () => Promise<string>;
   getDataDir: () => Promise<string>;
@@ -15,6 +22,7 @@ export interface ElectronAPI {
   isDesktop: boolean;
 }
 
+// Augment the global browser Window interface with the optional Electron desktop bridge
 declare global {
   interface Window {
     electronAPI?: ElectronAPI;

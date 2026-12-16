@@ -1,3 +1,17 @@
+/**
+ * PurchaseOrderBulkImportModal.tsx
+ *
+ * Four-step wizard modal for migrating historical and legacy Purchase Orders (POs)
+ * into SmartSales POS from CSV/TSV/Excel files or pasted spreadsheet text.
+ *
+ * Key features:
+ * - Downloadable sample CSV template illustrating multi-item POs and statuses
+ * - Heuristic column auto-mapping with manual override dropdowns
+ * - Automatic grouping of multiple line-item rows sharing the same PO number
+ * - Supplier and product catalog matching with fallback identifiers for legacy data
+ * - Inventory stock protection safeguard (historical ledger-only vs. live stock increment)
+ * - Atomic SQLite bulk commit through PosContext
+ */
 import React, { useState, useRef, useMemo, ChangeEvent, DragEvent } from 'react';
 import { usePos } from '../../context/PosContext';
 import { parseSpreadsheetFile } from '../../utils/spreadsheet';
@@ -25,12 +39,14 @@ import {
 } from 'lucide-react';
 import { parseCSV } from '../customers/CustomerBulkImportModal';
 
+/** Props controlling modal visibility, dismissal, and optional post-import callback. */
 interface PurchaseOrderBulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (count: number) => void;
 }
 
+/** Schema descriptor for a mappable Purchase Order spreadsheet column. */
 export interface POTargetField {
   key: string;
   label: string;
@@ -38,6 +54,7 @@ export interface POTargetField {
   description: string;
 }
 
+/** Ordered list of SmartSales PO and line-item fields available in Step 2 (Map Columns). */
 const TARGET_FIELDS: POTargetField[] = [
   { key: 'po_number', label: 'PO Number / Order Ref', required: true, description: 'Unique PO identifier (e.g., PO-2026-001 or LEGACY-PO-882)' },
   { key: 'supplier', label: 'Supplier Name or Code', required: true, description: 'Vendor name (e.g. Atlantic Seafoods) or code (SUP-00001)' },
@@ -52,6 +69,7 @@ const TARGET_FIELDS: POTargetField[] = [
   { key: 'notes', label: 'Notes / Delivery Reference', required: false, description: 'Waybill number, driver notes, or legacy audit memo' },
 ];
 
+/** Downloadable CSV template showing multi-line PO grouping as well as RECEIVED and PENDING orders. */
 const SAMPLE_CSV = `PO Number,Supplier,Order Date,Expected Delivery,Actual Delivery,Item Name,Quantity Ordered,Quantity Received,Unit Cost (NGN),Status,Notes
 PO-2026-081,Atlantic Seafoods Ltd,2026-09-01,2026-09-03,2026-09-03,Atlantic Salmon Fillet,100,100,6200,RECEIVED,Waybill #WB-99210
 PO-2026-081,Atlantic Seafoods Ltd,2026-09-01,2026-09-03,2026-09-03,Frozen Chicken Wings,50,50,4800,RECEIVED,Waybill #WB-99210
@@ -59,6 +77,10 @@ PO-2026-094,Grand Cereals Flour Mills,2026-09-15,2026-09-20,2026-09-20,Basmati R
 PO-2026-102,Prime Poultry & Cold Chain,2026-10-05,2026-10-08,2026-10-08,Full Cream Milk (1L),150,150,1700,RECEIVED,Cold room batch #04
 PO-2026-115,Golden Oil Refineries,2026-10-25,2026-11-01,,Instant Noodles Carton (40pk),80,0,7800,PENDING,Awaiting factory dispatch`;
 
+/**
+ * Strips currency symbols, commas, and non-numeric characters from a spreadsheet cell
+ * and returns a finite number, falling back to `fallback` when empty or invalid.
+ */
 function cleanNumber(val: any, fallback = 0): number {
   if (typeof val === 'number') return val;
   if (!val) return fallback;
@@ -66,9 +88,14 @@ function cleanNumber(val: any, fallback = 0): number {
   return isNaN(num) ? fallback : num;
 }
 
+/**
+ * Wizard modal that guides staff through uploading, mapping, grouping, reviewing,
+ * and committing historical Purchase Orders into the central POS database.
+ */
 export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const { suppliers, products, bulkAddPurchaseOrders } = usePos();
 
+  // Wizard step progression and file/paste ingestion state
   const [currentStep, setCurrentStep] = useState<'upload' | 'map' | 'preview' | 'success'>('upload');
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
   const [pastedText, setPastedText] = useState('');
@@ -76,18 +103,20 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Parsed CSV
+  // Parsed spreadsheet headers, raw data rows, and field-key -> column-index mapping
   const [parsedHeaders, setParsedHeaders] = useState<string[]>([]);
   const [parsedRows, setParsedRows] = useState<string[][]>([]);
   const [columnMapping, setColumnMapping] = useState<Record<string, number>>({});
 
-  // Options
+  // Import behavior options, submission lock, and post-import confirmation stats
   const [updateInventory, setUpdateInventory] = useState(false); // Default: Historical archive only
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [importSummary, setImportSummary] = useState<{ count: number; totalCost: number; itemCount: number } | null>(null);
 
+  // Hidden file input ref triggered when clicking the dropzone
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  /** Generates and downloads the sample historical PO CSV template in the browser. */
   const handleDownloadTemplate = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -100,6 +129,10 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     URL.revokeObjectURL(url);
   };
 
+  /**
+   * Parses raw CSV text (or accepts pre-parsed spreadsheet rows), heuristically
+   * auto-maps detected headers to target PO fields, and advances to the mapping step.
+   */
   const processFileContent = (content: string, name?: string, preParsed?: { headers: string[]; rows: string[][] }) => {
     setUploadError(null);
     try {
@@ -143,6 +176,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     }
   };
 
+  /** Parses an uploaded CSV, TSV, or Excel file via the shared spreadsheet utility. */
   const handleIncomingFile = async (file: File) => {
     try {
       const parsed = await parseSpreadsheetFile(file, parseCSV);
@@ -152,12 +186,14 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     }
   };
 
+  /** Handles file selection from the hidden `<input type="file">` picker. */
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     void handleIncomingFile(file);
   };
 
+  /** Handles spreadsheet files dropped onto the drag-and-drop upload area. */
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -166,7 +202,11 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     void handleIncomingFile(file);
   };
 
-  // Group raw rows into distinct Purchase Orders
+  /**
+   * Transforms mapped flat rows into grouped Purchase Order records keyed by PO number.
+   * Resolves matching suppliers and catalog SKUs, normalizes statuses/quantities/costs,
+   * and merges duplicate PO numbers into multi-item orders for preview and commit.
+   */
   const groupedOrders = useMemo(() => {
     if (currentStep !== 'preview' && currentStep !== 'success') return [];
 
@@ -214,7 +254,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
       const totalCost = Math.round(qtyOrdered * unitCost * 100) / 100;
       const notes = getVal('notes');
 
-      // Resolve supplier ID
+      // Look up supplier by ID or business name; fall back to default vendor ID if unmatched
       let resolvedSupplierId = 'SUP-00001';
       let supplierName = supplierInput || 'Legacy Vendor';
 
@@ -227,7 +267,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
         supplierName = foundSup.supplier_name;
       }
 
-      // Check if product exists in catalog
+      // Match line item against active catalog by name or SKU; synthesize legacy SKU if absent
       const foundProd = products.find(p =>
         p.item_name.toLowerCase() === itemName.toLowerCase() ||
         p.item_sn.toLowerCase() === itemName.toLowerCase()
@@ -243,6 +283,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
         total_cost: totalCost,
       };
 
+      // Create a new PO group or append the line item (and distinct notes) to an existing PO
       if (!poMap.has(poNum)) {
         const errors: string[] = [];
         if (!supplierInput) errors.push('Supplier is required');
@@ -272,14 +313,20 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     return Array.from(poMap.values());
   }, [parsedRows, columnMapping, currentStep, suppliers, products]);
 
+  // Aggregate purchasing value across all grouped POs for the preview & success cards
   const totalCostAllOrders = useMemo(() => {
     return groupedOrders.reduce((sum, po) => sum + po.items.reduce((iSum, it) => iSum + it.total_cost, 0), 0);
   }, [groupedOrders]);
 
+  // Total count of individual product line items across all grouped POs
   const totalLineItems = useMemo(() => {
     return groupedOrders.reduce((sum, po) => sum + po.items.length, 0);
   }, [groupedOrders]);
 
+  /**
+   * Builds the final PurchaseOrder payload array and commits it atomically to SQLite.
+   * Respects the `updateInventory` safeguard so historical migrations do not double-count stock.
+   */
   const handleConfirmImport = async () => {
     if (groupedOrders.length === 0) return;
     setIsSubmitting(true);
@@ -308,6 +355,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
     }
   };
 
+  // Do not render modal markup when closed
   if (!isOpen) return null;
 
   return (
@@ -372,9 +420,10 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
         {/* Body Content */}
         <div className="p-6 overflow-y-auto flex-1 bg-slate-50/50 space-y-4">
 
-          {/* STEP 1: Upload */}
+          {/* STEP 1: Upload or Paste CSV Data */}
           {currentStep === 'upload' && (
             <div className="space-y-4">
+              {/* Input Mode Toggle (Spreadsheet File vs. Raw Text Paste) */}
               <div className="flex border-b border-slate-200 text-xs font-bold space-x-4 pb-1">
                 <button
                   type="button"
@@ -540,9 +589,10 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
             </div>
           )}
 
-          {/* STEP 3: Preview */}
+          {/* STEP 3: Group, Safeguard Selection & Pre-Flight Preview */}
           {currentStep === 'preview' && (
             <div className="space-y-4">
+              {/* Aggregate Import KPI Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 bg-white rounded-xl border border-slate-200">
                   <span className="text-[10px] text-slate-500 font-bold uppercase block">Grouped POs</span>

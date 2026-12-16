@@ -1,3 +1,12 @@
+/**
+ * AuditLogManager.tsx
+ * Role-based cryptographic Security & Compliance Audit Trail viewer for SmartSales POS.
+ * Classifies audit entries into Critical risk anomalies vs. Informational baseline
+ * operations, surfaces manager pattern-detection KPIs (voids/returns, inventory
+ * variance shrinkages, and security overrides), runs SHA-256 hash-chain integrity
+ * verification, exports filtered CSV compliance reports, and opens raw tamper-hash
+ * audit certificates for individual events.
+ */
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { AuditLogEntry, UserRole, AuditCategory, AuditSeverity } from '../../types';
@@ -24,10 +33,16 @@ import {
   Ban
 } from 'lucide-react';
 
+/** Primary top-level filter separating high-risk critical events from routine logs. */
 export type EventLevelFilter = 'ALL' | 'CRITICAL' | 'INFORMATIONAL';
+/** Secondary focus presets available when inspecting Critical audit events. */
 export type CriticalSubFilter = 'ALL_CRITICAL' | 'VOIDS_RETURNS' | 'INVENTORY_ANOMALIES' | 'SECURITY_OVERRIDES';
 
-// Helper to determine if an event is classified as Critical vs Informational
+/**
+ * Determine whether an audit log entry represents a high-risk Critical event
+ * (based on ALERT/WARNING severity or privileged/destructive action codes)
+ * rather than a routine Informational operation.
+ */
 export const isCriticalEvent = (log: AuditLogEntry): boolean => {
   if (!log) return false;
   if (log.severity === 'ALERT' || log.severity === 'WARNING') return true;
@@ -45,7 +60,10 @@ export const isCriticalEvent = (log: AuditLogEntry): boolean => {
   return criticalActions.includes(log.action || '');
 };
 
-// Classify specific anomaly type for pattern analysis
+/**
+ * Categorize an audit log entry into a specific operational anomaly pattern
+ * (`VOID`, `INVENTORY`, `SECURITY`, `WARNING`, or `ROUTINE`) with badge styling.
+ */
 export const getAnomalyType = (log: AuditLogEntry): {
   type: 'VOID' | 'INVENTORY' | 'SECURITY' | 'WARNING' | 'ROUTINE';
   label: string;
@@ -88,20 +106,28 @@ export const getAnomalyType = (log: AuditLogEntry): {
   };
 };
 
+/**
+ * Security audit console providing anomaly KPI cards, multi-dimensional filters,
+ * cryptographic hash-chain validation, CSV export, and per-event certificate inspection.
+ */
 export const AuditLogManager: React.FC = () => {
+  // Access immutable audit trail and hash-chain verification helper from POS context
   const { auditLogs, verifyAuditTrailIntegrity, activeStaff } = usePos();
 
+  // Search query, primary/secondary risk filters, and attribute dropdown filter states
   const [searchTerm, setSearchTerm] = useState('');
   const [eventLevel, setEventLevel] = useState<EventLevelFilter>('ALL');
   const [criticalSubFilter, setCriticalSubFilter] = useState<CriticalSubFilter>('ALL_CRITICAL');
   const [selectedRole, setSelectedRole] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedSeverity, setSelectedSeverity] = useState<string>('ALL');
+
+  // Certificate inspection modal entry and hash-chain verification feedback state
   const [inspectedEntry, setInspectedEntry] = useState<AuditLogEntry | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationResult, setVerificationResult] = useState<{ verified: boolean; message: string } | null>(null);
 
-  // High-level anomaly metrics for managers
+  // High-level anomaly metrics displayed in the top manager summary cards
   const patternMetrics = useMemo(() => {
     const safeLogs = Array.isArray(auditLogs) ? auditLogs.filter(Boolean) : [];
     const total = safeLogs.length;
@@ -138,7 +164,7 @@ export const AuditLogManager: React.FC = () => {
     };
   }, [auditLogs]);
 
-  // Filtered logs with Critical vs Informational and sub-filters
+  // Apply text search, event-level classification, critical sub-filter, role, category, and severity filters
   const filteredLogs = useMemo(() => {
     const safeLogs = Array.isArray(auditLogs) ? auditLogs.filter(Boolean) : [];
     return safeLogs.filter(log => {
@@ -186,6 +212,7 @@ export const AuditLogManager: React.FC = () => {
     });
   }, [auditLogs, searchTerm, eventLevel, criticalSubFilter, selectedRole, selectedCategory, selectedSeverity]);
 
+  // Run cryptographic hash-chain validation across all audit records and surface the verification banner
   const handleVerifyLedger = () => {
     setIsVerifying(true);
     setTimeout(() => {
@@ -198,6 +225,7 @@ export const AuditLogManager: React.FC = () => {
     }, 700);
   };
 
+  // Serialize the currently filtered audit rows (with classification and tamper hash) to a downloadable CSV file
   const handleExportCSV = () => {
     const headers = [
       'Audit ID', 
@@ -243,6 +271,7 @@ export const AuditLogManager: React.FC = () => {
     document.body.removeChild(link);
   };
 
+  // Render a color-coded icon badge corresponding to an audit entry's severity level
   const getSeverityBadge = (severity: AuditSeverity) => {
     switch (severity) {
       case 'ALERT':
@@ -276,6 +305,7 @@ export const AuditLogManager: React.FC = () => {
     }
   };
 
+  // Clear search input and restore all level, role, category, and severity filters to defaults
   const resetAllFilters = () => {
     setSearchTerm('');
     setEventLevel('ALL');
@@ -285,6 +315,7 @@ export const AuditLogManager: React.FC = () => {
     setSelectedSeverity('ALL');
   };
 
+  // Flag used to conditionally display the "Reset Filters" control
   const isFilterActive = 
     searchTerm !== '' || 
     eventLevel !== 'ALL' || 

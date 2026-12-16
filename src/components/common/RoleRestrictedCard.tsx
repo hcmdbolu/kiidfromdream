@@ -1,9 +1,15 @@
+/**
+ * Role-based access restriction notice card.
+ * Shown whenever the logged-in staff member attempts to access a module requiring
+ * a higher RBAC tier, displaying their current role alongside operator-switch actions.
+ */
 import React from 'react';
 import { usePos } from '../../context/PosContext';
 import { UserRole } from '../../types';
 import { ROLE_BADGES } from '../../utils/rbac';
 import { ShieldAlert, Lock, ArrowLeft, KeyRound, CheckCircle2, XCircle } from 'lucide-react';
 
+/** Props describing the restricted module and minimum privilege needed to open it. */
 interface RoleRestrictedCardProps {
   moduleName: string;
   minRoleRequired: UserRole | 'Manager or Admin' | 'Supervisor, Manager or Admin';
@@ -11,12 +17,16 @@ interface RoleRestrictedCardProps {
   onBackToPos?: () => void;
 }
 
+/**
+ * Renders a security gate card comparing the active staff role against required privileges.
+ */
 export const RoleRestrictedCard: React.FC<RoleRestrictedCardProps> = ({
   moduleName,
   minRoleRequired,
   description,
   onBackToPos,
 }) => {
+  // Read current staff identity and modal launcher for switching to an authorized operator
   const { activeStaff, openLoginModal } = usePos();
   const currentBadge = ROLE_BADGES[activeStaff.role];
 

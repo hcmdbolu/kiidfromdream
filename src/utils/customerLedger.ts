@@ -1,3 +1,8 @@
+/**
+ * Customer financial ledger, FIFO debt aging, and balance reconciliation utilities.
+ * Combines paid sales, credit invoices, counter deposits, debt repayments, return credits,
+ * and audited adjustments into a single chronological customer statement and discrepancy auditor.
+ */
 import {
   Customer,
   CustomerBalanceAdjustment,
@@ -6,6 +11,7 @@ import {
   SaleTransaction,
 } from '../types';
 
+/** Aging bucket classification and UI badge metadata for a customer's unpaid debt balance. */
 export interface DebtAgingInfo {
   category: 'Current' | '31-60 Days' | '61-90 Days' | '90+ Days';
   days: number;
@@ -17,6 +23,7 @@ export interface DebtAgingInfo {
   earliestUnpaidTxnId?: string;
 }
 
+/** Standardized product line item displayed inside expandable ledger statement rows. */
 export interface UnifiedLedgerLineItem {
   item_name: string;
   quantity_sold: number;
@@ -25,6 +32,7 @@ export interface UnifiedLedgerLineItem {
   total_amount: number;
 }
 
+/** Single chronological row in a customer's unified Statement of Account with running debt balance. */
 export interface UnifiedCustomerLedgerEntry {
   id: string;
   date_time: string;
@@ -62,6 +70,7 @@ export interface UnifiedCustomerLedgerEntry {
   adjustment_raw?: CustomerBalanceAdjustment;
 }
 
+/** Diagnostic finding identifying an unexplained jump between expected and stored customer balances. */
 export interface BalanceJumpFinding {
   id: string;
   fromDate: string;
@@ -81,6 +90,7 @@ export interface BalanceJumpFinding {
   explanation: string;
 }
 
+/** Complete reconciliation audit comparing a customer's stored balance against their reconstructed ledger. */
 export interface CustomerReconciliationAudit {
   customer: Customer;
   storedBalance: number;
@@ -94,6 +104,10 @@ export interface CustomerReconciliationAudit {
   adjustmentsCount: number;
 }
 
+/**
+ * Parses ISO, local slash-formatted, or human-readable POS timestamps into Unix milliseconds.
+ * Returns 0 if the input is empty or cannot be parsed.
+ */
 export const parseLedgerTimestamp = (rawDate?: string | null): number => {
   if (!rawDate || typeof rawDate !== 'string') return 0;
   const trimmed = rawDate.trim();
@@ -187,6 +201,7 @@ export const formatLedgerDateTime = (rawDate?: string | null): string => {
   return `${datePart}, ${timePart}`;
 };
 
+// Extract normalized line items from a multi-item or legacy single-item sale transaction
 const extractSaleLineItems = (sale: SaleTransaction): UnifiedLedgerLineItem[] => {
   if (Array.isArray(sale.items) && sale.items.length > 0) {
     return sale.items.map(it => {
@@ -219,6 +234,7 @@ const extractSaleLineItems = (sale: SaleTransaction): UnifiedLedgerLineItem[] =>
   return [];
 };
 
+// Extract normalized returned line items from a multi-item or legacy single-item refund record
 const extractRefundLineItems = (ref: RefundRecord): UnifiedLedgerLineItem[] => {
   if (Array.isArray(ref.items) && ref.items.length > 0) {
     return ref.items.map(it => {
@@ -250,6 +266,7 @@ const extractRefundLineItems = (ref: RefundRecord): UnifiedLedgerLineItem[] => {
   return [];
 };
 
+// Format a human-readable settlement description (splits, POS terminal, bank details, or cash change) for a paid sale
 const formatPaidSaleChannel = (s: SaleTransaction): string => {
   if (s.payment_method === 'Split Payment' && Array.isArray(s.payment_splits) && s.payment_splits.length > 0) {
     return `Split: ${s.payment_splits.map(sp => `${sp.method} ₦${(Number(sp.amount) || 0).toLocaleString()}`).join(' + ')}`;
@@ -277,6 +294,7 @@ const formatPaidSaleChannel = (s: SaleTransaction): string => {
   return `${s.payment_method || 'Paid in Full'}${s.payment_reference ? ` (Ref: ${s.payment_reference})` : ''}`;
 };
 
+// Format the payment destination description for a customer debt repayment receipt
 const formatRepaymentChannel = (r: CustomerDebtRepayment): string => {
   if (r.payment_method === 'POS') {
     let details = r.pos_terminal_name ? `POS: ${r.pos_terminal_name}` : 'POS Terminal';
@@ -292,6 +310,9 @@ const formatRepaymentChannel = (r: CustomerDebtRepayment): string => {
   return 'Cash Drawer';
 };
 
+/**
+ * Maps a ledger entry type to its display label and Tailwind badge classes for Statement of Account UI.
+ */
 export const getLedgerEntryTypeMeta = (
   type: UnifiedCustomerLedgerEntry['type']
 ): { label: string; badgeClass: string } => {
@@ -416,6 +437,11 @@ export const getCustomerDebtAging = (
   }
 };
 
+/**
+ * Builds a complete chronological financial ledger for a customer by merging sales,
+ * counter deposits, debt repayments, return credits/refunds, audited balance adjustments,
+ * and legacy opening balances, then computing the running debt balance on every row.
+ */
 export const buildCustomerUnifiedLedger = (
   customer: Customer,
   allSales: SaleTransaction[],

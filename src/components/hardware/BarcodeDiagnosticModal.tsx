@@ -1,3 +1,11 @@
+/**
+ * BarcodeDiagnosticModal.tsx
+ * Interactive hardware testing and diagnostics modal for USB HID (keyboard-wedge)
+ * barcode scanners in SmartSales POS. Captures live scanner input or manual
+ * keystrokes, measures inter-keystroke latency and scan duration, checks catalog
+ * resolution against product SKU/barcode fields, plays optional audio feedback,
+ * and maintains a rolling session log of recent test scans.
+ */
 import React, { useState, useEffect, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
@@ -22,18 +30,27 @@ import {
   Sparkles
 } from 'lucide-react';
 
+/** Props controlling visibility and dismissal of the barcode diagnostic modal. */
 interface BarcodeDiagnosticModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+/** Single recorded diagnostic scan entry enriched with a unique ID and optional catalog match. */
 interface ScanLogEntry extends ScanMetadata {
   id: string;
   matchedProduct?: Product;
 }
 
+/**
+ * Modal tool for verifying handheld barcode scanner speed, carriage-return
+ * termination, and inventory catalog matching before live POS checkout.
+ */
 export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ isOpen, onClose }) => {
+  // Access active inventory catalog for live SKU/barcode resolution
   const { products } = usePos();
+
+  // Diagnostic input, audio feedback toggle, scan history (max 20), and UI status states
   const [testInput, setTestInput] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [scanLogs, setScanLogs] = useState<ScanLogEntry[]>([]);
@@ -42,7 +59,7 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
   const [isFocused, setIsFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Auto-focus input when modal opens
+  // Auto-focus the scan capture input shortly after the modal mounts/animates open
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => {
@@ -51,17 +68,18 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
     }
   }, [isOpen]);
 
-  // Handle scanned barcode payload
+  // Process a captured barcode string, look up a matching product, play audio cues, and log timing metrics
   const handleScannedBarcode = (barcode: string, meta: ScanMetadata) => {
     const cleanBarcode = barcode.trim();
     if (!cleanBarcode) return;
 
-    // Search catalog for matching product by item_sn or barcode
+    // Search catalog for matching product by item_sn or barcode (case-insensitive)
     const matched = products.find(p => 
       p.item_sn.toLowerCase() === cleanBarcode.toLowerCase() ||
       (p.barcode && p.barcode.toLowerCase() === cleanBarcode.toLowerCase())
     );
 
+    // Emit audible success/error chime if sound feedback is enabled
     if (soundEnabled) {
       if (matched) {
         playScanSuccessBeep();
@@ -77,13 +95,14 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
       matchedProduct: matched,
     };
 
+    // Update latest diagnostic card, prepend to rolling 20-scan history, and refocus input
     setCurrentResult(logEntry);
     setScanLogs(prev => [logEntry, ...prev.slice(0, 19)]); // Keep last 20
     setTestInput('');
     inputRef.current?.focus();
   };
 
-  // Listen to scanner events while modal is open
+  // Intercept fast hardware keystroke bursts globally while the modal is open (even inside the text input)
   useBarcodeScanner({
     onScan: handleScannedBarcode,
     enabled: isOpen,
@@ -92,6 +111,7 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
     maxIntervalMs: 55,
   });
 
+  // Allow operators to simulate a scan by typing a code manually and pressing Enter
   const handleManualEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && testInput.trim()) {
       e.preventDefault();
@@ -108,18 +128,20 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
     }
   };
 
+  // Copy a scanned barcode string to the system clipboard and show temporary checkmark confirmation
   const copyToClipboard = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  // Do not mount the overlay when the modal is closed
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Header */}
+        {/* Header: tool branding, chime mute toggle, and close button */}
         <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400 shadow-inner">
@@ -320,6 +342,7 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
               )}
             </div>
           ) : (
+            // Empty state displayed before the first barcode is scanned
             <div className="p-8 text-center bg-white rounded-xl border border-dashed border-slate-300">
               <ScanLine className="w-8 h-8 text-slate-400 mx-auto mb-2 animate-bounce" />
               <h4 className="font-bold text-slate-700 text-sm">Awaiting First Barcode Scan</h4>

@@ -1,3 +1,17 @@
+/**
+ * SupplierBulkImportModal.tsx
+ *
+ * Four-step wizard modal for batch importing and merging vendor profiles into
+ * SmartSales POS from CSV/TSV/Excel spreadsheets or pasted tabular text.
+ *
+ * Key features:
+ * - Downloadable sample CSV template with standard vendor columns
+ * - Heuristic column auto-mapping with manual column dropdown overrides
+ * - Payment terms, lead-time, product catalog tag, and status normalization
+ * - Duplicate matching against existing database suppliers (by business name or phone digits)
+ * - Pre-flight validation ledger highlighting new vendors, merge candidates, and row errors
+ * - Atomic bulk upsert via PosContext
+ */
 import React, { useState, useRef, useMemo, ChangeEvent, DragEvent } from 'react';
 import { usePos } from '../../context/PosContext';
 import { parseSpreadsheetFile } from '../../utils/spreadsheet';
@@ -23,12 +37,14 @@ import {
 } from 'lucide-react';
 import { parseCSV } from '../customers/CustomerBulkImportModal';
 
+/** Props controlling modal visibility, dismissal, and optional post-import callback. */
 interface SupplierBulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (count: number) => void;
 }
 
+/** Schema descriptor for a mappable Supplier spreadsheet column. */
 export interface SupplierTargetField {
   key: string;
   label: string;
@@ -36,6 +52,7 @@ export interface SupplierTargetField {
   description: string;
 }
 
+/** Ordered list of SmartSales supplier fields presented in Step 2 (Map Columns). */
 const TARGET_FIELDS: SupplierTargetField[] = [
   { key: 'supplier_name', label: 'Supplier / Vendor Name', required: true, description: 'Business or vendor entity name (e.g. Dangote Agro Allied, Mackerel Imports Ltd)' },
   { key: 'contact_person', label: 'Contact Person / Rep', required: false, description: 'Sales rep or account manager name' },
@@ -48,15 +65,21 @@ const TARGET_FIELDS: SupplierTargetField[] = [
   { key: 'status', label: 'Status', required: false, description: 'Active or Inactive (defaults to Active)' },
 ];
 
+/** Downloadable sample CSV template illustrating vendor contacts, credit terms, and supplied catalogs. */
 const SAMPLE_CSV = `Supplier Name,Contact Person,Phone Number,Email Address,Warehouse Address,Payment Terms,Lead Time (Days),Products Supplied,Status
 Atlantic Seafoods Ltd,Captain Johnson,08031112233,sales@atlanticseafoods.ng,Tin Can Island Port Apapa Lagos,Net 7 Days,2,"Frozen Fish, Mackerel, Croaker",Active
 Grand Cereals Flour Mills,Mallam Garba,08149998877,orders@grandcereals.com,Plot 14 Industrial Layout Jos,Net 30 Days,5,"Flour, Semovita, Feed",Active
 Prime Poultry & Cold Chain,Dr. Mrs. Adeleke,07038887766,adeleke@primepoultry.ng,Ikorodu Express Farm Complex Lagos,Cash on Delivery,1,"Chicken Wings, Whole Chicken",Active
 Golden Oil Refineries,Mr. Obi,08097776655,obi@goldenoil.com,Aba Road Port Harcourt,Net 7 Days,3,"Vegetable Oil, Palm Olein",Active`;
 
+/**
+ * Wizard modal that guides staff through uploading, mapping, validating,
+ * and committing a bulk list of suppliers into the central POS database.
+ */
 export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const { suppliers, bulkAddSuppliers } = usePos();
 
+  // Wizard step progression and file/paste upload state
   const [currentStep, setCurrentStep] = useState<'upload' | 'map' | 'preview' | 'success'>('upload');
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
   const [pastedText, setPastedText] = useState('');
@@ -64,18 +87,20 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Parsed CSV
+  // Parsed spreadsheet headers, raw rows, and target-field -> column-index map
   const [parsedHeaders, setParsedHeaders] = useState<string[]>([]);
   const [parsedRows, setParsedRows] = useState<string[][]>([]);
   const [columnMapping, setColumnMapping] = useState<Record<string, number>>({});
 
-  // Options
+  // Merge behavior flag, submission guard, and final imported record count
   const [updateExisting, setUpdateExisting] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [importCount, setImportCount] = useState(0);
 
+  // Hidden file input ref clicked programmatically from the dropzone
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  /** Generates and downloads the sample supplier CSV template in the browser. */
   const handleDownloadTemplate = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -88,6 +113,10 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     URL.revokeObjectURL(url);
   };
 
+  /**
+   * Parses raw CSV text (or accepts pre-parsed spreadsheet rows), heuristically
+   * matches headers to `TARGET_FIELDS`, and advances the wizard to column mapping.
+   */
   const processFileContent = (content: string, name?: string, preParsed?: { headers: string[]; rows: string[][] }) => {
     setUploadError(null);
     try {
@@ -129,6 +158,7 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     }
   };
 
+  /** Reads an uploaded CSV, TSV, or Excel file via the shared spreadsheet parser. */
   const handleIncomingFile = async (file: File) => {
     try {
       const parsed = await parseSpreadsheetFile(file, parseCSV);
@@ -138,12 +168,14 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     }
   };
 
+  /** Handles file selection from the hidden file input picker. */
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     void handleIncomingFile(file);
   };
 
+  /** Handles spreadsheet files dropped onto the upload dropzone. */
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -152,7 +184,10 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     void handleIncomingFile(file);
   };
 
-  // Pre-flight data mapping & validation
+  /**
+   * Maps parsed rows into normalized supplier preview records, validates required fields,
+   * and checks for duplicate matches against existing suppliers in PosContext.
+   */
   const previewData = useMemo(() => {
     if (currentStep !== 'preview' && currentStep !== 'success') return [];
 
@@ -168,11 +203,13 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
       const email = getVal('email');
       const address = getVal('address');
       
+      // Normalize free-text payment terms into supported PaymentTerms union values
       let paymentTerms: PaymentTerms = 'Cash on Delivery';
       const rawTerms = getVal('payment_terms').toLowerCase();
       if (rawTerms.includes('7')) paymentTerms = 'Net 7 Days';
       else if (rawTerms.includes('30')) paymentTerms = 'Net 30 Days';
 
+      // Clamp lead time to >= 1 day, split comma-delimited catalog items, and default status to Active
       const leadTimeDays = Math.max(1, parseInt(getVal('lead_time_days'), 10) || 3);
       const rawProducts = getVal('products_supplied');
       const productsSupplied = rawProducts ? rawProducts.split(',').map(s => s.trim()).filter(Boolean) : [];
@@ -213,8 +250,13 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     });
   }, [parsedRows, columnMapping, currentStep, suppliers]);
 
+  // Subset of preview rows that passed validation and are eligible for database commit
   const validRows = useMemo(() => previewData.filter(r => r.isValid), [previewData]);
 
+  /**
+   * Serializes valid preview records into Partial<Supplier> payloads (retaining existing IDs
+   * when merge mode is active) and commits them in bulk through PosContext.
+   */
   const handleConfirmImport = async () => {
     if (validRows.length === 0) return;
     setIsSubmitting(true);
@@ -244,6 +286,7 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
     }
   };
 
+  // Do not render modal markup when closed
   if (!isOpen) return null;
 
   return (
@@ -308,9 +351,10 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
         {/* Body Content */}
         <div className="p-6 overflow-y-auto flex-1 bg-slate-50/50 space-y-4">
           
-          {/* STEP 1: Upload */}
+          {/* STEP 1: Upload or Paste CSV Data */}
           {currentStep === 'upload' && (
             <div className="space-y-4">
+              {/* Input Mode Toggle (Spreadsheet File vs. Raw Text Paste) */}
               <div className="flex border-b border-slate-200 text-xs font-bold space-x-4 pb-1">
                 <button
                   type="button"
@@ -477,9 +521,10 @@ export const SupplierBulkImportModal: React.FC<SupplierBulkImportModalProps> = (
             </div>
           )}
 
-          {/* STEP 3: Preview */}
+          {/* STEP 3: Pre-Flight Validation & Audit Preview */}
           {currentStep === 'preview' && (
             <div className="space-y-4">
+              {/* Import Validation KPI Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div className="p-3 bg-white rounded-xl border border-slate-200">
                   <span className="text-[10px] text-slate-500 font-bold uppercase block">Total Rows</span>

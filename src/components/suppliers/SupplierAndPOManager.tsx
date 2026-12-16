@@ -1,3 +1,20 @@
+/**
+ * SupplierAndPOManager.tsx
+ *
+ * Central procurement workspace in SmartSales POS combining Purchase Order (PO)
+ * lifecycle management and the Registered Suppliers directory.
+ *
+ * Key features:
+ * - Multi-item Purchase Order creation with live unit cost, quantity, and total calculation
+ * - Partial and full Goods Receiving (GRN) workflow with backorder validation, live stock
+ *   preview, and unambiguous batch expiry date controls
+ * - PO details & chronological receiving batch ledger modal
+ * - Printable / downloadable PDF Goods Received Note (GRN) voucher and A4 Suppliers Directory
+ * - Full supplier CRUD with active-order deletion protection
+ * - Role-based permission gating (`CAN_CREATE_PO`, `CAN_CANCEL_PO`, `CAN_RECEIVE_GOODS`,
+ *   `CAN_MANAGE_SUPPLIERS`) with Manager/Admin/Supervisor PIN override fallback
+ * - Integration with bulk CSV/Excel import wizards for suppliers and historical POs
+ */
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
@@ -37,12 +54,14 @@ import { PinAuthModal } from '../security/PinAuthModal';
 import { SupplierBulkImportModal } from './SupplierBulkImportModal';
 import { PurchaseOrderBulkImportModal } from './PurchaseOrderBulkImportModal';
 
+/** Optional entry props allowing other screens to deep-link into a tab or prefill a PO draft. */
 interface SupplierAndPOManagerProps {
   initialTab?: 'suppliers' | 'orders';
   prefilledSupplierId?: string;
   prefilledItemSn?: string;
 }
 
+/** In-memory line-item representation used while building a new multi-item PO. */
 interface DraftPoItem {
   item_sn: string;
   item_name: string;
@@ -53,6 +72,10 @@ interface DraftPoItem {
   expiry_date?: string;
 }
 
+/**
+ * Primary Supplier & Purchase Order management screen with tabbed views for
+ * active/historical Purchase Orders and the Registered Suppliers directory.
+ */
 export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
   initialTab = 'orders',
   prefilledSupplierId,
@@ -75,11 +98,13 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     receiptSettings
   } = usePos();
 
+  // Role-based permissions for sensitive procurement and vendor actions
   const canCreatePo = hasPermission('CAN_CREATE_PO');
   const canCancelPo = hasPermission('CAN_CANCEL_PO');
   const canReceiveGoods = hasPermission('CAN_RECEIVE_GOODS');
   const canManageSuppliers = hasPermission('CAN_MANAGE_SUPPLIERS');
 
+  // Active sub-tab ('orders' vs. 'suppliers') and bulk CSV/Excel import modal toggles
   const [activeSubTab, setActiveSubTab] = useState<'orders' | 'suppliers'>(initialTab);
   const [isSupplierBulkOpen, setIsSupplierBulkOpen] = useState(false);
   const [isPoBulkOpen, setIsPoBulkOpen] = useState(false);
@@ -136,6 +161,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     status: 'Active' as 'Active' | 'Inactive',
   });
 
+  // Edit-supplier modal state and controlled form fields
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [editSupplierForm, setEditSupplierForm] = useState({
     supplier_name: '',
@@ -148,7 +174,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     status: 'Active' as 'Active' | 'Inactive',
   });
 
-  // When opening Create PO modal, initialize default draft item
+  /**
+   * Opens the Create PO modal, computes a default expected delivery date from the
+   * selected supplier's lead time, and seeds the draft list with an initial product row.
+   */
   const openCreatePoModal = (supplierId?: string) => {
     const targetSupplierId = supplierId || prefilledSupplierId || suppliers[0]?.supplier_id || '';
     setPoSupplierId(targetSupplierId);
@@ -178,6 +207,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     setIsPoModalOpen(true);
   };
 
+  /**
+   * Adds the currently selected product to the draft PO. If the SKU is already present,
+   * increments its ordered quantity and updates the unit cost and line subtotal.
+   */
   const handleAddDraftItem = () => {
     if (!selectedProductSn || currentQty <= 0) return;
     const prod = products.find(p => p.item_sn === selectedProductSn);
@@ -213,10 +246,12 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Removes a product line item from the draft Purchase Order by SKU. */
   const handleRemoveDraftItem = (item_sn: string) => {
     setDraftItems(prev => prev.filter(i => i.item_sn !== item_sn));
   };
 
+  /** Updates a draft line item's ordered quantity and recalculates its rounded subtotal. */
   const handleDraftItemQtyChange = (item_sn: string, qty: number) => {
     if (qty <= 0) return;
     setDraftItems(prev => prev.map(item => {
@@ -231,6 +266,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }));
   };
 
+  /** Updates a draft line item's wholesale unit cost and recalculates its rounded subtotal. */
   const handleDraftItemCostChange = (item_sn: string, cost: number) => {
     if (cost < 0) return;
     setDraftItems(prev => prev.map(item => {
@@ -245,9 +281,11 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }));
   };
 
+  // Live aggregate value and unit count for the Create PO modal summary footer
   const totalDraftOrderCost = draftItems.reduce((acc, it) => acc + it.total_cost, 0);
   const totalDraftOrderQty = draftItems.reduce((acc, it) => acc + it.quantity_ordered, 0);
 
+  /** Opens Create PO directly if permitted, otherwise prompts for Manager/Admin PIN override. */
   const handleRequestCreatePo = () => {
     if (canCreatePo) {
       openCreatePoModal();
@@ -260,6 +298,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Opens Register Supplier modal if permitted, otherwise prompts for Manager/Admin PIN override. */
   const handleRequestAddSupplier = () => {
     if (canManageSuppliers) {
       setIsSupplierModalOpen(true);
@@ -272,6 +311,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Cancels an active Purchase Order after confirmation or Manager/Admin PIN authorization. */
   const handleRequestCancelPo = (poId: string) => {
     if (canCancelPo) {
       if (confirm(`Are you sure you want to cancel Purchase Order ${poId}?`)) {
@@ -286,6 +326,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Validates draft line items and submits a new multi-item Purchase Order to PosContext. */
   const handleCreatePoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (draftItems.length === 0) {
@@ -399,6 +440,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     });
   };
 
+  /** Resets all "Receiving Now" item quantities in the goods receiving modal to zero. */
   const handleClearAllReceiving = () => {
     setReceivingItemsMap(prev => {
       const nextMap = { ...prev };
@@ -409,7 +451,11 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     });
   };
 
-  // Open Receiving Goods Modal
+  /**
+   * Permission-gated initializer for the Goods Receiving modal.
+   * Normalizes both multi-item and legacy single-item POs and prefills remaining
+   * backorder quantities alongside existing or default (+30d) batch expiry dates.
+   */
   const openReceiveModal = (po: PurchaseOrder) => {
     if (!canReceiveGoods) {
       setOverrideContext({
@@ -458,6 +504,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     setReceivingPo(po);
   };
 
+  /**
+   * Validates received quantities against remaining backorders, strips zero-quantity
+   * rows, and atomically records the shipment and stock increments via PosContext.
+   */
   const handleConfirmReceiveSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!receivingPo) return;
@@ -516,12 +566,14 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Persists a newly registered supplier profile and closes the registration modal. */
   const handleCreateSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     addSupplier(supplierForm);
     setIsSupplierModalOpen(false);
   };
 
+  /** Populates the edit form with the selected supplier's current fields and opens the modal. */
   const handleOpenEditSupplier = (supplier: Supplier) => {
     setEditingSupplier(supplier);
     setEditSupplierForm({
@@ -536,6 +588,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     });
   };
 
+  /** Saves edited supplier attributes back to PosContext and dismisses the edit modal. */
   const handleUpdateSupplierSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSupplier) return;
@@ -543,6 +596,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     setEditingSupplier(null);
   };
 
+  /**
+   * Blocks deletion when a supplier still has PENDING or PARTIALLY_RECEIVED orders;
+   * otherwise requests confirmation (or PIN override) before permanent removal.
+   */
   const handleDeleteSupplierClick = (supplier: Supplier) => {
     // Check if there are active purchase orders for this supplier
     const activeOrders = purchaseOrders.filter(
@@ -570,6 +627,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
+  /** Permanently deletes a cancelled PO record after confirmation or PIN authorization. */
   const handleDeletePoClick = async (poId: string) => {
     const performDelete = async () => {
       if (confirm(`Are you sure you want to permanently delete purchase order record ${poId}?`)) {
@@ -591,7 +649,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
     }
   };
 
-  // Helper to get total ordered, received, and pending across PO items
+  /**
+   * Normalizes multi-item and legacy single-item PO shapes and computes aggregate
+   * ordered, received, pending unit totals, and overall fulfillment percentage.
+   */
   const getPoMetrics = (po: PurchaseOrder) => {
     const items = po.items && po.items.length > 0
       ? po.items
@@ -1035,6 +1096,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                   </div>
                 </div>
 
+                {/* Card Footer: Quick PO Shortcut */}
                 <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
                   <button
                     onClick={() => openCreatePoModal(supplier.supplier_id)}
@@ -2081,6 +2143,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
       {grnPrintPo && (
         <div className="grn-modal-wrapper fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="grn-modal-card bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-slate-200 my-8">
+            {/* Screen-Only GRN Toolbar (PDF Download, Print & Close) */}
             <div className="bg-slate-900 text-white p-4 flex items-center justify-between no-print">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-indigo-400" />
@@ -2284,6 +2347,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
               </div>
             </div>
 
+            {/* Screen-Only GRN Footer Controls */}
             <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 no-print">
               <button
                 type="button"
@@ -2339,7 +2403,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
         onClose={() => setIsPoBulkOpen(false)}
       />
 
-      {/* Hidden Printable Directory of All Suppliers */}
+      {/* Hidden Printable Directory of All Suppliers (A4 print / PDF export target) */}
       <div id="printable-suppliers-directory" className="hidden print:block bg-white text-black p-6 font-sans text-xs space-y-4">
         <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-end">
           <div>

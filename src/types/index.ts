@@ -1,3 +1,15 @@
+/**
+ * Core domain TypeScript types and interfaces for SmartSales POS.
+ * Defines shared data shapes for products, payments, bank/POS treasury accounts,
+ * sales transactions, customers, suppliers, purchase orders, staff RBAC, refunds,
+ * inventory audits, held/voided orders, audit logs, receipt branding, and discount rules.
+ */
+
+// -------------------------------------------------------------
+// PRODUCT CATALOG & MULTI-UNIT INVENTORY TYPES
+// -------------------------------------------------------------
+
+/** Built-in and custom store category labels assigned to inventory products. */
 export type ProductCategory = 
   | 'General'
   | 'Groceries'
@@ -16,6 +28,7 @@ export type ProductCategory =
   | 'Dried Fish'
   | string;
 
+/** Supported base and bulk units of measure for stocked items. */
 export type ProductUnit = 
   | 'PCS' 
   | 'PIECES' 
@@ -35,8 +48,10 @@ export type ProductUnit =
   | 'METERS'
   | string;
 
+/** Active/inactive lifecycle flag controlling whether a product is sellable at POS. */
 export type ProductStatus = 'Active' | 'Inactive';
 
+/** Inventory SKU record storing pricing, stock levels, supplier linkage, and optional bulk packaging rules. */
 export interface Product {
   item_sn: string; // e.g. ITEM-00045
   item_name: string; // e.g. Product Name
@@ -63,6 +78,11 @@ export interface Product {
   allow_loose_sales?: boolean;     // Whether loose unit sales are permitted (default: true)
 }
 
+// -------------------------------------------------------------
+// PAYMENTS, POS TERMINALS & TREASURY LEDGER TYPES
+// -------------------------------------------------------------
+
+/** Accepted settlement methods for counter sales and split payments. */
 export type PaymentMethod = 
   | 'Cash' 
   | 'Bank Transfer' 
@@ -73,9 +93,12 @@ export type PaymentMethod =
   | 'Split Payment'
   | 'Credit / Pay Later';
 
+/** Classification distinguishing wireless card terminals from direct commercial bank accounts. */
 export type PosAccountType = 'POS_TERMINAL' | 'BANK_TRANSFER_ACCOUNT';
+/** Supported Nigerian payment terminal providers and commercial banks. */
 export type PosProvider = 'Moniepoint' | 'OPay' | 'GTBank' | 'Zenith Bank' | 'Access Bank' | 'PalmPay' | 'FirstBank' | 'Stanbic IBTC' | 'Kuda' | 'Other';
 
+/** Configuration record for a registered POS machine or commercial bank transfer account. */
 export interface PosTerminalConfig {
   id: string; // e.g. "POS-001", "BANK-001"
   name: string; // e.g. "Moniepoint POS - Counter 1", "GTBank Commercial Account"
@@ -92,6 +115,7 @@ export interface PosTerminalConfig {
   created_at: string;
 }
 
+/** Individual tender leg inside a multi-method Split Payment sale. */
 export interface SplitPaymentDetail {
   method: 'Cash' | 'Bank Transfer' | 'POS' | 'Debit/Credit Card' | 'Mobile Money' | 'Check';
   amount: number;
@@ -103,8 +127,10 @@ export interface SplitPaymentDetail {
   bank_name?: string;
 }
 
+/** Direction of a recorded fund movement between cashier cash drawers, POS terminals, and bank accounts. */
 export type CashTransferType = 'POS_TO_BANK' | 'BANK_TO_POS' | 'BANK_TO_TERMINAL' | 'TERMINAL_TO_BANK';
 
+/** Audited record of cash deposited into a bank, withdrawn as float, or moved between accounts. */
 export interface CashToBankTransfer {
   transfer_id: string; // e.g. "CASH-TRF-20260926-001"
   transfer_type?: CashTransferType; // Default is 'POS_TO_BANK'
@@ -130,6 +156,7 @@ export interface CashToBankTransfer {
   status: 'COMPLETED';
 }
 
+/** Aggregated inflow, outflow, and net balance summary for a single bank account or POS terminal. */
 export interface BankAndPosLedgerSummary {
   id: string;
   name: string;
@@ -153,6 +180,7 @@ export interface BankAndPosLedgerSummary {
   netLedgerBalance: number;
 }
 
+/** Recorded payment made by a credit customer toward their outstanding account debt. */
 export interface CustomerDebtRepayment {
   repayment_id: string;
   customer_id: string;
@@ -173,6 +201,7 @@ export interface CustomerDebtRepayment {
   notes?: string;
 }
 
+/** Per-cashier physical till reconciliation summary of cash sales, refunds, deposits, and cash on hand. */
 export interface CashierDrawerSummary {
   staff_id: string;
   staff_name: string;
@@ -192,12 +221,18 @@ export interface CashierDrawerSummary {
   discount_transactions_count?: number;
 }
 
+// -------------------------------------------------------------
+// SALES TRANSACTIONS & LINE ITEM TYPES
+// -------------------------------------------------------------
+
+/** Customer tier used for directory classification and pricing segmentation. */
 export type CustomerType = 
   | 'Retail' 
   | 'Wholesale' 
   | 'Restaurant' 
   | 'Supermarket';
 
+/** Single product line item sold within a checkout transaction. */
 export interface SaleItem {
   item_sn: string;
   item_name: string;
@@ -211,6 +246,7 @@ export interface SaleItem {
   base_quantity_deducted?: number;
 }
 
+/** Complete counter sale invoice capturing items, discounts, tender splits, credit terms, and operator metadata. */
 export interface SaleTransaction {
   transaction_id: string; // TXN-20260922-001
   date_time: string; // 2026-09-22 10:30 AM
@@ -247,6 +283,11 @@ export interface SaleTransaction {
   migration_batch_id?: string;
 }
 
+// -------------------------------------------------------------
+// CUSTOMER DIRECTORY & CREDIT RECONCILIATION TYPES
+// -------------------------------------------------------------
+
+/** Audited manual adjustment or ledger sync entry applied to a customer's credit balance. */
 export interface CustomerBalanceAdjustment {
   adjustment_id: string;
   customer_id: string;
@@ -262,6 +303,7 @@ export interface CustomerBalanceAdjustment {
   authorized_by?: string;
 }
 
+/** Customer profile including VIP discount settings, credit balance, limits, and purchase stats. */
 export interface Customer {
   customer_id: string; // CUST-00201
   full_name: string;
@@ -284,8 +326,14 @@ export interface Customer {
   notes?: string;
 }
 
+// -------------------------------------------------------------
+// SUPPLIERS & PURCHASE ORDER RECEIVING TYPES
+// -------------------------------------------------------------
+
+/** Standard supplier billing terms agreed for purchase orders. */
 export type PaymentTerms = 'Cash on Delivery' | 'Net 7 Days' | 'Net 30 Days';
 
+/** Vendor profile tracking contact details, supplied SKUs, lead times, and reliability ratings. */
 export interface Supplier {
   supplier_id: string; // SUP-00012
   supplier_name: string;
@@ -301,8 +349,10 @@ export interface Supplier {
   status: 'Active' | 'Inactive';
 }
 
+/** Fulfillment lifecycle state of a supplier purchase order. */
 export type POStatus = 'PENDING' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
 
+/** Line item ordered on a supplier Purchase Order, tracking ordered vs. received quantities. */
 export interface PurchaseOrderItem {
   item_sn: string;
   item_name: string;
@@ -315,6 +365,7 @@ export interface PurchaseOrderItem {
   expiry_date?: string;      // YYYY-MM-DD
 }
 
+/** Single SKU quantity logged within a partial or full goods-receiving batch. */
 export interface POReceiptBatchItem {
   item_sn: string;
   item_name: string;
@@ -322,6 +373,7 @@ export interface POReceiptBatchItem {
   expiry_date?: string;
 }
 
+/** Delivery batch record (GRN) capturing who inspected and received stock against a PO. */
 export interface POReceiptBatch {
   receipt_id: string; // e.g. "REC-PO-20261001-001"
   received_at: string;
@@ -333,6 +385,7 @@ export interface POReceiptBatch {
   items: POReceiptBatchItem[];
 }
 
+/** Supplier Purchase Order supporting multi-line ordering and staged goods-receiving history. */
 export interface PurchaseOrder {
   po_id: string; // PO-20260922-001
   supplier_id: string;
@@ -352,8 +405,14 @@ export interface PurchaseOrder {
   total_cost: number;
 }
 
+// -------------------------------------------------------------
+// STAFF ACCOUNTS & ROLE-BASED ACCESS CONTROL (RBAC) TYPES
+// -------------------------------------------------------------
+
+/** Hierarchical staff roles governing module visibility and override privileges. */
 export type UserRole = 'Cashier' | 'Supervisor' | 'Manager' | 'Admin' | 'Super Admin';
 
+/** Staff account profile storing login credentials, hashed security PIN, shift, and active status. */
 export interface Employee {
   staff_id: string; // STAFF-001
   staff_name: string;
@@ -367,6 +426,11 @@ export interface Employee {
   status: 'Active' | 'Inactive';
 }
 
+// -------------------------------------------------------------
+// RETURNS, REFUNDS & STOCK AUDIT TYPES
+// -------------------------------------------------------------
+
+/** Individual item entry returned as part of a single or multi-item refund record. */
 export interface RefundItemDetail {
   item_sn: string;
   item_name: string;
@@ -377,6 +441,7 @@ export interface RefundItemDetail {
   item_cost?: number;
 }
 
+/** Completed customer return/refund record capturing restocked items, disbursement channel, and credit reversals. */
 export interface RefundRecord {
   refund_id: string;
   original_transaction_id: string;
@@ -404,6 +469,7 @@ export interface RefundRecord {
   disbursement_reference?: string;
 }
 
+/** Physical stock cycle count entry comparing expected system quantity against counted quantity and cost variance. */
 export interface CycleCountRecord {
   count_id: string; // CC-YYYYMMDD-001
   date_time: string;
@@ -424,6 +490,7 @@ export interface CycleCountRecord {
   adjusted: boolean;
 }
 
+/** Logged movement of inventory units between store locations (e.g. Warehouse to Counter). */
 export interface StockTransferRecord {
   transfer_id: string; // TRF-YYYYMMDD-001
   date_time: string;
@@ -438,11 +505,17 @@ export interface StockTransferRecord {
   notes?: string;
 }
 
+// -------------------------------------------------------------
+// COUNTER CART, HELD ORDERS & VOIDED ORDER TYPES
+// -------------------------------------------------------------
+
+/** Active shopping cart row extending SaleItem with a unique unit-aware key and stock ceiling. */
 export interface CartItem extends SaleItem {
   cart_item_id?: string; // Unique row key: `${item_sn}_${sell_unit || 'BASE'}`
   maxAvailable: number;
 }
 
+/** In-progress walk-in checkout tab maintained locally on the POS terminal before completion or parking. */
 export interface ActiveWalkInOrder {
   id: string; // e.g. ORD-1727289123-1
   orderNumber: number;
@@ -467,6 +540,7 @@ export interface ActiveWalkInOrder {
   createdAt: string;
 }
 
+/** Temporarily parked/held customer order saved for later resumption at the counter. */
 export interface ParkedOrder {
   order_id: string; // e.g. ORD-1727289123-1
   order_number: number;
@@ -497,6 +571,7 @@ export interface ParkedOrder {
   status: 'ACTIVE' | 'PARKED';
 }
 
+/** Immutable audit record of an aborted or cleared counter order, including void reason and operator details. */
 export interface VoidedOrderRecord {
   void_id: string; // VOID-20260925-001
   order_id: string;
@@ -516,6 +591,11 @@ export interface VoidedOrderRecord {
   restored_to_inventory: boolean;
 }
 
+// -------------------------------------------------------------
+// TAMPER-EVIDENT AUDIT TRAIL TYPES
+// -------------------------------------------------------------
+
+/** Functional domain grouping for filtering audit trail events. */
 export type AuditCategory = 
   | 'Sales' 
   | 'Refunds' 
@@ -529,8 +609,10 @@ export type AuditCategory =
   | 'Discounts'
   | 'System';
 
+/** Visual urgency and security severity classification for audit log entries. */
 export type AuditSeverity = 'INFO' | 'SUCCESS' | 'WARNING' | 'ALERT';
 
+/** Enumerated system actions captured in the immutable audit ledger. */
 export type AuditAction = 
   | 'SALE_COMPLETED'
   | 'ORDER_PARKED'
@@ -575,6 +657,7 @@ export type AuditAction =
   | 'CATEGORY_UPDATED'
   | 'CATEGORY_DELETED';
 
+/** Immutable audit log entry recording who performed an action, when, and its chained tamper hash. */
 export interface AuditLogEntry {
   id: string; // AUD-YYYYMMDD-0001
   timestamp: string;
@@ -589,6 +672,11 @@ export interface AuditLogEntry {
   tamper_hash?: string; // Simulates immutable cryptographically verifiable trail
 }
 
+// -------------------------------------------------------------
+// RECEIPT BRANDING, DISCOUNT RULES & CATEGORY TYPES
+// -------------------------------------------------------------
+
+/** Store branding, header/footer text, and thermal paper layout settings printed on receipts. */
 export interface ReceiptBrandingConfig {
   id: string; // 'DEFAULT_RECEIPT_CONFIG'
   business_name: string;
@@ -611,6 +699,7 @@ export interface ReceiptBrandingConfig {
   updated_by_staff_name: string;
 }
 
+/** Store-wide discount security settings including manager override PIN, stacking policy, and cost floor guard. */
 export interface DiscountSecurityConfig {
   id: 'DISCOUNT_SECURITY_CONFIG';
   discount_pin: string; // Salted SHA-256 hash of manager-set discount PIN
@@ -623,6 +712,7 @@ export interface DiscountSecurityConfig {
   updated_by_staff_name?: string;
 }
 
+/** Supported trigger criteria for automated or manager-approved POS discount rules. */
 export type DiscountRuleCondition = 
   | 'ITEM_WEIGHT_THRESHOLD'
   | 'CART_SUBTOTAL_THRESHOLD'
@@ -630,6 +720,7 @@ export type DiscountRuleCondition =
   | 'CUSTOMER_LOYALTY'
   | 'GENERAL_OVERRIDE';
 
+/** Configurable promotional or bulk discount rule evaluated against the active POS cart. */
 export interface DiscountRule {
   rule_id: string;
   name: string;
@@ -645,6 +736,7 @@ export interface DiscountRule {
   updated_at?: string;
 }
 
+/** Managed product category record used to organize store inventory. */
 export interface ProductCategoryItem {
   id: string;
   name: string;
@@ -657,6 +749,8 @@ export interface ProductCategoryItem {
 // -------------------------------------------------------------
 // LEGACY DATA MIGRATION & THIRD-PARTY IMPORT TYPES
 // -------------------------------------------------------------
+
+/** Import behavior flags controlling inventory deduction, credit handling, and auto-creation during migration. */
 export interface LegacyMigrationConfig {
   deductInventory: boolean;
   creditSalesStatus: 'SETTLED' | 'OUTSTANDING';
@@ -665,6 +759,7 @@ export interface LegacyMigrationConfig {
   batchTag?: string;
 }
 
+/** Normalized row extracted from a third-party CSV/Excel sales sheet prior to bulk import. */
 export interface LegacyMigrationRow {
   invoice_number?: string;
   date_time: string;
@@ -682,6 +777,7 @@ export interface LegacyMigrationRow {
   unit?: string;
 }
 
+/** Summary report returned after executing a legacy historical data import batch. */
 export interface LegacyMigrationBatchResult {
   success: boolean;
   batchId: string;

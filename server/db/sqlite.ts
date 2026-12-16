@@ -1,16 +1,56 @@
+/**
+ * SmartSales POS — SQLite Persistence & Transaction Engine (`PosDatabase`)
+ *
+ * This module owns all local database storage for the SmartSales POS backend,
+ * built on Node's synchronous `node:sqlite` (`DatabaseSync`) driver.
+ *
+ * Core responsibilities:
+ *  - SQLite WAL Persistence: Opens `pos_database.db` in Write-Ahead Logging (WAL)
+ *    mode with foreign keys, a 5-second busy timeout, NORMAL sync durability, and
+ *    a 16 MB page cache for fast concurrent reads alongside reliable writes.
+ *  - Hybrid Relational + JSON Storage: Every domain table indexes key query columns
+ *    (IDs, timestamps, statuses, totals) while storing the full serialized domain
+ *    object in a `data` JSON column so rich POS records round-trip cleanly.
+ *  - Automated Backups: Creates a daily rolling `VACUUM INTO` snapshot (7-day
+ *    retention), supports mirroring snapshots to an external/USB/cloud directory,
+ *    and creates tagged point-in-time backups before bulk migrations.
+ *  - Schema Migrations & Seeding: Initializes all 20 tables on startup, safely
+ *    adds evolved columns via `safeAddColumn`, normalizes mixed date strings into
+ *    indexed `date_key`/`sort_ts` columns, and performs a guarded one-time import
+ *    from legacy JSON files (`pos_database.json` or `seedData.json`).
+ *  - Atomic ACID Transactions & Versioning: Wraps multi-table operations (sales,
+ *    refunds, debt repayments, balance reconciliations, cycle counts, bulk imports,
+ *    and factory resets) in re-entrant `BEGIN IMMEDIATE` transactions, bumping a
+ *    monotonic metadata version counter (`touchVersion`) after mutations.
+ */
+
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 
+// Resolve ESM equivalents of CommonJS __filename and __dirname for relative path lookups
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+/**
+ * Tracks the database's global change revision (`version`) and timestamp
+ * (`lastUpdated`) so connected POS terminals know when to refresh cached state.
+ */
 export interface DatabaseMetadata {
   version: number;
   lastUpdated: string;
 }
 
+// ============================================================================
+// DEFAULT SEED CONFIGURATIONS & STARTER CATALOGS
+// Used on fresh database initialization and after a Super Admin factory reset.
+// ============================================================================
+
+/**
+ * Default thermal receipt branding, business contact info, policy notices,
+ * and print toggles applied until customized by store management.
+ */
 export const DEFAULT_RECEIPT_CONFIG = {
   id: 'DEFAULT_RECEIPT_CONFIG',
   business_name: 'SMARTSALES LTD',
@@ -33,6 +73,10 @@ export const DEFAULT_RECEIPT_CONFIG = {
   updated_by_staff_name: 'System Admin',
 };
 
+/**
+ * Default manager discount authorization policy: salted SHA-256 PIN hash,
+ * discount stacking strategy, maximum percentage cap, and cost-floor guard.
+ */
 export const DEFAULT_DISCOUNT_SECURITY_CONFIG = {
   id: 'DISCOUNT_SECURITY_CONFIG',
   discount_pin: '8e889b7fae446d1b:0d9bebb9f3a3469d4186b3e1b20b325d3651a98bf1c3ffb69000bec8cdefa73c', // Salted SHA-256 for 8888
@@ -44,6 +88,10 @@ export const DEFAULT_DISCOUNT_SECURITY_CONFIG = {
   updated_by_staff_name: 'Store Manager',
 };
 
+/**
+ * Starter promotional and manager-override discount rules seeded on fresh
+ * installations (bulk weight, basket volume, wholesale subtotal, loyalty, clearance).
+ */
 export const DEFAULT_MANAGEMENT_DISCOUNT_RULES = [
   {
     rule_id: 'RULE_BULK_10KG',
@@ -111,6 +159,10 @@ export const DEFAULT_MANAGEMENT_DISCOUNT_RULES = [
   },
 ];
 
+/**
+ * Starter product category taxonomy covering general retail and fish-market lines,
+ * seeded automatically when the `categories` table is empty.
+ */
 export const DEFAULT_CATEGORIES = [
   { id: 'CAT-GEN', name: 'General', description: 'General merchandise and sundries' },
   { id: 'CAT-GROC', name: 'Groceries', description: 'Packaged foods and kitchen essentials' },
@@ -129,12 +181,30 @@ export const DEFAULT_CATEGORIES = [
   { id: 'CAT-FISH-DR', name: 'Dried Fish', description: 'Smoked and sun-dried fish varieties' },
 ];
 
+// ============================================================================
+// POS DATABASE ENGINE
+// ============================================================================
+
+/**
+ * Primary SQLite data-access layer for SmartSales POS.
+ * Encapsulates connection setup, schema evolution, point-in-time backups,
+ * atomic business transactions, paginated queries, and full-database snapshots.
+ */
 export class PosDatabase {
+  /** Underlying synchronous SQLite connection handle. */
   private db: DatabaseSync;
+  /** Absolute filesystem path to the active `pos_database.db` file. */
   private dbPath: string;
+  /** When true, suppresses per-row `touchVersion()` calls inside bulk batches so version increments once. */
   private suppressVersionTouch = false;
 
+  /**
+   * Opens (or creates) the SQLite database in the resolved data directory, configures
+   * WAL concurrency pragmas, runs the daily backup, initializes and migrates the schema,
+   * performs any one-time legacy JSON migration, and guarantees the Super Admin exists.
+   */
   constructor(dataDir?: string) {
+    // Resolve storage directory in priority order: explicit arg -> POS_DATA_DIR env -> Windows APPDATA -> ./data
     const defaultDataDir = process.env.POS_DATA_DIR || (
       process.env.APPDATA
         ? path.resolve(process.env.APPDATA, 'smart-sales', 'data')
@@ -150,13 +220,19 @@ export class PosDatabase {
 
     this.db = new DatabaseSync(this.dbPath);
 
-    // Performance and concurrency pragmas
+    // Performance and concurrency pragmas:
+    // - WAL allows readers and a writer to operate concurrently without blocking each other.
+    // - NORMAL syncs WAL safely without per-transaction full disk fsync overhead.
+    // - foreign_keys enforces referential integrity where constraints exist.
+    // - busy_timeout waits up to 5s on transient write locks before throwing SQLITE_BUSY.
+    // - cache_size = -16000 allocates ~16 MB of in-memory page cache for faster queries.
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA cache_size = -16000;');
 
+    // Execute startup lifecycle in order: backup -> DDL -> migrations -> legacy JSON seed -> root admin check
     this.createDailyBackup(resolvedDataDir);
     this.initSchema();
     this.runAutoMigrations();
@@ -164,15 +240,21 @@ export class PosDatabase {
     this.ensureSuperAdmin();
   }
 
+  // ==========================================================================
+  // SCHEMA AUTO-MIGRATIONS & DATE NORMALIZATION
+  // ==========================================================================
+
   /**
    * Automated Database Schema Migrations executed on every application launch.
-   * Dynamically inspects all 18 tables, ensures missing columns are created safely,
-   * normalizes legacy schema evolutions, and guarantees zero runtime crashes or lost records.
+   * Dynamically inspects all tables, ensures missing columns are created safely
+   * without dropping existing data, normalizes legacy schema evolutions and v3.0
+   * branding/credentials, backfills indexed sales date fields, and guarantees zero
+   * runtime crashes or lost records across upgrades.
    */
   public runAutoMigrations() {
     console.log('[SQLITE] Running automated schema migrations across all tables...');
     try {
-      // 1. Products table migrations
+      // 1. Products table migrations: pricing, units, reorder thresholds, bulk-to-loose conversions, expiry, and barcodes
       this.safeAddColumn('products', 'item_cost', 'REAL DEFAULT 0');
       this.safeAddColumn('products', 'selling_price', 'REAL DEFAULT 0');
       this.safeAddColumn('products', 'quantity', 'REAL DEFAULT 0');
@@ -191,7 +273,7 @@ export class PosDatabase {
       this.safeAddColumn('products', 'allow_loose_sales', 'INTEGER DEFAULT 1');
       this.safeAddColumn('products', 'barcode', 'TEXT');
 
-      // 2. Sales table migrations
+      // 2. Sales table migrations: invoicing, terminal/bank metadata, split payments, discounts, historical import tags, and sortable date indexes
       this.safeAddColumn('sales', 'invoice_number', 'TEXT');
       this.safeAddColumn('sales', 'pos_terminal_id', 'TEXT');
       this.safeAddColumn('sales', 'pos_terminal_name', 'TEXT');
@@ -209,7 +291,7 @@ export class PosDatabase {
       this.safeAddColumn('sales', 'date_key', 'TEXT');
       this.safeAddColumn('sales', 'sort_ts', 'INTEGER DEFAULT 0');
 
-      // 3. Refunds table migrations
+      // 3. Refunds table migrations: disbursement channels, manager authorization, multi-item payload, and partial-refund tracking
       this.safeAddColumn('refunds', 'payment_method', "TEXT DEFAULT 'Cash'");
       this.safeAddColumn('refunds', 'pos_terminal_id', 'TEXT');
       this.safeAddColumn('refunds', 'pos_terminal_name', 'TEXT');
@@ -223,15 +305,15 @@ export class PosDatabase {
       this.safeAddColumn('refunds', 'cashier_staff_id', 'TEXT');
       this.safeAddColumn('refunds', 'bank_account_id', 'TEXT');
 
-      // 4. Discount rules table migrations
+      // 4. Discount rules table migrations: item vs. basket scope, monetary cap, and manager PIN approval flag
       this.safeAddColumn('discount_rules', 'scope', "TEXT DEFAULT 'BASKET'");
       this.safeAddColumn('discount_rules', 'max_discount_cap', 'REAL');
       this.safeAddColumn('discount_rules', 'requires_manager_approval', 'INTEGER DEFAULT 0');
 
-      // 5. Receipt settings migrations
+      // 5. Receipt settings migrations: thermal paper width support (e.g. 58mm vs 80mm)
       this.safeAddColumn('receipt_settings', 'paper_width', "TEXT DEFAULT '80mm'");
 
-      // 6. POS Terminals & Bank accounts migrations
+      // 6. POS Terminals & Bank accounts migrations: default flag, provider metadata, settlement account info, and counter location
       this.safeAddColumn('pos_terminals', 'is_default', 'INTEGER DEFAULT 0');
       this.safeAddColumn('pos_terminals', 'provider', 'TEXT');
       this.safeAddColumn('pos_terminals', 'terminal_id', 'TEXT');
@@ -240,7 +322,7 @@ export class PosDatabase {
       this.safeAddColumn('pos_terminals', 'bank_name', 'TEXT');
       this.safeAddColumn('pos_terminals', 'assigned_location', 'TEXT');
 
-      // 7. Customers migrations
+      // 7. Customers migrations: custom VIP discount rules and cached loyalty/spend aggregates
       this.safeAddColumn('customers', 'discount_percent', 'REAL DEFAULT 0');
       this.safeAddColumn('customers', 'discount_notes', 'TEXT');
       this.safeAddColumn('customers', 'total_spent', 'REAL DEFAULT 0');
@@ -248,7 +330,7 @@ export class PosDatabase {
       this.safeAddColumn('customers', 'last_purchase_date', 'TEXT');
       this.safeAddColumn('customers', 'preferred_product', 'TEXT');
 
-      // 8. Purchase orders migrations
+      // 8. Purchase orders migrations: PO numbering, supplier links, fulfillment status, delivery dates, and notes
       this.safeAddColumn('purchase_orders', 'po_number', 'TEXT');
       this.safeAddColumn('purchase_orders', 'supplier_id', 'TEXT');
       this.safeAddColumn('purchase_orders', 'status', "TEXT DEFAULT 'PENDING'");
@@ -256,7 +338,9 @@ export class PosDatabase {
       this.safeAddColumn('purchase_orders', 'actual_delivery_date', 'TEXT');
       this.safeAddColumn('purchase_orders', 'notes', 'TEXT');
 
-      // 9. Automated SmartSales v3.0 rebranding & credentials sync
+      // 9. Automated SmartSales v3.0 rebranding & credentials sync:
+      //    Updates legacy "KIID FROM DREAM" receipt branding strings and upgrades
+      //    the Super Admin PIN hash only if still matching the legacy pre-v3.0 hash.
       try {
         const rc = this.db.prepare("SELECT data FROM receipt_settings WHERE id = 'DEFAULT_RECEIPT_CONFIG'").get();
         if (rc && typeof rc.data === 'string' && rc.data.includes('KIID')) {
@@ -281,7 +365,8 @@ export class PosDatabase {
         console.warn('[SQLITE] Non-fatal notice during v3.0 rebranding auto-sync:', e.message);
       }
 
-      // 10. Normalized date_key (YYYY-MM-DD) & sort_ts (epoch ms) indexes + backfill for sales
+      // 10. Normalized date_key (YYYY-MM-DD) & sort_ts (epoch ms) indexes + backfill for sales:
+      //     Ensures fast, reliable date-range filtering and chronological ordering even across mixed legacy timestamp formats.
       try {
         this.db.exec('CREATE INDEX IF NOT EXISTS idx_sales_date_key ON sales(date_key);');
         this.db.exec('CREATE INDEX IF NOT EXISTS idx_sales_sort_ts ON sales(sort_ts);');
@@ -290,9 +375,11 @@ export class PosDatabase {
           .all() as Array<{ transaction_id: string; timestamp: string; data: string }>;
         if (missing.length > 0) {
           const updateStmt = this.db.prepare('UPDATE sales SET date_key = ?, sort_ts = ? WHERE transaction_id = ?');
+          // Backfill all legacy rows in a single atomic transaction for speed and consistency
           this.transaction(() => {
             for (const row of missing) {
               let rawTs = row.timestamp;
+              // Fall back to the JSON payload if the top-level timestamp column was empty
               if (!rawTs && row.data) {
                 try {
                   const parsed = JSON.parse(row.data);
@@ -317,7 +404,9 @@ export class PosDatabase {
 
   /**
    * Parses mixed POS date strings (US "12/12/2026, 05:40 PM", UK "27/11/2026 14:30", or ISO "2026-12-12T...")
-   * into normalized YYYY-MM-DD date_key and numeric epoch sort_ts for indexed range queries & sorting.
+   * into a normalized `YYYY-MM-DD` `dateKey` and numeric epoch-millisecond `sortTs`.
+   * This lets SQLite execute indexed date-range queries and exact chronological sorting
+   * regardless of which locale or spreadsheet import generated the original timestamp string.
    */
   private parseDateMetadata(rawDate?: string | null): { dateKey: string; sortTs: number } {
     if (!rawDate || typeof rawDate !== 'string') return { dateKey: '', sortTs: 0 };
@@ -326,7 +415,7 @@ export class PosDatabase {
 
     const pad = (n: number) => String(n).padStart(2, '0');
 
-    // 1. ISO format: YYYY-MM-DD[T| ]HH:mm...
+    // 1. ISO format: YYYY-MM-DD[T| ]HH:mm... (uses native Date.parse when valid, else builds local Date with AM/PM conversion)
     const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?)?/i);
     if (isoMatch) {
       const y = parseInt(isoMatch[1], 10);
@@ -341,17 +430,19 @@ export class PosDatabase {
       const min = isoMatch[5] ? parseInt(isoMatch[5], 10) : 0;
       const sec = isoMatch[6] ? parseInt(isoMatch[6], 10) : 0;
       const ampm = isoMatch[7]?.toUpperCase();
+      // Convert 12-hour clock hours into 24-hour clock when AM/PM suffix is present
       if (ampm === 'PM' && h < 12) h += 12;
       if (ampm === 'AM' && h === 12) h = 0;
       return { dateKey, sortTs: new Date(y, m - 1, d, h, min, sec).getTime() || 0 };
     }
 
-    // 2. Slash format: MM/DD/YYYY (live POS toLocaleString('en-US')) or DD/MM/YYYY (when part1 > 12)
+    // 2. Slash format: MM/DD/YYYY (live POS toLocaleString('en-US')) or DD/MM/YYYY (disambiguated when part1 > 12)
     const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
     if (slashMatch) {
       const p1 = parseInt(slashMatch[1], 10);
       const p2 = parseInt(slashMatch[2], 10);
       const y = parseInt(slashMatch[3], 10);
+      // If the first number exceeds 12 it cannot be a month, so interpret as DD/MM/YYYY
       const m = p1 > 12 ? p2 : p1;
       const d = p1 > 12 ? p1 : p2;
       let h = slashMatch[4] ? parseInt(slashMatch[4], 10) : 0;
@@ -365,18 +456,21 @@ export class PosDatabase {
       return { dateKey, sortTs };
     }
 
-    // 3. Fallback native parser
+    // 3. Fallback native parser for human-readable formats (e.g. "Dec 12, 2026")
     const parsed = new Date(trimmed);
     if (!isNaN(parsed.getTime())) {
       const dateKey = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
       return { dateKey, sortTs: parsed.getTime() };
     }
 
+    // 4. Last-resort fallback: preserve leading date token with sortTs = 0 so row never crashes indexing
     return { dateKey: trimmed.split(/[\s,T]+/)[0] || '', sortTs: 0 };
   }
 
   /**
-   * Safe column migration helper to prevent runtime exceptions on schema evolution
+   * Safe, idempotent column migration helper to prevent runtime exceptions on schema evolution.
+   * Checks `PRAGMA table_info` before running `ALTER TABLE ADD COLUMN` so repeated launches
+   * never fail with "duplicate column name" errors.
    */
   public safeAddColumn(tableName: string, columnName: string, columnDef: string) {
     try {
@@ -391,9 +485,15 @@ export class PosDatabase {
     }
   }
 
+  // ==========================================================================
+  // BACKUP & POINT-IN-TIME SNAPSHOT MANAGEMENT
+  // ==========================================================================
+
   /**
-   * Daily rolling point-in-time database backup using atomic VACUUM INTO
-   * Automatically retains the last 7 daily backup snapshots and prunes older ones
+   * Daily rolling point-in-time database backup using atomic `VACUUM INTO`.
+   * Runs once per calendar day on startup, optionally copies the snapshot to a
+   * configured external mirror folder (USB/cloud drive), and automatically retains
+   * only the most recent 7 daily backups to bound disk usage.
    */
   private createDailyBackup(resolvedDataDir: string) {
     try {
@@ -404,6 +504,7 @@ export class PosDatabase {
       const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
       const backupPath = path.resolve(backupDir, `pos_database_backup_${today}.db`);
 
+      // Step 1: Create today's clean, defragmented snapshot if it does not already exist
       if (!fs.existsSync(backupPath)) {
         console.log(`[SQLITE] Performing daily database backup snapshot to: ${backupPath}`);
         const escapedPath = backupPath.replace(/'/g, "''");
@@ -411,7 +512,7 @@ export class PosDatabase {
         console.log('[SQLITE] Daily backup snapshot completed successfully.');
       }
 
-      // Mirror daily snapshot to external off-disk folder if configured
+      // Step 2: Mirror daily snapshot to external off-disk folder if previously configured
       try {
         const cfgPath = path.resolve(resolvedDataDir, 'backup_mirror_config.json');
         if (fs.existsSync(cfgPath)) {
@@ -428,7 +529,7 @@ export class PosDatabase {
         console.warn('[SQLITE] External backup mirror skipped:', mirrorErr.message);
       }
 
-      // Retention: keep last 7 daily backups
+      // Step 3: Rolling retention policy — keep the 7 newest daily backups and prune older files
       const files = fs.readdirSync(backupDir);
       const backupFiles = files
         .filter((f) => f.startsWith('pos_database_backup_') && f.endsWith('.db'))
@@ -451,7 +552,9 @@ export class PosDatabase {
   }
 
   /**
-   * Immediately mirror a clean VACUUM INTO snapshot to an external/USB/cloud folder
+   * Immediately writes a clean, self-contained `VACUUM INTO` snapshot to an external,
+   * USB, or cloud-synced directory and persists that directory in `backup_mirror_config.json`
+   * so subsequent daily backups also mirror there automatically.
    */
   public mirrorBackupToDir(mirrorDir: string): { success: boolean; targetPath?: string; error?: string } {
     try {
@@ -463,6 +566,7 @@ export class PosDatabase {
       const escaped = targetPath.replace(/'/g, "''");
       this.db.exec(`VACUUM INTO '${escaped}';`);
 
+      // Remember the mirror target directory so createDailyBackup() can reuse it on future startups
       const dataDir = path.dirname(this.dbPath);
       fs.writeFileSync(
         path.resolve(dataDir, 'backup_mirror_config.json'),
@@ -475,7 +579,41 @@ export class PosDatabase {
     }
   }
 
+  // ==========================================================================
+  // SQL SCHEMA DEFINITION & DEFAULT DATA BOOTSTRAPPING
+  // ==========================================================================
+
+  /**
+   * Creates all 20 SQLite tables and secondary indexes if they do not exist, then seeds
+   * mandatory singleton configurations (metadata, receipt branding, discount security,
+   * starter categories, starter discount rules, and the genesis audit log entry).
+   *
+   * Table Catalog (each operational table stores indexed columns + full JSON in `data`):
+   *  1. `metadata`                 — Key-value store for `db_info` version counter and `is_seeded` guard.
+   *  2. `products`                 — Inventory catalog (`item_sn` PK; indexed by `item_name`, `status`).
+   *  3. `customers`                — Customer directory & credit balances (`customer_id` PK; indexed by `phone`).
+   *  4. `suppliers`                — Vendor profiles (`supplier_id` PK).
+   *  5. `employees`                — Staff accounts, roles & hashed credentials (`staff_id` PK; indexed by `role`, `username`).
+   *  6. `purchase_orders`          — Supplier POs & partial receiving logs (`id` PK).
+   *  7. `sales`                    — Live & imported sales (`transaction_id` PK; indexed by `timestamp`, `cashier_id`,
+   *                                  `pos_terminal_id`, `customer_id`, `payment_method`, `status`, `invoice_number`,
+   *                                  plus `date_key` and `sort_ts` created during auto-migrations).
+   *  8. `refunds`                  — Full & partial refund records (`refund_id` PK; indexed by `original_transaction_id`, `date_time`).
+   *  9. `audit_logs`               — Immutable operational/security ledger (`id` PK; indexed by `timestamp`, `category`).
+   * 10. `cycle_counts`             — Physical stocktake snapshots (`count_id` PK; indexed by `date_time`, `item_sn`).
+   * 11. `stock_transfers`          — Inter-store/warehouse stock movements (`transfer_id` PK).
+   * 12. `parked_orders`            — Temporarily held POS carts awaiting checkout (`id` PK).
+   * 13. `voided_orders`            — Cancelled/abandoned order logs (`void_id` PK; indexed by `voided_at`, `cashier_id`).
+   * 14. `pos_terminals`            — Configured card POS terminals & settlement bank accounts (`id` PK).
+   * 15. `cash_transfers`           — Cash drawer / POS-to-bank transfer logs (`id` PK; indexed by `cashier_staff_id`).
+   * 16. `customer_debt_repayments` — Pay Later settlement receipts (`repayment_id` PK; indexed by `customer_id`, `date_time`).
+   * 17. `receipt_settings`         — Store receipt branding & thermal printer config (`id` PK).
+   * 18. `discount_settings`        — Manager discount PIN & discount guardrails (`id` PK).
+   * 19. `categories`               — Product category definitions (`id` PK).
+   * 20. `discount_rules`           — Promotional/bulk/loyalty discount rules (`rule_id` PK).
+   */
   private initSchema() {
+    // Execute idempotent DDL for all 20 core tables and their lookup indexes
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS metadata (
         key TEXT PRIMARY KEY,
@@ -678,7 +816,7 @@ export class PosDatabase {
       );
     `);
 
-    // Ensure metadata row exists
+    // Seed 1: Ensure global database metadata row (`db_info`) exists for version tracking
     const row = this.db.prepare('SELECT value FROM metadata WHERE key = ?').get('db_info') as { value: string } | undefined;
     if (!row) {
       const initialMeta: DatabaseMetadata = {
@@ -688,7 +826,7 @@ export class PosDatabase {
       this.db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run('db_info', JSON.stringify(initialMeta));
     }
 
-    // Ensure default receipt settings exist
+    // Seed 2: Ensure default thermal receipt branding configuration exists
     const receiptRow = this.db.prepare('SELECT id FROM receipt_settings WHERE id = ?').get('DEFAULT_RECEIPT_CONFIG');
     if (!receiptRow) {
       this.db.prepare(`
@@ -697,7 +835,7 @@ export class PosDatabase {
       `).run('DEFAULT_RECEIPT_CONFIG', JSON.stringify(DEFAULT_RECEIPT_CONFIG), DEFAULT_RECEIPT_CONFIG.updated_at);
     }
 
-    // Ensure default discount security settings exist
+    // Seed 3: Ensure default manager discount security policy (PIN hash, cap, floor) exists
     const discountRow = this.db.prepare('SELECT id FROM discount_settings WHERE id = ?').get('DISCOUNT_SECURITY_CONFIG');
     if (!discountRow) {
       this.db.prepare(`
@@ -706,7 +844,7 @@ export class PosDatabase {
       `).run('DISCOUNT_SECURITY_CONFIG', JSON.stringify(DEFAULT_DISCOUNT_SECURITY_CONFIG), DEFAULT_DISCOUNT_SECURITY_CONFIG.updated_at);
     }
 
-    // Ensure default categories exist
+    // Seed 4: Populate starter product categories only when the table is completely empty
     const catCount = (this.db.prepare('SELECT COUNT(*) as count FROM categories').get() as { count: number }).count;
     if (catCount === 0) {
       const insertCat = this.db.prepare('INSERT INTO categories (id, name, data) VALUES (?, ?, ?)');
@@ -715,7 +853,7 @@ export class PosDatabase {
       }
     }
 
-    // Ensure default discount rules exist
+    // Seed 5: Populate starter management discount rules on fresh DBs, or ensure newer columns exist on upgrades
     const ruleCount = (this.db.prepare('SELECT COUNT(*) as count FROM discount_rules').get() as { count: number }).count;
     if (ruleCount === 0) {
       const insertRule = this.db.prepare(`
@@ -745,13 +883,13 @@ export class PosDatabase {
         );
       }
     } else {
-      // Safe column additions for existing installations
+      // Safe column additions for existing installations upgrading from earlier schema versions
       this.safeAddColumn('discount_rules', 'scope', "TEXT DEFAULT 'BASKET'");
       this.safeAddColumn('discount_rules', 'max_discount_cap', 'REAL');
       this.safeAddColumn('cash_transfers', 'transfer_type', "TEXT DEFAULT 'POS_TO_BANK'");
     }
 
-    // Ensure initial genesis audit log exists if table is empty
+    // Seed 6: Write the initial genesis audit log block when the ledger is empty so the trail starts cleanly
     try {
       const auditCount = (this.db.prepare('SELECT COUNT(*) as count FROM audit_logs').get() as { count: number }).count;
       if (auditCount === 0) {
@@ -773,7 +911,9 @@ export class PosDatabase {
   }
 
   /**
-   * Ensures the root Super Admin account (Boluwatife) is securely present
+   * Ensures the root Super Admin account (`Boluwatife`) is always present in `employees`
+   * so administrators can never be locked out of a fresh or migrated install.
+   * If the account already exists, its password/PIN is left untouched to respect user changes.
    */
   private ensureSuperAdmin() {
     try {
@@ -814,13 +954,22 @@ export class PosDatabase {
     }
   }
 
+  // ==========================================================================
+  // ACID TRANSACTIONS, LEGACY JSON SEEDING, FACTORY RESET & VERSIONING
+  // ==========================================================================
+
+  /** Re-entrancy flag preventing nested `BEGIN IMMEDIATE` calls from failing inside an active transaction. */
   private inTransaction = false;
 
   /**
-   * Helper for transactional execution (ACID) with nested transaction re-entrancy protection
+   * Wraps a synchronous callback in an atomic SQLite ACID transaction (`BEGIN IMMEDIATE`).
+   * Using `BEGIN IMMEDIATE` acquires the write lock up front so concurrent WAL readers
+   * cannot cause mid-transaction lock-upgrade deadlocks. Nested calls execute directly
+   * inside the enclosing transaction, and any thrown error triggers an automatic `ROLLBACK`.
    */
   public transaction<T>(fn: () => T): () => T {
     return () => {
+      // If already inside an active transaction, run directly as part of the outer unit of work
       if (this.inTransaction) {
         return fn();
       }
@@ -831,6 +980,7 @@ export class PosDatabase {
         this.db.exec('COMMIT;');
         return result;
       } catch (err) {
+        // Undo every partial write in this unit of work before propagating the error
         this.db.exec('ROLLBACK;');
         throw err;
       } finally {
@@ -840,9 +990,13 @@ export class PosDatabase {
   }
 
   /**
-   * Seamless one-time auto-migration from existing pos_database.json or seedData.json
+   * Performs a guarded, one-time migration from legacy `pos_database.json` (if present in the
+   * data directory) or fallback `seedData.json` on a brand-new database.
+   * Skips immediately if `metadata.is_seeded` is already `'true'` or if any operational table
+   * already holds records, preventing accidental overwrites of live store data.
    */
   private autoMigrateFromJson(resolvedDataDir: string) {
+    // Fast exit if this database was already seeded/initialized on an earlier run
     const seededRow = this.db.prepare("SELECT value FROM metadata WHERE key = 'is_seeded'").get() as { value: string } | undefined;
     if (seededRow && seededRow.value === 'true') {
       return;
@@ -871,6 +1025,7 @@ export class PosDatabase {
 
     let sourceData: any = null;
 
+    // Prefer upgrading from a legacy pos_database.json file if one exists in the data folder
     if (fs.existsSync(jsonDbPath)) {
       try {
         console.log(`[SQLITE] Migrating data from existing JSON file: ${jsonDbPath}`);
@@ -880,6 +1035,7 @@ export class PosDatabase {
       }
     }
 
+    // Fall back to starter seedData.json when no legacy JSON database was loaded
     if (!sourceData && fs.existsSync(seedPath)) {
       try {
         console.log(`[SQLITE] Seeding database from: ${seedPath}`);
@@ -899,13 +1055,15 @@ export class PosDatabase {
   }
 
   /**
-   * Secure Factory Data Reset executed strictly by Super Admin
-   * Wipes all operational and transactional tables:
-   * sales, refunds, products, customers, suppliers, purchase_orders,
-   * audit_logs, cycle_counts, stock_transfers, parked_orders, voided_orders, cash_transfers.
-   * Resets receipt branding to clean default (logo_base64: null).
-   * Deletes all employees except Super Admin (Boluwatife).
-   * Bumps version, logs reset event, and marks seeded.
+   * Secure Factory Data Reset executed strictly by Super Admin inside one atomic transaction.
+   * Wipes all operational and transactional tables (sales, refunds, products, customers,
+   * customer_debt_repayments, suppliers, purchase_orders, audit_logs, cycle_counts,
+   * stock_transfers, parked_orders, voided_orders, cash_transfers, pos_terminals,
+   * categories, discount_rules, discount_settings, receipt_settings).
+   * Restores clean default receipt branding (logo_base64: null), discount settings,
+   * starter categories, and starter discount rules.
+   * Removes all employees except Super Admin (Boluwatife), resets Super Admin credentials
+   * to standard defaults, records an ALERT security audit log, bumps version, and marks seeded.
    */
   public factoryReset(): { version: number; lastUpdated: string } {
     const defaultReceiptConfig = {
@@ -1069,6 +1227,10 @@ export class PosDatabase {
     })();
   }
 
+  /**
+   * Reads the current database metadata (`version` and `lastUpdated`) from `metadata.db_info`.
+   * Falls back to `{ version: 1, lastUpdated: <now> }` if the row is somehow absent.
+   */
   public getMetadata(): DatabaseMetadata {
     const row = this.db.prepare('SELECT value FROM metadata WHERE key = ?').get('db_info') as { value: string } | undefined;
     if (row) {
@@ -1077,6 +1239,12 @@ export class PosDatabase {
     return { version: 1, lastUpdated: new Date().toISOString() };
   }
 
+  /**
+   * Increments the global database revision number and refreshes `lastUpdated` after any mutation.
+   * Frontend terminals poll or compare this version to know when to re-sync state.
+   * When `suppressVersionTouch` is enabled (inside bulk batch imports), returns the current
+   * version without issuing redundant UPDATE statements per row.
+   */
   public touchVersion(): number {
     if (this.suppressVersionTouch) {
       return this.getMetadata().version || 1;
@@ -1088,10 +1256,18 @@ export class PosDatabase {
     return meta.version;
   }
 
+  // ==========================================================================
+  // GENERIC TABLE READERS & CORE CATALOG CRUD
+  // ==========================================================================
+
   /**
-   * Helper to retrieve all records from a table as parsed objects
+   * Retrieves all records from a given table as parsed domain objects.
+   * Applies table-specific chronological sorting and backward-compatibility normalization
+   * for `sales`, `refunds`, `audit_logs`, `cycle_counts`, and `voided_orders`, while
+   * silently dropping malformed JSON rows so a single corrupt row cannot crash hydration.
    */
   public getTable<T = any>(tableName: string): T[] {
+    // Sales: sort newest-first using normalized epoch `sort_ts` and ensure both `date_time` and `timestamp` are populated
     if (tableName === 'sales') {
       const rows = this.db.prepare('SELECT timestamp, data FROM sales ORDER BY sort_ts DESC, rowid DESC').all() as Array<{ timestamp: string; data: string }>;
       return rows.map(r => {
@@ -1110,6 +1286,7 @@ export class PosDatabase {
       }).filter(Boolean);
     }
 
+    // Refunds: sort newest-first by `date_time` and keep `date_time`/`timestamp` aligned
     if (tableName === 'refunds') {
       const rows = this.db.prepare('SELECT date_time, data FROM refunds ORDER BY date_time DESC, rowid DESC').all() as Array<{ date_time: string; data: string }>;
       return rows.map(r => {
@@ -1128,6 +1305,7 @@ export class PosDatabase {
       }).filter(Boolean);
     }
 
+    // Audit logs: read newest-first and normalize legacy role, severity (LOW/MEDIUM/HIGH), category, and hash fields
     if (tableName === 'audit_logs') {
       const rows = this.db.prepare('SELECT data FROM audit_logs ORDER BY rowid DESC').all() as Array<{ data: string }>;
       return rows.map(r => {
@@ -1152,6 +1330,7 @@ export class PosDatabase {
       }).filter(Boolean);
     }
 
+    // Cycle counts: sort newest-first and backfill missing `date_time` from the indexed column
     if (tableName === 'cycle_counts') {
       const ccRows = this.db.prepare('SELECT date_time, data FROM cycle_counts ORDER BY date_time DESC, rowid DESC').all() as Array<{ date_time: string; data: string }>;
       return ccRows.map(r => {
@@ -1165,6 +1344,7 @@ export class PosDatabase {
       }).filter(Boolean);
     }
 
+    // Voided orders: sort newest-first by `voided_at`
     if (tableName === 'voided_orders') {
       const vRows = this.db.prepare('SELECT data FROM voided_orders ORDER BY voided_at DESC, rowid DESC').all() as Array<{ data: string }>;
       return vRows.map(r => {
@@ -1176,6 +1356,7 @@ export class PosDatabase {
       }).filter(Boolean);
     }
 
+    // Generic fallback for all remaining tables (products, customers, suppliers, employees, etc.)
     const rows = this.db.prepare(`SELECT data FROM ${tableName}`).all() as Array<{ data: string }>;
     return rows.map(r => {
       try {
@@ -1187,7 +1368,8 @@ export class PosDatabase {
   }
 
   /**
-   * Helper to retrieve a single record by primary key
+   * Retrieves and JSON-parses a single record by its primary-key column value,
+   * returning `null` if no matching row exists.
    */
   public getById<T = any>(tableName: string, pkColumn: string, id: string): T | null {
     const row = this.db.prepare(`SELECT data FROM ${tableName} WHERE ${pkColumn} = ?`).get(id) as { data: string } | undefined;
@@ -1195,7 +1377,9 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a product
+   * Inserts or updates a product in `products`, keeping indexed scalar columns
+   * (`item_name`, `quantity`, `selling_price`, `status`) synchronized with the full JSON payload,
+   * then bumps the database version.
    */
   public upsertProduct(product: any) {
     const stmt = this.db.prepare(`
@@ -1220,7 +1404,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete a product
+   * Permanently deletes a product by its serial/SKU (`item_sn`) and bumps the database version.
    */
   public deleteProduct(item_sn: string) {
     this.db.prepare('DELETE FROM products WHERE item_sn = ?').run(item_sn);
@@ -1228,7 +1412,8 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a customer
+   * Inserts or updates a customer in `customers`, auto-generating a `CUST-*` ID when omitted
+   * and keeping both `id` and `customer_id` aliases synchronized inside the stored JSON.
    */
   public upsertCustomer(customer: any) {
     const id = customer.id || customer.customer_id || `CUST-${Date.now()}`;
@@ -1256,7 +1441,8 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a supplier
+   * Inserts or updates a vendor in `suppliers`, normalizing `supplier_id`/`id` aliases
+   * and bumping the database version.
    */
   public upsertSupplier(supplier: any) {
     const id = supplier.supplier_id || supplier.id || `SUP-${Date.now()}`;
@@ -1280,7 +1466,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete a supplier
+   * Permanently removes a supplier record by `supplier_id` and bumps the database version.
    */
   public deleteSupplier(supplier_id: string) {
     this.db.prepare('DELETE FROM suppliers WHERE supplier_id = ?').run(supplier_id);
@@ -1288,7 +1474,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete a customer
+   * Permanently removes a customer record by `customer_id` and bumps the database version.
    */
   public deleteCustomer(customer_id: string) {
     this.db.prepare('DELETE FROM customers WHERE customer_id = ?').run(customer_id);
@@ -1296,7 +1482,9 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert an employee
+   * Inserts or updates a staff account in `employees` (including role, username, and hashed PIN).
+   * Also marks `metadata.is_seeded = 'true'` so creating real staff manually prevents any
+   * future restart from overwriting accounts with seed data.
    */
   public upsertEmployee(employee: any) {
     const id = employee.staff_id || employee.id || `STAFF-${Date.now()}`;
@@ -1327,7 +1515,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete an employee
+   * Permanently removes a staff account by `staff_id` and bumps the database version.
    */
   public deleteEmployee(staff_id: string) {
     this.db.prepare('DELETE FROM employees WHERE staff_id = ?').run(staff_id);
@@ -1335,14 +1523,17 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a purchase order with multi-item and partial receiving normalization
+   * Inserts or updates a supplier purchase order in `purchase_orders`.
+   * Automatically upgrades legacy single-item PO payloads into the normalized multi-item
+   * `items[]` format, computes per-item and aggregate pending/received quantities (rounded to
+   * 3 decimal places for fractional weights), ensures `receiving_history` exists, and bumps version.
    */
   public upsertPurchaseOrder(po: any) {
     const id = po.id || po.po_id || po.po_number || `PO-${Date.now()}`;
     po.id = id;
     po.po_id = id;
 
-    // Normalize legacy single-item POs into multi-item schema
+    // Normalize legacy single-item POs into the current multi-item array schema
     if (!Array.isArray(po.items) || po.items.length === 0) {
       const ord = Number(po.quantity_ordered) || 0;
       const rec = po.status === 'RECEIVED' ? ord : (Number(po.quantity_received) || 0);
@@ -1357,7 +1548,7 @@ export class PosDatabase {
         total_cost: Number(po.total_cost) || Math.round(ord * uCost * 100) / 100,
       }];
     } else {
-      // Normalize items in multi-item PO
+      // Normalize each line item's ordered, received, pending, and total cost values
       po.items = po.items.map((it: any) => {
         const ord = Number(it.quantity_ordered) || 0;
         const rec = Number(it.quantity_received) || 0;
@@ -1373,12 +1564,13 @@ export class PosDatabase {
       });
     }
 
-    // Recalculate top-level aggregate quantities
+    // Recalculate top-level aggregate quantities and total cost from line items
     po.quantity_ordered = po.items.reduce((sum: number, it: any) => sum + (Number(it.quantity_ordered) || 0), 0);
     po.quantity_received = po.items.reduce((sum: number, it: any) => sum + (Number(it.quantity_received) || 0), 0);
     po.quantity_pending = Math.max(0, Math.round((po.quantity_ordered - po.quantity_received) * 1000) / 1000);
     po.total_cost = po.items.reduce((sum: number, it: any) => sum + (Number(it.total_cost) || 0), 0);
 
+    // Guarantee a receiving_history array for partial-delivery audit logs
     if (!Array.isArray(po.receiving_history)) {
       po.receiving_history = [];
     }
@@ -1397,7 +1589,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete a purchase order
+   * Permanently removes a purchase order by its primary key `id` and bumps the database version.
    */
   public deletePurchaseOrder(id: string) {
     this.db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(id);
@@ -1405,8 +1597,14 @@ export class PosDatabase {
     return { success: true };
   }
 
+  // ==========================================================================
+  // BULK IMPORT & MIGRATION HELPERS
+  // ==========================================================================
+
   /**
-   * Pre-migration point-in-time snapshot backup using atomic VACUUM INTO
+   * Creates an on-demand tagged point-in-time safety backup (`VACUUM INTO`) inside the
+   * local `backups/` directory prior to bulk imports or data migrations so operators can
+   * easily recover if imported data needs to be rolled back.
    */
   public createMigrationBackup(tag: string = 'migration'): string | null {
     try {
@@ -1427,7 +1625,10 @@ export class PosDatabase {
   }
 
   /**
-   * Bulk Upsert Customers with Atomic Transaction & Duplicate Resolution
+   * Bulk-imports or updates customers inside a single atomic transaction.
+   * Deduplicates against existing records by `customer_id` or non-empty `phone`, normalizes
+   * legacy field aliases (`full_name`/`name`, `phone_number`/`phone`), skips rows missing
+   * both name and phone, and captures per-row errors in `errors` without aborting valid rows.
    */
   public bulkUpsertCustomers(customers: any[], options: { updateExisting?: boolean } = {}) {
     const updateExisting = options.updateExisting ?? true;
@@ -1436,6 +1637,7 @@ export class PosDatabase {
       let updated = 0;
       const failedRows: Array<{ index: number; identifier: string; error: string }> = [];
 
+      // Prepare lookup, insert, and update statements once outside the loop for maximum batch speed
       const stmtCheck = this.db.prepare("SELECT customer_id FROM customers WHERE customer_id = ? OR (phone != '' AND phone = ?)");
       const stmtInsert = this.db.prepare(`
         INSERT OR IGNORE INTO customers (customer_id, name, phone, balance, status, data)
@@ -1455,6 +1657,7 @@ export class PosDatabase {
         const customer = customers[i];
         if (!customer) continue;
         try {
+          // Validate required identity fields and normalize name/phone aliases
           const phone = String(customer.phone || customer.phone_number || '').trim();
           const name = String(customer.full_name || customer.name || '').trim();
           if (!name && !phone) {
@@ -1473,6 +1676,7 @@ export class PosDatabase {
           const balanceNum = Number(customer.balance) || 0;
           customer.balance = balanceNum;
 
+          // Match existing customer by ID or phone number to prevent duplicate customer profiles
           const existingRow = stmtCheck.get(id, phone) as { customer_id: string } | undefined;
 
           if (existingRow) {
@@ -1517,7 +1721,9 @@ export class PosDatabase {
   }
 
   /**
-   * Bulk Upsert Suppliers with Atomic Transaction & Duplicate Resolution
+   * Bulk-imports or updates suppliers inside a single atomic transaction.
+   * Deduplicates by `supplier_id` or case-insensitive `supplier_name`, rejects rows with
+   * blank names into `errors`, and bumps the database version once at completion.
    */
   public bulkUpsertSuppliers(suppliers: any[], options: { updateExisting?: boolean } = {}) {
     const updateExisting = options.updateExisting ?? true;
@@ -1526,6 +1732,7 @@ export class PosDatabase {
       let updated = 0;
       const failedRows: Array<{ index: number; identifier: string; error: string }> = [];
 
+      // Prepare statements once for the entire batch
       const stmtCheck = this.db.prepare("SELECT supplier_id FROM suppliers WHERE supplier_id = ? OR (supplier_name != '' AND LOWER(supplier_name) = LOWER(?))");
       const stmtInsert = this.db.prepare(`
         INSERT OR IGNORE INTO suppliers (supplier_id, supplier_name, status, data)
@@ -1555,6 +1762,7 @@ export class PosDatabase {
           supplier.supplier_name = name;
           supplier.name = name;
 
+          // Match existing vendor by ID or case-insensitive name to avoid duplicates
           const existingRow = stmtCheck.get(id, name) as { supplier_id: string } | undefined;
 
           if (existingRow) {
@@ -1595,7 +1803,10 @@ export class PosDatabase {
   }
 
   /**
-   * Bulk Upsert Purchase Orders (Multi-Item normalization & optional inventory updates)
+   * Bulk-imports or updates supplier purchase orders inside one atomic transaction.
+   * Deduplicates by `id` or `po_number`, upgrades single-item POs to the multi-item format,
+   * recalculates totals/pending quantities, and—when `options.updateInventory` is true and a
+   * PO has status `RECEIVED`—adds received line-item quantities back onto `products`.
    */
   public bulkUpsertPurchaseOrders(orders: any[], options: { updateExisting?: boolean; updateInventory?: boolean } = {}) {
     const updateExisting = options.updateExisting ?? true;
@@ -1606,6 +1817,7 @@ export class PosDatabase {
       let updated = 0;
       let stockAdjustedItems = 0;
 
+      // Prepare PO lookup/write statements (and optional product stock statements if inventory sync is requested)
       const stmtCheck = this.db.prepare('SELECT id FROM purchase_orders WHERE id = ? OR po_number = ?');
       const stmtInsert = this.db.prepare(`
         INSERT OR IGNORE INTO purchase_orders (id, po_number, supplier_id, status, data)
@@ -1634,7 +1846,7 @@ export class PosDatabase {
         po.po_id = id;
         po.po_number = poNum;
 
-        // Multi-item normalization
+        // Multi-item normalization: convert single-item records or clean existing line items
         if (!Array.isArray(po.items) || po.items.length === 0) {
           const ord = Number(po.quantity_ordered) || 0;
           const rec = po.status === 'RECEIVED' ? ord : (Number(po.quantity_received) || 0);
@@ -1664,6 +1876,7 @@ export class PosDatabase {
           });
         }
 
+        // Recompute header-level quantity and cost rollups from normalized line items
         po.quantity_ordered = po.items.reduce((sum: number, it: any) => sum + (Number(it.quantity_ordered) || 0), 0);
         po.quantity_received = po.items.reduce((sum: number, it: any) => sum + (Number(it.quantity_received) || 0), 0);
         po.quantity_pending = Math.max(0, Math.round((po.quantity_ordered - po.quantity_received) * 1000) / 1000);
@@ -1673,6 +1886,7 @@ export class PosDatabase {
           po.receiving_history = [];
         }
 
+        // Resolve duplicates by PO ID or PO number
         const existingRow = stmtCheck.get(id, poNum) as { id: string } | undefined;
 
         if (existingRow) {
@@ -1700,7 +1914,7 @@ export class PosDatabase {
           inserted++;
         }
 
-        // If explicitly requested to update inventory stock (for receiving POs)
+        // Optional inventory top-up: if requested and PO is already RECEIVED, increment product stock
         if (updateInventory && stmtGetProd && stmtUpdateProd && po.status === 'RECEIVED') {
           for (const it of po.items) {
             if (it.item_sn && it.quantity_received > 0) {
@@ -1732,19 +1946,31 @@ export class PosDatabase {
     })();
   }
 
+  // ==========================================================================
+  // SALES RECORDING, QUERYING & HISTORICAL IMPORTS
+  // ==========================================================================
+
   /**
-   * Record a sale transaction with atomic inventory updates
+   * Records a live POS sale atomically across `sales`, `products`, and `customers` in a single
+   * SQLite WAL transaction so inventory and customer debt can never drift out of sync on crash.
+   *
+   * Transaction steps:
+   *  1. Normalize `date_time`/`timestamp` and compute indexed `date_key`/`sort_ts`, then upsert `sales`.
+   *  2. Deduct each sold line item's quantity in base units (applying `conversion_factor` for bulk packs).
+   *  3. Update registered customer spend/visit counters and, for Credit/Pay Later sales, increment
+   *     the customer's owed `balance` and prepend an `UNPAID` entry to `credit_history`.
+   *  4. Commit and bump the global database version.
    */
   public recordSale(transaction: any) {
     const runTransaction = this.transaction(() => {
-      // 1. Ensure date_time and timestamp are always synchronized
+      // 1. Ensure date_time and timestamp are always synchronized, then derive indexed date_key/sort_ts
       const effectiveDate = transaction.date_time || transaction.timestamp || new Date().toISOString();
       transaction.date_time = effectiveDate;
       transaction.timestamp = effectiveDate;
 
       const { dateKey, sortTs } = this.parseDateMetadata(effectiveDate);
 
-      // Insert sale record
+      // Insert (or update on replay) the primary sale record
       const stmt = this.db.prepare(`
         INSERT INTO sales (
           transaction_id, invoice_number, timestamp, cashier_id,
@@ -1772,7 +1998,7 @@ export class PosDatabase {
         JSON.stringify(transaction)
       );
 
-      // 2. Decrement inventory quantities atomically in Base Units
+      // 2. Decrement inventory quantities atomically in Base Units (converting bulk/carton units via conversion_factor)
       if (Array.isArray(transaction.items)) {
         for (const item of transaction.items) {
           const itemSn = item.item_sn;
@@ -1782,6 +2008,7 @@ export class PosDatabase {
             const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(itemSn) as { data: string } | undefined;
             if (prodRow) {
               const prod = JSON.parse(prodRow.data);
+              // Clamp at 0 and round to 3 decimal places to avoid floating-point drift on weighted goods
               prod.quantity = Math.max(0, Math.round(((Number(prod.quantity) || 0) - baseQtyPurchased) * 1000) / 1000);
               this.db.prepare(`
                 UPDATE products SET
@@ -1794,7 +2021,7 @@ export class PosDatabase {
         }
       }
 
-      // 3. Atomically update customer credit balance, history, and purchase stats
+      // 3. Atomically update registered customer credit balance, credit history ledger, and lifetime purchase stats
       const creditAmt = Number(transaction.credit_amount || 0);
       const isCredit = transaction.payment_method === 'Credit / Pay Later' || creditAmt > 0;
       const effectiveCredit = isCredit
@@ -1809,6 +2036,7 @@ export class PosDatabase {
           cust.purchase_count = (Number(cust.purchase_count) || 0) + 1;
           cust.last_purchase_date = effectiveDate.split('T')[0] || effectiveDate.split(' ')[0];
 
+          // For credit sales, add the unpaid portion to customer balance and prepend an UNPAID ledger entry
           if (effectiveCredit > 0) {
             cust.balance = Math.round(((Number(cust.balance) || 0) + effectiveCredit) * 100) / 100;
             if (!Array.isArray(cust.credit_history)) cust.credit_history = [];
@@ -1840,7 +2068,8 @@ export class PosDatabase {
   }
 
   /**
-   * Fetch sales sorted by timestamp DESC with optional date/payment/cashier filters
+   * Fetches sales sorted newest-first (`sort_ts DESC, rowid DESC`) with optional indexed
+   * filters for date range (`startDate`/`endDate` on `date_key`), `paymentMethod`, and `cashierId`.
    */
   public getSales(filters?: { startDate?: string; endDate?: string; paymentMethod?: string; cashierId?: string }): any[] {
     const conditions: string[] = [];
@@ -1875,7 +2104,12 @@ export class PosDatabase {
   }
 
   /**
-   * High-speed paginated SQLite query for Sales & Void Log
+   * High-speed paginated SQLite query backing the Sales History & Void Log UI.
+   * Builds a parameterized `WHERE` clause combining indexed columns (`date_key`, `cashier_id`,
+   * `pos_terminal_id`, `payment_method`) with JSON-payload matching for split payments,
+   * legacy `'Debit/Credit Card'` -> `'POS'` aliases, live vs. historical-import origin,
+   * and free-text search. Runs `COUNT(*)` first to clamp out-of-range page numbers safely,
+   * then fetches only the requested page (`limit` capped at 500) newest-first.
    */
   public getSalesPaginated(options?: {
     page?: number;
@@ -1888,6 +2122,7 @@ export class PosDatabase {
     origin?: 'All' | 'Live' | 'Imported';
     search?: string;
   }): { sales: any[]; total: number; page: number; limit: number; totalPages: number } {
+    // Clamp pagination inputs so clients cannot request negative pages or unbounded page sizes
     const page = Math.max(1, Number(options?.page) || 1);
     const limit = Math.max(1, Math.min(500, Number(options?.limit) || 50));
     const offset = (page - 1) * limit;
@@ -1895,6 +2130,7 @@ export class PosDatabase {
     const conditions: string[] = [];
     const params: any[] = [];
 
+    // Date-range and cashier filters use indexed scalar columns directly
     if (options?.startDate) {
       conditions.push('date_key >= ?');
       params.push(options.startDate.slice(0, 10));
@@ -1907,6 +2143,8 @@ export class PosDatabase {
       conditions.push('cashier_id = ?');
       params.push(options.cashierId);
     }
+
+    // Payment method filter also inspects JSON `payment_splits` so split-tender sales appear under each component tender
     if (options?.paymentMethod && options.paymentMethod !== 'All') {
       if (options.paymentMethod === 'Split Payment') {
         conditions.push('(payment_method = ? OR data LIKE ?)');
@@ -1922,10 +2160,14 @@ export class PosDatabase {
         params.push(options.paymentMethod);
       }
     }
+
+    // Terminal filter matches both primary terminal column and terminals embedded inside split payments
     if (options?.terminalId && options.terminalId !== 'All') {
       conditions.push('(pos_terminal_id = ? OR data LIKE ?)');
       params.push(options.terminalId, `%"pos_terminal_id":"${options.terminalId}"%`);
     }
+
+    // Origin filter separates live register checkouts from bulk historical spreadsheet imports
     if (options?.origin === 'Live') {
       conditions.push('(data NOT LIKE ?)');
       params.push('%"is_historical_import":true%');
@@ -1933,12 +2175,15 @@ export class PosDatabase {
       conditions.push('(data LIKE ?)');
       params.push('%"is_historical_import":true%');
     }
+
+    // Keyword search across transaction ID, invoice number, customer ID, and full JSON payload
     if (options?.search && options.search.trim()) {
       const pattern = `%${options.search.trim()}%`;
       conditions.push('(transaction_id LIKE ? OR invoice_number LIKE ? OR customer_id LIKE ? OR data LIKE ?)');
       params.push(pattern, pattern, pattern, pattern);
     }
 
+    // Phase 1: Count matching rows and clamp requested page within [1, totalPages]
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const countRow = this.db.prepare(`SELECT COUNT(*) as total FROM sales ${whereClause}`).get(...params) as { total: number };
     const total = countRow?.total || 0;
@@ -1946,6 +2191,7 @@ export class PosDatabase {
     const safePage = Math.min(page, totalPages);
     const safeOffset = (safePage - 1) * limit;
 
+    // Phase 2: Fetch only the target page ordered newest-first and normalize timestamp fields
     const rows = this.db.prepare(`SELECT timestamp, data FROM sales ${whereClause} ORDER BY sort_ts DESC, rowid DESC LIMIT ? OFFSET ?`).all(...params, limit, safeOffset) as Array<{ timestamp: string; data: string }>;
     const sales = rows.map(r => {
       try {
@@ -1962,7 +2208,9 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a sale without altering product inventory (used by snapshot sync & import)
+   * Inserts or updates a sale row in `sales` WITHOUT mutating product inventory or customer balances.
+   * Used exclusively by full-database snapshot restores and sync routines where stock and balances
+   * are restored independently.
    */
   public upsertSale(transaction: any) {
     const effectiveDate = transaction.date_time || transaction.timestamp || new Date().toISOString();
@@ -2007,7 +2255,8 @@ export class PosDatabase {
   }
 
   /**
-   * Update sale status (e.g. for refund badges)
+   * Updates an existing sale's status and serialized JSON payload (for example, applying
+   * refund badges or post-sale annotations) and bumps the database version.
    */
   public updateSale(transaction: any) {
     this.db.prepare(`
@@ -2024,7 +2273,7 @@ export class PosDatabase {
   }
 
   /**
-   * Delete a sale transaction
+   * Permanently deletes a sale transaction by `transaction_id` and bumps the database version.
    */
   public deleteSale(transaction_id: string) {
     this.db.prepare('DELETE FROM sales WHERE transaction_id = ?').run(transaction_id);
@@ -2032,8 +2281,16 @@ export class PosDatabase {
   }
 
   /**
-   * Bulk import historical sales with foreign key auto-creation, configurable inventory deduction,
-   * customer account updates, and immutable audit logging within a single atomic SQLite WAL transaction.
+   * Bulk-imports historical sales inside a single atomic SQLite WAL transaction.
+   *
+   * Transaction steps:
+   *  1. Auto-creates any missing products referenced by imported line items.
+   *  2. Auto-creates any missing customer profiles referenced by imported sales.
+   *  3. Upserts each sale flagged with `is_historical_import = true` and normalized `date_key`/`sort_ts`,
+   *     optionally deducting product stock (`deductInventory`) and updating customer lifetime stats
+   *     plus outstanding credit debt (only when `credit_status === 'OUTSTANDING'`).
+   *  4. Appends a single consolidated audit log entry describing the import batch.
+   *  5. Bumps the database version and issues a `PASSIVE` WAL checkpoint to flush data cleanly.
    */
   public importHistoricalSalesBatch(batch: {
     sales: any[];
@@ -2043,21 +2300,21 @@ export class PosDatabase {
     auditEntry?: any;
   }): { success: boolean; count: number; version: number } {
     return this.transaction(() => {
-      // 1. Auto-create any missing products
+      // 1. Auto-create any missing products referenced by the historical batch
       if (Array.isArray(batch.productsToCreate) && batch.productsToCreate.length > 0) {
         for (const prod of batch.productsToCreate) {
           this.upsertProduct(prod);
         }
       }
 
-      // 2. Auto-create any missing customers
+      // 2. Auto-create any missing customers referenced by the historical batch
       if (Array.isArray(batch.customersToCreate) && batch.customersToCreate.length > 0) {
         for (const cust of batch.customersToCreate) {
           this.upsertCustomer(cust);
         }
       }
 
-      // 3. Batch insert historical sales
+      // 3. Batch-upsert historical sales along with optional inventory deductions and customer rollups
       const saleStmt = this.db.prepare(`
         INSERT INTO sales (
           transaction_id, invoice_number, timestamp, cashier_id,
@@ -2098,7 +2355,7 @@ export class PosDatabase {
           JSON.stringify(sale)
         );
 
-        // 3a. If user opted to deduct inventory for imported sales:
+        // 3a. If user opted to deduct inventory for imported sales, subtract base-unit quantities
         if (batch.deductInventory && Array.isArray(sale.items)) {
           for (const item of sale.items) {
             const itemSn = item.item_sn;
@@ -2116,7 +2373,7 @@ export class PosDatabase {
           }
         }
 
-        // 3b. Update customer statistics if valid customer
+        // 3b. Update registered customer spend/visit metrics and carry forward unpaid historical credit balances
         if (sale.customer_id && sale.customer_id !== 'Walk-in') {
           const custRow = this.db.prepare('SELECT data FROM customers WHERE customer_id = ?').get(sale.customer_id) as { data: string } | undefined;
           if (custRow) {
@@ -2127,7 +2384,7 @@ export class PosDatabase {
               cust.last_purchase_date = effectiveDate.split('T')[0] || effectiveDate.split(' ')[0];
             }
 
-            // Outstanding credit debt if applicable
+            // Only add to owed balance if the historical credit sale is explicitly still OUTSTANDING
             const creditAmt = Number(sale.credit_amount || 0);
             if (sale.payment_method === 'Credit / Pay Later' && creditAmt > 0 && sale.credit_status === 'OUTSTANDING') {
               cust.balance = Math.round(((Number(cust.balance) || 0) + creditAmt) * 100) / 100;
@@ -2151,12 +2408,12 @@ export class PosDatabase {
         }
       }
 
-      // 4. Record consolidated Audit Log entry
+      // 4. Record consolidated Audit Log entry for the import operation
       if (batch.auditEntry) {
         this.addAuditLog(batch.auditEntry);
       }
 
-      // 5. Version bump & WAL checkpoint
+      // 5. Bump version once & issue a non-blocking PASSIVE WAL checkpoint
       const version = this.touchVersion();
       this.checkpoint('PASSIVE');
 
@@ -2164,17 +2421,32 @@ export class PosDatabase {
     })();
   }
 
+  // ==========================================================================
+  // REFUNDS & RETURNS PROCESSING
+  // ==========================================================================
+
   /**
-   * Record a refund with atomic inventory restoration
+   * Processes a full or partial customer refund atomically across `refunds`, `products`,
+   * `sales`, `customers`, and `audit_logs` within a single SQLite WAL transaction.
+   *
+   * Transaction steps:
+   *  1. Normalize timestamps and upsert the initial refund row.
+   *  2. Restore returned stock quantities (in base units) back into `products`.
+   *  3. Mark the original sale as `REFUNDED` or `PARTIALLY_REFUNDED` and record the refund ID.
+   *  3b. Decrement registered customer `total_spent` and, if the original sale was on credit,
+   *      reverse up to the customer's current owed `balance` (`credit_reversed_amount`) and log
+   *      a `RETURN_CREDIT` entry in `credit_history`.
+   *  3c. Write `credit_reversed_amount` back onto the `refunds` JSON row so reload preserves it.
+   *  4. Append a `WARNING`-level `REFUND_PROCESSED` audit log entry, commit, and bump DB version.
    */
   public recordRefund(refundRecord: any) {
     const runTransaction = this.transaction(() => {
-      // 1. Ensure date_time and timestamp are always synchronized
+      // 1. Ensure date_time and timestamp are always synchronized before persisting
       const effectiveDate = refundRecord.date_time || refundRecord.timestamp || new Date().toISOString();
       refundRecord.date_time = effectiveDate;
       refundRecord.timestamp = effectiveDate;
 
-      // Insert refund record
+      // Insert (or update) the refund record
       this.db.prepare(`
         INSERT INTO refunds (
           refund_id, original_transaction_id, item_sn, date_time,
@@ -2192,7 +2464,7 @@ export class PosDatabase {
         JSON.stringify(refundRecord)
       );
 
-      // 2. Add refunded quantities back to products in inventory
+      // 2. Add refunded quantities back to products in inventory (supports multi-item arrays and legacy single-item refunds)
       const itemsToRestore = Array.isArray(refundRecord.items) && refundRecord.items.length > 0
         ? refundRecord.items
         : [{ item_sn: refundRecord.item_sn, quantity_refunded: refundRecord.quantity_refunded }];
@@ -2216,7 +2488,7 @@ export class PosDatabase {
         }
       }
 
-      // 3. Mark original transaction refund status & reverse credit debt if credit sale
+      // 3. Mark original transaction refund status (`REFUNDED` vs `PARTIALLY_REFUNDED`) and link this refund_id
       const origTxId = refundRecord.original_transaction_id;
       const requestedAmt = Number(refundRecord.refund_amount) || 0;
       let originalSaleObj: any = null;
@@ -2238,7 +2510,7 @@ export class PosDatabase {
         }
       }
 
-      // 3b. Update customer total_spent & reverse outstanding debt balance on credit sales
+      // 3b. Update registered customer total_spent & reverse outstanding debt balance on credit sales
       const targetCustId = originalSaleObj?.customer_id || refundRecord.customer_id;
       if (targetCustId && targetCustId !== 'Walk-in') {
         const custRow = this.db.prepare('SELECT data FROM customers WHERE customer_id = ?').get(targetCustId) as { data: string } | undefined;
@@ -2252,6 +2524,7 @@ export class PosDatabase {
           );
 
           if (isCreditSale && requestedAmt > 0) {
+            // Cap debt reversal at the customer's remaining owed balance; any remainder was refunded in cash/channel
             const currentBal = Number(cust.balance) || 0;
             const creditToReverse = Math.min(currentBal, requestedAmt);
             cust.balance = Math.max(0, Math.round((currentBal - creditToReverse) * 100) / 100);
@@ -2293,7 +2566,7 @@ export class PosDatabase {
         WHERE refund_id = ?
       `).run(JSON.stringify(refundRecord), refundRecord.refund_id);
 
-      // 4. Record atomic audit log entry inside SQLite WAL
+      // 4. Record atomic audit log entry inside SQLite WAL detailing disbursement source and authorizer
       const refundId = refundRecord.refund_id;
       const staffName = refundRecord.authorized_by || refundRecord.staff_id || 'Manager';
       const paymentTarget = refundRecord.payment_method === 'Cash'
@@ -2333,7 +2606,8 @@ export class PosDatabase {
   }
 
   /**
-   * Upsert a refund without altering product inventory (used by snapshot sync & import)
+   * Inserts or updates a refund row in `refunds` WITHOUT restoring inventory or modifying
+   * customer balances (used by snapshot sync & bulk restore).
    */
   public upsertRefund(refundRecord: any) {
     const effectiveDate = refundRecord.date_time || refundRecord.timestamp || new Date().toISOString();
@@ -2363,8 +2637,16 @@ export class PosDatabase {
     );
   }
 
+  // ==========================================================================
+  // AUDIT TRAIL LOGGING & RETRIEVAL
+  // ==========================================================================
+
   /**
-   * Append and normalize an immutable audit log entry
+   * Normalizes and appends an operational or security entry to `audit_logs`.
+   * Standardizes legacy staff roles (`Store Manager` -> `Manager`, `Inventory Manager` -> `Supervisor`),
+   * maps legacy severity labels (`LOW`/`MEDIUM`/`HIGH` -> `INFO`/`WARNING`/`ALERT`),
+   * canonicalizes uppercase categories to UI labels via `catMap`, ensures a `tamper_hash`
+   * exists, persists the row, and bumps the database version.
    */
   public addAuditLog(entry: any) {
     if (!entry) return null;
@@ -2372,10 +2654,13 @@ export class PosDatabase {
     const timestamp = entry.timestamp || new Date().toISOString();
     const staffId = entry.staff_id || entry.user_id || 'STAFF';
     const staffName = entry.staff_name || entry.user_name || staffId;
+
+    // Normalize legacy role aliases to canonical SmartSales role names
     let role = entry.role || entry.staff_role || 'Manager';
     if (role === 'Store Manager') role = 'Manager';
     if (role === 'Inventory Manager') role = 'Supervisor';
 
+    // Map legacy severity levels to the standard INFO / SUCCESS / WARNING / ALERT taxonomy
     let severity = String(entry.severity || 'INFO').toUpperCase();
     if (severity === 'LOW') severity = 'INFO';
     if (severity === 'MEDIUM') severity = 'WARNING';
@@ -2384,6 +2669,7 @@ export class PosDatabase {
       severity = 'INFO';
     }
 
+    // Canonicalize uppercase category keys to consistent title-cased filter categories
     let category = entry.category || 'System';
     const catMap: Record<string, string> = {
       'SALES': 'Sales',
@@ -2447,7 +2733,10 @@ export class PosDatabase {
   }
 
   /**
-   * Query filtered, reverse-chronological audit logs from SQLite
+   * Queries filtered, reverse-chronological audit log entries from SQLite (`limit` capped at 1000).
+   * Applies indexed SQL filters for `category`, `severity`, and `staffId`, normalizes legacy
+   * fields on read, and performs an optional in-memory case-insensitive keyword search across
+   * `details`, `id`, `staff_name`, and `action`.
    */
   public getAuditLogs(options?: {
     limit?: number;
@@ -2463,6 +2752,7 @@ export class PosDatabase {
     const conditions: string[] = [];
     const params: any[] = [];
 
+    // Push exact-match filters down into SQLite WHERE clauses
     if (options?.category && options.category !== 'ALL') {
       conditions.push('category = ?');
       params.push(options.category);
@@ -2480,6 +2770,7 @@ export class PosDatabase {
     const sql = `SELECT data FROM audit_logs ${whereClause} ORDER BY rowid DESC LIMIT ? OFFSET ?`;
     params.push(limit, offset);
 
+    // Parse rows and harmonize any pre-normalization legacy severity/category values
     const rows = this.db.prepare(sql).all(...params) as Array<{ data: string }>;
     let logs = rows.map(r => {
       try {
@@ -2502,6 +2793,7 @@ export class PosDatabase {
       }
     }).filter(Boolean);
 
+    // Apply optional free-text search after JSON hydration
     if (options?.search && options.search.trim()) {
       const q = options.search.trim().toLowerCase();
       logs = logs.filter(l => 
@@ -2515,8 +2807,13 @@ export class PosDatabase {
     return logs;
   }
 
+  // ==========================================================================
+  // INVENTORY CYCLE COUNTS & STOCK TRANSFERS
+  // ==========================================================================
+
   /**
-   * Add cycle count
+   * Inserts or updates a single physical stock count record in `cycle_counts`
+   * without touching `products` stock levels, then bumps the database version.
    */
   public addCycleCount(cc: any) {
     const id = cc.count_id || `CC-${Date.now()}`;
@@ -2533,7 +2830,10 @@ export class PosDatabase {
   }
 
   /**
-   * Record cycle count and atomically update product stock if adjustStock is true
+   * Atomically records a single physical stocktake in `cycle_counts`, optionally overwrites
+   * the matching product's on-hand quantity (`adjustStock = true`), logs a variance-weighted
+   * `CYCLE_COUNT_RECONCILED` audit entry (`ALERT` on shortage, `WARNING` on surplus, `INFO` on match),
+   * bumps the database version, and runs a `PASSIVE` WAL checkpoint.
    */
   public recordCycleCount(countRecord: any, adjustStock: boolean) {
     const runTransaction = this.transaction(() => {
@@ -2545,7 +2845,7 @@ export class PosDatabase {
       // 1. Insert into cycle_counts table
       this.addCycleCount(countRecord);
 
-      // 2. If adjustStock is true, update products table atomically
+      // 2. If adjustStock is true, reconcile products.quantity to the counted physical stock (clamped >= 0)
       if (adjustStock && countRecord.item_sn) {
         const countedQty = Number(countRecord.counted_qty ?? countRecord.counted_quantity ?? countRecord.actual_quantity ?? 0);
         const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(countRecord.item_sn) as { data: string } | undefined;
@@ -2561,7 +2861,7 @@ export class PosDatabase {
         }
       }
 
-      // 3. Log audit entry
+      // 3. Log variance-weighted audit entry for supervisor accountability
       const variance = Number(countRecord.discrepancy ?? (Number(countRecord.counted_qty ?? countRecord.counted_quantity ?? 0) - Number(countRecord.system_qty ?? 0)));
       const auditLog = {
         id: `AUD-CC-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -2590,7 +2890,10 @@ export class PosDatabase {
   }
 
   /**
-   * Query cycle counts sorted by date_time DESC with optional date & variance filters
+   * Queries cycle counts sorted newest-first (`date_time DESC, rowid DESC`) with optional
+   * date-range SQL filters (`endDate` uses a `\uffff` suffix to include all timestamps on that day),
+   * variance category filters (`DISCREPANCY`, `SHORTAGE`, `SURPLUS`, `MATCH`, `RECONCILED`),
+   * and case-insensitive keyword search.
    */
   public getCycleCounts(filters?: {
     startDate?: string;
@@ -2606,6 +2909,7 @@ export class PosDatabase {
       params.push(filters.startDate);
     }
     if (filters?.endDate) {
+      // Append max Unicode char so an ISO date prefix like "2026-12-12" includes the entire calendar day
       conditions.push('date_time <= ?');
       params.push(`${filters.endDate}\uffff`);
     }
@@ -2622,6 +2926,7 @@ export class PosDatabase {
       }
     }).filter(Boolean);
 
+    // Filter by discrepancy/reconciliation bucket in memory
     if (filters?.varianceType && filters.varianceType !== 'ALL') {
       records = records.filter(c => {
         const diff = Number(c.discrepancy) || 0;
@@ -2634,6 +2939,7 @@ export class PosDatabase {
       });
     }
 
+    // Filter by free-text keyword across ID, SKU, product name, supervisor, and reason
     if (filters?.search && filters.search.trim()) {
       const q = filters.search.trim().toLowerCase();
       records = records.filter(c =>
@@ -2649,12 +2955,17 @@ export class PosDatabase {
   }
 
   /**
-   * Atomically record a batch of physical stock counts & reconcile products in one SQLite WAL transaction
+   * Atomically records a multi-item physical stocktake batch and optionally reconciles product
+   * quantities inside one SQLite WAL transaction.
+   * Temporarily sets `suppressVersionTouch = true` (safely restored in `finally`) to avoid
+   * writing N redundant metadata updates during the loop, logs a single consolidated summary
+   * audit entry for the entire stocktake, bumps version once, and checkpoints WAL.
    */
   public recordBatchCycleCounts(countRecords: any[], adjustStock: boolean) {
     if (!Array.isArray(countRecords) || countRecords.length === 0) return;
 
     const runTransaction = this.transaction(() => {
+      // Suppress per-item version bumps so the batch writes only one metadata revision at the end
       this.suppressVersionTouch = true;
       try {
         let discrepancyCount = 0;
@@ -2665,6 +2976,7 @@ export class PosDatabase {
           const effectiveDate = rec.date_time || new Date().toISOString();
           rec.date_time = effectiveDate;
 
+          // Compute signed and absolute quantity variance rounded to 3 decimal places
           const countedQty = Number(rec.counted_qty ?? rec.counted_quantity ?? 0);
           const systemQty = Number(rec.system_qty ?? 0);
           const variance = Math.round((countedQty - systemQty) * 1000) / 1000;
@@ -2677,6 +2989,7 @@ export class PosDatabase {
 
           this.addCycleCount(rec);
 
+          // Reconcile product on-hand stock when requested
           if (adjustStock && rec.item_sn) {
             const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(rec.item_sn) as { data: string } | undefined;
             if (prodRow) {
@@ -2688,6 +3001,7 @@ export class PosDatabase {
           }
         }
 
+        // Write one consolidated batch audit entry summarizing item count, discrepancies, and net cost impact
         const first = countRecords[0];
         this.addAuditLog({
           id: `AUD-CC-BATCH-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -2718,7 +3032,8 @@ export class PosDatabase {
   }
 
   /**
-   * Add stock transfer
+   * Inserts or updates an inter-location stock transfer log in `stock_transfers`
+   * and bumps the database version.
    */
   public addStockTransfer(st: any) {
     const id = st.transfer_id || `TR-${Date.now()}`;
@@ -2735,8 +3050,14 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  // ==========================================================================
+  // PARKED (HELD) & VOIDED POS ORDERS
+  // ==========================================================================
+
   /**
-   * Parked orders
+   * Saves or updates a temporarily held (parked) POS cart in `parked_orders`.
+   * Normalizes all cart, customer, custom-discount, and single/split payment draft fields
+   * so resuming the order on any terminal produces a complete, predictable checkout state.
    */
   public upsertParkedOrder(po: any) {
     if (!po) return;
@@ -2786,12 +3107,20 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Deletes a parked order by `id` (called when a held cart is checked out or discarded)
+   * and bumps the database version.
+   */
   public deleteParkedOrder(id: string) {
     if (!id) return;
     this.db.prepare('DELETE FROM parked_orders WHERE id = ?').run(id);
     this.touchVersion();
   }
 
+  /**
+   * Reconciles `parked_orders` to match the authoritative list of currently held carts:
+   * deletes any stored orders whose IDs are no longer in `orders`, then upserts each active order.
+   */
   public syncParkedOrders(orders: any[]) {
     if (!Array.isArray(orders)) return;
     const ids = orders.map(o => o.order_id || o.id).filter(Boolean);
@@ -2807,6 +3136,10 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Returns all currently held orders sorted newest-first (`created_at DESC`),
+   * defensively hydrating default checkout and split-payment fields on every record.
+   */
   public getParkedOrders(): any[] {
     const rows = this.db.prepare('SELECT data FROM parked_orders ORDER BY created_at DESC').all() as Array<{ data: string }>;
     return rows.map(r => {
@@ -2850,7 +3183,8 @@ export class PosDatabase {
   }
 
   /**
-   * Voided orders
+   * Persists a cancelled/voided cart record into `voided_orders` for loss-prevention
+   * reporting and cashier accountability, then bumps the database version.
    */
   public addVoidedOrder(vo: any) {
     const id = vo.void_id || `VOID-${Date.now()}`;
@@ -2866,8 +3200,13 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  // ==========================================================================
+  // POS TERMINALS, CASH TRANSFERS & CUSTOMER DEBT / BALANCE RECONCILIATION
+  // ==========================================================================
+
   /**
-   * POS Terminals
+   * Inserts or updates a POS card terminal or settlement bank account in `pos_terminals`,
+   * converting the boolean `is_default` flag to SQLite's `1`/`0` integer convention.
    */
   public upsertPosTerminal(terminal: any) {
     const id = terminal.id || `POS-${Date.now()}`;
@@ -2892,13 +3231,19 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Permanently removes a POS terminal or settlement bank account by `id` and bumps version.
+   */
   public deletePosTerminal(id: string) {
     this.db.prepare('DELETE FROM pos_terminals WHERE id = ?').run(id);
     this.touchVersion();
   }
 
   /**
-   * Cash Transfers
+   * Records a cash movement between POS drawers and bank accounts in `cash_transfers`.
+   * Synchronizes `id`/`transfer_id`, `amount`/`amount_transferred`, and `timestamp`/`date_time`
+   * aliases, infers `POS_TO_BANK` vs `BANK_TO_POS` when omitted, bumps DB version, and
+   * issues a `PASSIVE` WAL checkpoint so financial movements persist immediately.
    */
   public addCashTransfer(transfer: any) {
     const id = transfer.id || transfer.transfer_id || `CASH-TR-${Date.now()}`;
@@ -2933,7 +3278,18 @@ export class PosDatabase {
   }
 
   /**
-   * Customer Debt Repayments (Pay Later Settlements)
+   * Records a customer Pay Later debt settlement atomically across `customers`,
+   * `customer_debt_repayments`, and `audit_logs` within a single SQLite WAL transaction.
+   *
+   * Transaction steps:
+   *  1. Load customer, deduct `amount_paid` from owed `balance` (clamped >= 0, 2-decimal rounded),
+   *     and prepend a receipt entry to `cust.repayment_history`.
+   *  2. Allocate `amount_paid` sequentially across unpaid `cust.credit_history` invoices,
+   *     marking each settled invoice `PAID` or `PARTIALLY_PAID` and updating `amount_settled`.
+   *  3. Persist the updated customer row and stamp `previous_balance`/`remaining_balance` on the repayment.
+   *  4. Insert the receipt into `customer_debt_repayments`.
+   *  5. Append a `DEBT_REPAYMENT_RECORDED` Finance audit entry with terminal/bank/reference metadata,
+   *     commit, bump DB version, and run a `PASSIVE` WAL checkpoint.
    */
   public recordCustomerDebtRepayment(repayment: any) {
     const runTransaction = this.transaction(() => {
@@ -2942,6 +3298,7 @@ export class PosDatabase {
       const effectiveDate = repayment.date_time || repayment.timestamp || new Date().toISOString();
       repayment.date_time = effectiveDate;
 
+      // 1. Load customer and reduce their outstanding credit balance
       const custRow = this.db.prepare('SELECT data FROM customers WHERE customer_id = ?').get(repayment.customer_id) as { data: string } | undefined;
       let prevBal = 0;
       let newBal = 0;
@@ -2953,6 +3310,7 @@ export class PosDatabase {
         newBal = Math.max(0, Math.round((prevBal - amountPaid) * 100) / 100);
         cust.balance = newBal;
 
+        // Prepend repayment receipt onto the customer's embedded repayment_history timeline
         if (!Array.isArray(cust.repayment_history)) cust.repayment_history = [];
         cust.repayment_history.unshift({
           repayment_id: id,
@@ -2966,6 +3324,7 @@ export class PosDatabase {
           notes: repayment.notes || '',
         });
 
+        // 2. Apply the payment across unsettled credit_history invoices in order until exhausted
         if (Array.isArray(cust.credit_history)) {
           let remainingPayment = amountPaid;
           for (const ch of cust.credit_history) {
@@ -2984,6 +3343,7 @@ export class PosDatabase {
           }
         }
 
+        // 3. Persist updated customer balance and histories
         this.db.prepare(`
           UPDATE customers SET
             balance = ?,
@@ -2992,10 +3352,11 @@ export class PosDatabase {
         `).run(newBal, JSON.stringify(cust), repayment.customer_id);
       }
 
+      // Stamp before/after balances onto the repayment payload for historical receipt printing
       repayment.previous_balance = prevBal;
       repayment.remaining_balance = newBal;
 
-      // Insert into customer_debt_repayments
+      // 4. Insert standalone repayment receipt into customer_debt_repayments
       this.db.prepare(`
         INSERT INTO customer_debt_repayments (
           repayment_id, customer_id, customer_name, amount_paid,
@@ -3018,7 +3379,7 @@ export class PosDatabase {
         JSON.stringify(repayment)
       );
 
-      // Append audit log
+      // 5. Append immutable Finance audit log recording channel, reference, and balance delta
       const channelDetail = repayment.pos_terminal_name 
         ? ` via POS [${repayment.pos_terminal_name}]` 
         : (repayment.bank_name ? ` via Bank Transfer [${repayment.bank_name}]` : ` via ${repayment.payment_method}`);
@@ -3057,9 +3418,13 @@ export class PosDatabase {
   }
 
   /**
-   * Audited Manager/Admin Customer Balance Reconciliation
-   * Supports SYNC_TO_LEDGER (updates stored balance to match ledger receipts)
-   * or POST_ADJUSTMENT (DEBIT_ADJUSTMENT / CREDIT_ADJUSTMENT recorded on the ledger with mandatory reason).
+   * Audited Manager/Admin Customer Balance Reconciliation inside one atomic transaction.
+   * Resolves discrepancies between a customer's stored `balance` and calculated ledger receipts:
+   *  - `SYNC_TO_LEDGER`: Aligns stored `balance` directly to the computed ledger figure.
+   *  - `DEBIT_ADJUSTMENT` / `CREDIT_ADJUSTMENT`: Posts an explicit audited adjustment entry
+   *    with a mandatory manager reason into `cust.balance_adjustments`.
+   * Updates `customers`, logs a `WARNING`-level `CUSTOMER_BALANCE_RECONCILED` Finance audit
+   * entry, bumps the database version, and runs a `PASSIVE` WAL checkpoint.
    */
   public reconcileCustomerBalance(params: {
     customer_id: string;
@@ -3076,6 +3441,7 @@ export class PosDatabase {
     let adjustmentRecord: any = null;
 
     const runTx = this.transaction(() => {
+      // 1. Verify customer exists before making any ledger modification
       const custRow = this.db
         .prepare('SELECT data FROM customers WHERE customer_id = ?')
         .get(params.customer_id) as { data: string } | undefined;
@@ -3083,6 +3449,7 @@ export class PosDatabase {
         throw new Error(`Customer "${params.customer_id}" not found.`);
       }
 
+      // 2. Round monetary inputs to 2 decimal places and construct the permanent adjustment record
       const cust = JSON.parse(custRow.data);
       const prevBal = Math.round((Number(cust.balance) || 0) * 100) / 100;
       const newBal = Math.max(0, Math.round((Number(params.target_balance) || 0) * 100) / 100);
@@ -3104,6 +3471,7 @@ export class PosDatabase {
         authorized_by: params.authorized_by || params.staff_name || 'Manager',
       };
 
+      // 3. Apply reconciled balance and append adjustment to the customer's audit trail array
       cust.balance = newBal;
       if (!Array.isArray(cust.balance_adjustments)) cust.balance_adjustments = [];
       cust.balance_adjustments.push(adjustmentRecord);
@@ -3115,6 +3483,7 @@ export class PosDatabase {
         WHERE customer_id = ?
       `).run(newBal, JSON.stringify(cust), params.customer_id);
 
+      // 4. Write a WARNING-level Finance audit log capturing mode, reason, and authorizing manager
       const modeDesc =
         params.mode === 'SYNC_TO_LEDGER'
           ? `Synced stored balance to ledger receipts (₦${prevBal.toLocaleString()} -> ₦${newBal.toLocaleString()})`
@@ -3145,6 +3514,10 @@ export class PosDatabase {
     return { customer: updatedCustomer, adjustment: adjustmentRecord };
   }
 
+  /**
+   * Retrieves customer debt repayment receipts sorted newest-first (`date_time DESC`),
+   * optionally scoped to a single `customerId`.
+   */
   public getCustomerDebtRepayments(customerId?: string): any[] {
     if (customerId) {
       const rows = this.db.prepare('SELECT data FROM customer_debt_repayments WHERE customer_id = ? ORDER BY date_time DESC').all(customerId) as Array<{ data: string }>;
@@ -3154,8 +3527,13 @@ export class PosDatabase {
     return rows.map(r => JSON.parse(r.data));
   }
 
+  // ==========================================================================
+  // STORE SETTINGS, PRODUCT CATEGORIES & DISCOUNT RULES
+  // ==========================================================================
+
   /**
-   * Receipt & Branding Settings
+   * Returns the active thermal receipt & store branding configuration (`DEFAULT_RECEIPT_CONFIG`),
+   * falling back to the most recently updated row or built-in defaults if none exist.
    */
   public getReceiptSettings(): any {
     const row = (this.db.prepare('SELECT data FROM receipt_settings WHERE id = ?').get('DEFAULT_RECEIPT_CONFIG') ||
@@ -3163,6 +3541,10 @@ export class PosDatabase {
     return row ? JSON.parse(row.data) : DEFAULT_RECEIPT_CONFIG;
   }
 
+  /**
+   * Saves updated receipt branding, store contact info, logo, and printer width settings,
+   * stamping `updated_at` and bumping the database version.
+   */
   public upsertReceiptSettings(settings: any) {
     const id = settings.id || 'DEFAULT_RECEIPT_CONFIG';
     settings.id = id;
@@ -3178,13 +3560,18 @@ export class PosDatabase {
   }
 
   /**
-   * Discount Security Settings (Dedicated Manager Discount PIN)
+   * Returns the manager discount security configuration (salted PIN hash, stacking policy,
+   * max discount percent cap, and cost-floor protection), falling back to built-in defaults.
    */
   public getDiscountSecurityConfig(): any {
     const row = this.db.prepare('SELECT data FROM discount_settings WHERE id = ?').get('DISCOUNT_SECURITY_CONFIG') as { data: string } | undefined;
     return row ? JSON.parse(row.data) : DEFAULT_DISCOUNT_SECURITY_CONFIG;
   }
 
+  /**
+   * Saves updated manager discount security settings (such as PIN changes or cap adjustments)
+   * and bumps the database version.
+   */
   public upsertDiscountSecurityConfig(config: any) {
     const id = config.id || 'DISCOUNT_SECURITY_CONFIG';
     config.id = id;
@@ -3200,7 +3587,8 @@ export class PosDatabase {
   }
 
   /**
-   * Product Category Management (Supervisor / Manager / Admin)
+   * Returns all product categories from `categories`, falling back to `DEFAULT_CATEGORIES`
+   * if the table is empty so product forms always have valid category options.
    */
   public getCategories(): any[] {
     const rows = this.db.prepare('SELECT data FROM categories').all() as Array<{ data: string }>;
@@ -3210,6 +3598,9 @@ export class PosDatabase {
     return rows.map(r => JSON.parse(r.data));
   }
 
+  /**
+   * Inserts or updates a product category in `categories` and bumps the database version.
+   */
   public upsertCategory(category: any) {
     const id = category.id || `CAT-${Date.now()}`;
     category.id = id;
@@ -3224,11 +3615,17 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Permanently deletes a product category by `id` and bumps the database version.
+   */
   public deleteCategory(id: string) {
     this.db.prepare('DELETE FROM categories WHERE id = ?').run(id);
     this.touchVersion();
   }
 
+  /**
+   * Bulk-upserts an array of product categories (used during snapshot imports and sync).
+   */
   public syncCategories(categories: any[]) {
     if (!Array.isArray(categories) || categories.length === 0) return;
     for (const c of categories) {
@@ -3237,7 +3634,8 @@ export class PosDatabase {
   }
 
   /**
-   * Management Discount Rules (Manager / Admin)
+   * Returns all management discount rules in creation order (`rowid ASC`), falling back
+   * to `DEFAULT_MANAGEMENT_DISCOUNT_RULES` if the table is empty.
    */
   public getDiscountRules(): any[] {
     const rows = this.db.prepare('SELECT data FROM discount_rules ORDER BY rowid ASC').all() as Array<{ data: string }>;
@@ -3247,6 +3645,11 @@ export class PosDatabase {
     return rows.map(r => JSON.parse(r.data));
   }
 
+  /**
+   * Inserts or updates a promotional/bulk discount rule in `discount_rules`, converting
+   * boolean flags (`requires_manager_approval`, `is_active`) into SQLite integers (`1`/`0`),
+   * and bumps the database version.
+   */
   public upsertDiscountRule(rule: any) {
     const ruleId = rule.rule_id || `RULE_${Date.now()}`;
     rule.rule_id = ruleId;
@@ -3291,11 +3694,17 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Permanently deletes a discount rule by `ruleId` and bumps the database version.
+   */
   public deleteDiscountRule(ruleId: string) {
     this.db.prepare('DELETE FROM discount_rules WHERE rule_id = ?').run(ruleId);
     this.touchVersion();
   }
 
+  /**
+   * Bulk-upserts an array of discount rules (used during snapshot imports and sync).
+   */
   public syncDiscountRules(rules: any[]) {
     if (!Array.isArray(rules) || rules.length === 0) return;
     for (const r of rules) {
@@ -3303,12 +3712,19 @@ export class PosDatabase {
     }
   }
 
+  // ==========================================================================
+  // DATA WIPE, FULL SNAPSHOTS, SYNC HELPERS & WAL LIFECYCLE
+  // ==========================================================================
+
   /**
-   * Factory Data Reset (Wipe All Data)
-   * Wipes transactional and catalog data while preserving Admin accounts and POS terminals.
+   * Selective Data Wipe (distinct from full `factoryReset()`):
+   * Atomically clears all catalog, transactional, inventory, and audit tables while
+   * re-inserting caller-provided Admin accounts (`preservedEmployees`) and configured
+   * payment terminals (`preservedTerminals`), then bumps the database version.
    */
   public wipeAllData(preservedEmployees: any[], preservedTerminals: any[]): void {
     const resetTx = this.transaction(() => {
+      // 1. Delete all operational rows across catalog, sales, inventory, and terminal tables
       this.db.exec(`
         DELETE FROM products;
         DELETE FROM customers;
@@ -3326,7 +3742,7 @@ export class PosDatabase {
         DELETE FROM pos_terminals;
       `);
 
-      // Re-insert preserved Admin accounts
+      // 2. Re-insert preserved Admin accounts so operators stay logged in
       const empStmt = this.db.prepare(`
         INSERT INTO employees (staff_id, staff_name, username, role, pin, status, data)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -3343,7 +3759,7 @@ export class PosDatabase {
         );
       }
 
-      // Re-insert preserved POS terminals
+      // 3. Re-insert preserved POS terminals and settlement bank accounts
       const termStmt = this.db.prepare(`
         INSERT INTO pos_terminals (id, name, type, status, is_default, data)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -3365,7 +3781,9 @@ export class PosDatabase {
   }
 
   /**
-   * Returns a complete centralized snapshot of all tables
+   * Aggregates database metadata and every operational/configuration table into a single
+   * centralized JSON snapshot for frontend state hydration, backup export, or diagnostics.
+   * Accepts an optional `auditLogLimit` to cap audit log rows returned in large databases.
    */
   public getSnapshot(options?: { auditLogLimit?: number }): any {
     const meta = this.getMetadata();
@@ -3397,7 +3815,7 @@ export class PosDatabase {
   }
 
   /**
-   * Import snapshot into SQLite safely without destructive wipes
+   * Non-destructively upserts an array of products into `products` (used by snapshot imports).
    */
   public syncProducts(products: any[]) {
     if (!Array.isArray(products) || products.length === 0) return;
@@ -3406,6 +3824,9 @@ export class PosDatabase {
     }
   }
 
+  /**
+   * Non-destructively upserts an array of customers into `customers` (used by snapshot imports).
+   */
   public syncCustomers(customers: any[]) {
     if (!Array.isArray(customers) || customers.length === 0) return;
     for (const c of customers) {
@@ -3413,6 +3834,9 @@ export class PosDatabase {
     }
   }
 
+  /**
+   * Non-destructively upserts an array of suppliers into `suppliers` (used by snapshot imports).
+   */
   public syncSuppliers(suppliers: any[]) {
     if (!Array.isArray(suppliers) || suppliers.length === 0) return;
     for (const s of suppliers) {
@@ -3420,6 +3844,9 @@ export class PosDatabase {
     }
   }
 
+  /**
+   * Non-destructively upserts an array of staff accounts into `employees` (used by snapshot imports).
+   */
   public syncEmployees(employees: any[]) {
     if (!Array.isArray(employees) || employees.length === 0) return;
     for (const e of employees) {
@@ -3427,6 +3854,9 @@ export class PosDatabase {
     }
   }
 
+  /**
+   * Non-destructively upserts an array of POS terminals into `pos_terminals` (used by snapshot imports).
+   */
   public syncPosTerminals(terminals: any[]) {
     if (!Array.isArray(terminals) || terminals.length === 0) return;
     for (const t of terminals) {
@@ -3435,12 +3865,17 @@ export class PosDatabase {
   }
 
   /**
-   * Import snapshot into SQLite with comprehensive synchronization
+   * Imports a full or partial JSON snapshot into SQLite inside one atomic ACID transaction
+   * without wiping unrelated existing records.
+   * Sets `suppressVersionTouch = true` across all child upserts (restored in `finally`) so
+   * the database metadata version increments cleanly once after the entire snapshot commits.
    */
   public importSnapshot(snapshot: any) {
     const importTx = this.transaction(() => {
+      // Suppress per-row metadata version writes during bulk hydration for speed
       this.suppressVersionTouch = true;
       try {
+      // 1. Core directory & catalog tables
       if (Array.isArray(snapshot.products)) {
         this.syncProducts(snapshot.products);
       }
@@ -3453,6 +3888,7 @@ export class PosDatabase {
       if (Array.isArray(snapshot.employees)) {
         this.syncEmployees(snapshot.employees);
       }
+      // 2. Transactional, inventory-event, and register-state tables (sales/refunds upserted without re-adjusting stock)
       if (Array.isArray(snapshot.purchaseOrders)) {
         for (const po of snapshot.purchaseOrders) this.upsertPurchaseOrder(po);
       }
@@ -3483,6 +3919,7 @@ export class PosDatabase {
       if (Array.isArray(snapshot.cashTransfers)) {
         for (const ct of snapshot.cashTransfers) this.addCashTransfer(ct);
       }
+      // 3. Historical customer debt repayments (upserted directly without re-deducting customer balances)
       if (Array.isArray(snapshot.customerDebtRepayments)) {
         for (const cdr of snapshot.customerDebtRepayments) {
           const id = cdr.repayment_id || `PAY-DEBT-${Date.now()}`;
@@ -3509,6 +3946,7 @@ export class PosDatabase {
           );
         }
       }
+      // 4. Store branding, discount security, categories, and promotional rules
       if (snapshot.receiptSettings) {
         this.upsertReceiptSettings(snapshot.receiptSettings);
       }
@@ -3530,6 +3968,11 @@ export class PosDatabase {
     this.touchVersion();
   }
 
+  /**
+   * Triggers a SQLite Write-Ahead Log checkpoint to flush committed WAL frames back into
+   * the main `pos_database.db` file. Defaults to non-blocking `PASSIVE` mode so active
+   * readers are never stalled; warnings are logged non-fatally if the WAL is busy.
+   */
   public checkpoint(mode: 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE' = 'PASSIVE') {
     try {
       this.db.exec(`PRAGMA wal_checkpoint(${mode});`);
@@ -3538,6 +3981,11 @@ export class PosDatabase {
     }
   }
 
+  /**
+   * Gracefully shuts down the database connection: runs a `TRUNCATE` WAL checkpoint first
+   * to merge all pending WAL frames into the main database file and reset the `-wal` file
+   * to zero bytes, then closes the underlying `DatabaseSync` handle.
+   */
   public close() {
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');

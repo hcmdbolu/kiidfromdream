@@ -1,7 +1,13 @@
+/**
+ * ProductCard.tsx
+ * Memoized POS catalogue card displaying product photo, stock/expiry badges, optional loose vs.
+ * bulk packaging switcher, unit pricing, and quick add/stepper/scale-weigh cart controls.
+ */
 import React, { memo, useState } from 'react';
 import { Product, CartItem } from '../../types';
 import { Plus, Minus, Scale, Package, Layers } from 'lucide-react';
 
+/** Props supplied by PosTerminal to render a catalogue item and dispatch cart/scale actions. */
 export interface ProductCardProps {
   product: Product;
   inCart?: CartItem;
@@ -11,6 +17,10 @@ export interface ProductCardProps {
   onOpenWeigh: (product: Product, currentQty: number) => void;
 }
 
+/**
+ * Renders an individual product card in the POS register grid with multi-unit (loose/bulk)
+ * selection, live expiry/stock warnings, and inline cart quantity controls.
+ */
 export const ProductCard: React.FC<ProductCardProps> = memo(({
   product,
   inCart,
@@ -19,6 +29,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
   onUpdateCartQuantity,
   onOpenWeigh,
 }) => {
+  // Inventory availability and shelf-life status flags
   const isOutOfStock = product.quantity <= 0;
   const isLowStock = product.quantity > 0 && product.quantity <= product.reorder_level;
 
@@ -28,7 +39,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
   const isExpiringSoon = diffDays >= 0 && diffDays <= 3;
   const isExpired = diffDays < 0;
 
-  // Multi-Unit setup
+  // Multi-Unit packaging configuration and active loose-vs-bulk toggle state
   const hasBulk = !!product.has_bulk_unit && !!product.bulk_unit && (product.conversion_factor || 1) > 1;
   const allowLoose = product.allow_loose_sales !== false;
   const [selectedUnit, setSelectedUnit] = useState<'BASE' | 'BULK'>(
@@ -38,7 +49,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
   const conversionFactor = product.conversion_factor || 1;
   const isBulkSelected = selectedUnit === 'BULK';
 
-  // Effective price & unit
+  // Resolve unit price and label for the currently selected selling unit
   const effectivePrice = isBulkSelected
     ? (product.bulk_selling_price || product.selling_price * conversionFactor)
     : product.selling_price;
@@ -46,7 +57,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
     ? (product.bulk_unit || 'BULK')
     : product.product_measure_unit;
 
-  // Dual stock calculations
+  // Split total loose inventory into whole bulk packs plus remaining loose units for badge display
   const bulkStockCount = Math.floor(product.quantity / conversionFactor);
   const looseStockCount = product.quantity % conversionFactor;
 
@@ -56,7 +67,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
     ? `${bulkStockCount} ${product.bulk_unit}${looseStockCount > 0 ? ` + ${looseStockCount} ${product.product_measure_unit}` : ''}`
     : `${product.quantity} ${product.product_measure_unit} LEFT`;
 
-  // Check if current item inCart matches the selectedUnit
+  // Match the cart row only when its sell_unit aligns with the currently toggled unit
   const matchingCartItem = inCart && (inCart.sell_unit || 'BASE') === selectedUnit ? inCart : undefined;
 
   return (
@@ -171,6 +182,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
           )}
         </div>
 
+        {/* Price & Quick Cart Action Footer */}
         <div className="mt-3 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
           <div>
             <div className="text-[11px] text-slate-400 flex items-center gap-1">
@@ -270,6 +282,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
     </div>
   );
 }, (prev, next) => {
+  // Custom shallow comparator: skip re-renders unless stock, price, or this product's cart row changed
   return (
     prev.product.item_sn === next.product.item_sn &&
     prev.product.quantity === next.product.quantity &&
