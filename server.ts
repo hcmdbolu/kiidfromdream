@@ -1208,7 +1208,7 @@ app.post('/api/customers/:id/discount', (req: Request, res: Response) => {
   }
 });
 
-// 8. Add or Update Customer
+    // 8. Add or Update Customer (protects authoritative debt balance & financial history on profile updates)
 app.post('/api/customers', (req: Request, res: Response) => {
   try {
     const { customer, action } = req.body;
@@ -1221,11 +1221,23 @@ app.post('/api/customers', (req: Request, res: Response) => {
       db.customers = db.customers.filter(c => c.customer_id !== customer.customer_id);
       sqliteDb.deleteCustomer(customer.customer_id);
     } else {
-      sqliteDb.upsertCustomer(customer);
+      let safeCustomer = { ...customer };
       if (idx !== -1) {
-        db.customers[idx] = { ...db.customers[idx], ...customer };
+        // Never allow routine profile edits to overwrite server-authoritative financial balances or ledgers
+        const existingInDb = sqliteDb.getById<any>('customers', 'customer_id', customer.customer_id) || db.customers[idx];
+        safeCustomer = {
+          ...existingInDb,
+          ...customer,
+          balance: Number(existingInDb?.balance ?? db.customers[idx]?.balance) || 0,
+          credit_history: existingInDb?.credit_history ?? db.customers[idx]?.credit_history ?? [],
+          repayment_history: existingInDb?.repayment_history ?? db.customers[idx]?.repayment_history ?? [],
+          balance_adjustments: existingInDb?.balance_adjustments ?? db.customers[idx]?.balance_adjustments ?? [],
+        };
+        sqliteDb.upsertCustomer(safeCustomer);
+        db.customers[idx] = safeCustomer;
       } else {
-        db.customers.unshift(customer);
+        sqliteDb.upsertCustomer(safeCustomer);
+        db.customers.unshift(safeCustomer);
       }
     }
 
@@ -1234,7 +1246,7 @@ app.post('/api/customers', (req: Request, res: Response) => {
 
     res.json({
       success: true,
-      customer: idx !== -1 ? db.customers[idx] : customer,
+      customer: idx !== -1 ? db.customers[idx] : db.customers[0],
       customers: db.customers,
       version: db.version,
     });
@@ -1525,6 +1537,7 @@ app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
       repayment: repaymentRecord,
       customer: cust,
       customers: db.customers,
+      customerDebtRepayments: db.customerDebtRepayments,
     });
 
     res.json({
@@ -1532,11 +1545,79 @@ app.post('/api/customers/settle-debt', (req: Request, res: Response) => {
       repayment: repaymentRecord,
       customer: cust,
       customers: db.customers,
+      customerDebtRepayments: db.customerDebtRepayments,
       version: db.version,
     });
   } catch (err: any) {
     console.error('Error in /api/customers/settle-debt:', err);
     res.status(500).json({ success: false, error: err.message || 'Internal server error' });
+  }
+});
+
+// 10c-2. Audited Manager/Admin Customer Balance Reconciliation
+app.post('/api/customers/reconcile-balance', (req: Request, res: Response) => {
+  try {
+    const {
+      customer_id,
+      mode,
+      target_balance,
+      adjustment_amount,
+      ledger_balance_at_time,
+      reason,
+      staff_id,
+      staff_name,
+      authorized_by,
+    } = req.body || {};
+
+    if (!customer_id) {
+      return res.status(400).json({ success: false, error: 'Customer ID is required.' });
+    }
+    if (!['SYNC_TO_LEDGER', 'DEBIT_ADJUSTMENT', 'CREDIT_ADJUSTMENT'].includes(mode)) {
+      return res.status(400).json({ success: false, error: 'Invalid reconciliation mode.' });
+    }
+    if (!reason || !String(reason).trim()) {
+      return res.status(400).json({ success: false, error: 'A verification reason is required for audited balance reconciliation.' });
+    }
+
+    const result = sqliteDb.reconcileCustomerBalance({
+      customer_id,
+      mode,
+      target_balance: Number(target_balance) || 0,
+      adjustment_amount: Number(adjustment_amount) || 0,
+      ledger_balance_at_time: Number(ledger_balance_at_time) || 0,
+      reason: String(reason).trim(),
+      staff_id: staff_id || 'STAFF',
+      staff_name: staff_name || 'Manager',
+      authorized_by: authorized_by || staff_name || 'Manager',
+    });
+
+    const idx = db.customers.findIndex(c => c.customer_id === customer_id);
+    if (idx !== -1) {
+      db.customers[idx] = result.customer;
+    } else {
+      db.customers.unshift(result.customer);
+    }
+
+    // Refresh audit logs snapshot in memory
+    db.auditLogs = sqliteDb.getAuditLogs({ limit: 500 });
+
+    saveDatabase();
+    broadcast('CUSTOMER_UPDATED', {
+      customer: result.customer,
+      customers: db.customers,
+      auditLogs: db.auditLogs,
+    });
+
+    res.json({
+      success: true,
+      customer: result.customer,
+      adjustment: result.adjustment,
+      customers: db.customers,
+      version: db.version,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/customers/reconcile-balance:', err);
+    res.status(500).json({ success: false, error: err.message || 'Failed to reconcile customer balance' });
   }
 });
 

@@ -247,6 +247,21 @@ export interface SaleTransaction {
   migration_batch_id?: string;
 }
 
+export interface CustomerBalanceAdjustment {
+  adjustment_id: string;
+  customer_id: string;
+  date_time: string;
+  mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
+  amount: number; // Magnitude of adjustment (0 or |delta| for audit trail)
+  previous_balance: number;
+  new_balance: number;
+  ledger_balance_at_time: number;
+  reason: string;
+  staff_id: string;
+  staff_name: string;
+  authorized_by?: string;
+}
+
 export interface Customer {
   customer_id: string; // CUST-00201
   full_name: string;
@@ -260,6 +275,7 @@ export interface Customer {
   credit_limit?: number;     // Max allowable debt limit in ₦
   credit_history?: any[];    // Credit purchases history
   repayment_history?: any[]; // Debt repayments history
+  balance_adjustments?: CustomerBalanceAdjustment[]; // Audited Manager/Admin ledger reconciliations
   total_spent: number;
   purchase_count: number;
   preferred_product: string;
@@ -383,6 +399,7 @@ export interface RefundRecord {
   cashier_staff_name?: string;
   items?: RefundItemDetail[];
   is_full_refund?: boolean;
+  credit_reversed_amount?: number; // Exact portion that reduced unpaid customer credit debt (0 if already paid in full)
   disbursement_channel?: 'ORIGINAL_CHANNEL' | 'STORE_VOUCHER' | 'BANK_REVERSAL' | 'CASH_OVERRIDE';
   disbursement_reference?: string;
 }

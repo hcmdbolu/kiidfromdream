@@ -2267,8 +2267,12 @@ export class PosDatabase {
               refund_amount: requestedAmt,
               remaining_balance: cust.balance,
               status: Boolean(refundRecord.is_full_refund) ? 'RETURNED' : 'PARTIALLY_RETURNED',
-              notes: `Return credit reversal (${refundRecord.refund_id}): ${refundRecord.reason || 'Goods returned'}`,
+              notes: creditToReverse > 0
+                ? `Return credit reversal (${refundRecord.refund_id}): ${refundRecord.reason || 'Goods returned'}`
+                : `Goods returned after full payment (${refundRecord.refund_id}, cash/direct refund ₦${requestedAmt.toLocaleString()}): ${refundRecord.reason || 'Goods returned'}`,
             });
+          } else {
+            refundRecord.credit_reversed_amount = 0;
           }
 
           this.db.prepare(`
@@ -2278,7 +2282,16 @@ export class PosDatabase {
             WHERE customer_id = ?
           `).run(Number(cust.balance) || 0, JSON.stringify(cust), targetCustId);
         }
+      } else {
+        refundRecord.credit_reversed_amount = 0;
       }
+
+      // 3c. Persist computed credit_reversed_amount back into refunds table so reload never loses it
+      this.db.prepare(`
+        UPDATE refunds SET
+          data = ?
+        WHERE refund_id = ?
+      `).run(JSON.stringify(refundRecord), refundRecord.refund_id);
 
       // 4. Record atomic audit log entry inside SQLite WAL
       const refundId = refundRecord.refund_id;
@@ -3041,6 +3054,95 @@ export class PosDatabase {
     runTransaction();
     this.touchVersion();
     this.checkpoint('PASSIVE');
+  }
+
+  /**
+   * Audited Manager/Admin Customer Balance Reconciliation
+   * Supports SYNC_TO_LEDGER (updates stored balance to match ledger receipts)
+   * or POST_ADJUSTMENT (DEBIT_ADJUSTMENT / CREDIT_ADJUSTMENT recorded on the ledger with mandatory reason).
+   */
+  public reconcileCustomerBalance(params: {
+    customer_id: string;
+    mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
+    target_balance: number;
+    adjustment_amount: number;
+    ledger_balance_at_time: number;
+    reason: string;
+    staff_id: string;
+    staff_name: string;
+    authorized_by?: string;
+  }): { customer: any; adjustment: any } {
+    let updatedCustomer: any = null;
+    let adjustmentRecord: any = null;
+
+    const runTx = this.transaction(() => {
+      const custRow = this.db
+        .prepare('SELECT data FROM customers WHERE customer_id = ?')
+        .get(params.customer_id) as { data: string } | undefined;
+      if (!custRow) {
+        throw new Error(`Customer "${params.customer_id}" not found.`);
+      }
+
+      const cust = JSON.parse(custRow.data);
+      const prevBal = Math.round((Number(cust.balance) || 0) * 100) / 100;
+      const newBal = Math.max(0, Math.round((Number(params.target_balance) || 0) * 100) / 100);
+      const cleanAmt = Math.max(0, Math.round((Number(params.adjustment_amount) || 0) * 100) / 100);
+      const nowIso = new Date().toISOString();
+
+      adjustmentRecord = {
+        adjustment_id: `ADJ-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+        customer_id: params.customer_id,
+        date_time: nowIso,
+        mode: params.mode,
+        amount: cleanAmt,
+        previous_balance: prevBal,
+        new_balance: newBal,
+        ledger_balance_at_time: Math.round((Number(params.ledger_balance_at_time) || 0) * 100) / 100,
+        reason: params.reason.trim(),
+        staff_id: params.staff_id || 'STAFF',
+        staff_name: params.staff_name || 'Manager',
+        authorized_by: params.authorized_by || params.staff_name || 'Manager',
+      };
+
+      cust.balance = newBal;
+      if (!Array.isArray(cust.balance_adjustments)) cust.balance_adjustments = [];
+      cust.balance_adjustments.push(adjustmentRecord);
+
+      this.db.prepare(`
+        UPDATE customers SET
+          balance = ?,
+          data = ?
+        WHERE customer_id = ?
+      `).run(newBal, JSON.stringify(cust), params.customer_id);
+
+      const modeDesc =
+        params.mode === 'SYNC_TO_LEDGER'
+          ? `Synced stored balance to ledger receipts (₦${prevBal.toLocaleString()} -> ₦${newBal.toLocaleString()})`
+          : params.mode === 'DEBIT_ADJUSTMENT'
+            ? `Posted audited debit adjustment (+₦${cleanAmt.toLocaleString()}) reconciling balance at ₦${newBal.toLocaleString()}`
+            : `Posted audited credit adjustment (-₦${cleanAmt.toLocaleString()}) reconciling balance at ₦${newBal.toLocaleString()}`;
+
+      this.addAuditLog({
+        id: `AUD-RECON-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        timestamp: nowIso,
+        user_id: params.staff_id || 'STAFF',
+        staff_id: params.staff_id || 'STAFF',
+        staff_name: params.authorized_by || params.staff_name || 'Manager',
+        role: 'Manager',
+        category: 'Finance',
+        action: 'CUSTOMER_BALANCE_RECONCILED',
+        severity: 'WARNING',
+        details: `Reconciled customer ${cust.full_name || cust.name || params.customer_id} (${params.customer_id}): ${modeDesc}. Reason: ${params.reason.trim()}. Authorized by: ${params.authorized_by || params.staff_name || 'Manager'}.`,
+        metadata: adjustmentRecord,
+      });
+
+      updatedCustomer = cust;
+    });
+
+    runTx();
+    this.touchVersion();
+    this.checkpoint('PASSIVE');
+    return { customer: updatedCustomer, adjustment: adjustmentRecord };
   }
 
   public getCustomerDebtRepayments(customerId?: string): any[] {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
 import { ActionMenu } from '../common/ActionMenu';
@@ -37,539 +37,32 @@ import {
   ChevronUp,
   ExternalLink,
   Download,
-  Upload
+  Upload,
+  Scale
 } from 'lucide-react';
 import { PinAuthModal } from '../security/PinAuthModal';
 import { CustomerBulkImportModal } from './CustomerBulkImportModal';
+import { CustomerBalanceAuditModal } from './CustomerBalanceAuditModal';
+import {
+  DebtAgingInfo,
+  UnifiedLedgerLineItem,
+  UnifiedCustomerLedgerEntry,
+  parseLedgerTimestamp,
+  formatLedgerDateTime,
+  getLedgerEntryTypeMeta,
+  getCustomerDebtAging,
+  buildCustomerUnifiedLedger,
+  analyzeCustomerReconciliation,
+} from '../../utils/customerLedger';
 
-export interface DebtAgingInfo {
-  category: 'Current' | '31-60 Days' | '61-90 Days' | '90+ Days';
-  days: number;
-  label: string;
-  badgeClass: string;
-  dotColor: string;
-  riskLevel: 'Normal' | 'Overdue' | 'Delinquent' | 'High Risk';
-  earliestUnpaidDate?: string;
-  earliestUnpaidTxnId?: string;
-}
-
-export interface UnifiedLedgerLineItem {
-  item_name: string;
-  quantity_sold: number;
-  unit: string;
-  unit_price: number;
-  total_amount: number;
-}
-
-export interface UnifiedCustomerLedgerEntry {
-  id: string;
-  date_time: string;
-  timestamp: number;
-  type: 'OPENING_BALANCE' | 'PAID_SALE' | 'CREDIT_INVOICE' | 'DOWN_PAYMENT' | 'DEBT_REPAYMENT' | 'RETURN_CREDIT' | 'SALE_REFUND';
-  ref_number: string;
-  description: string;
-  channel: string;
-  channel_details?: string;
-  staff_name?: string;
-  debit: number;
-  credit: number;
-  running_balance: number;
-  items?: UnifiedLedgerLineItem[];
-  subtotal?: number;
-  discount_applied?: number;
-  discount_reason?: string;
-  amount_billed?: number;
-  amount_paid?: number;
-  refund_amount?: number;
-  is_credit_related?: boolean;
-  sale_raw?: SaleTransaction;
-  repayment_raw?: CustomerDebtRepayment;
-  refund_raw?: RefundRecord;
-}
-
-const parseLedgerTimestamp = (rawDate?: string | null): number => {
-  if (!rawDate || typeof rawDate !== 'string') return 0;
-  const trimmed = rawDate.trim();
-  if (!trimmed) return 0;
-
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?)?/i);
-  if (isoMatch) {
-    const nativeParsed = Date.parse(trimmed);
-    if (!isNaN(nativeParsed)) return nativeParsed;
-    const y = parseInt(isoMatch[1], 10);
-    const m = parseInt(isoMatch[2], 10);
-    const d = parseInt(isoMatch[3], 10);
-    let h = isoMatch[4] ? parseInt(isoMatch[4], 10) : 0;
-    const min = isoMatch[5] ? parseInt(isoMatch[5], 10) : 0;
-    const sec = isoMatch[6] ? parseInt(isoMatch[6], 10) : 0;
-    const ampm = isoMatch[7]?.toUpperCase();
-    if (ampm === 'PM' && h < 12) h += 12;
-    if (ampm === 'AM' && h === 12) h = 0;
-    return new Date(y, m - 1, d, h, min, sec).getTime() || 0;
-  }
-
-  const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
-  if (slashMatch) {
-    const p1 = parseInt(slashMatch[1], 10);
-    const p2 = parseInt(slashMatch[2], 10);
-    const y = parseInt(slashMatch[3], 10);
-    const m = p1 > 12 ? p2 : p1;
-    const d = p1 > 12 ? p1 : p2;
-    let h = slashMatch[4] ? parseInt(slashMatch[4], 10) : 0;
-    const min = slashMatch[5] ? parseInt(slashMatch[5], 10) : 0;
-    const sec = slashMatch[6] ? parseInt(slashMatch[6], 10) : 0;
-    const ampm = slashMatch[7]?.toUpperCase();
-    if (ampm === 'PM' && h < 12) h += 12;
-    if (ampm === 'AM' && h === 12) h = 0;
-    return new Date(y, m - 1, d, h, min, sec).getTime() || 0;
-  }
-
-  const parsed = Date.parse(trimmed);
-  return isNaN(parsed) ? 0 : parsed;
-};
-
-const extractSaleLineItems = (sale: SaleTransaction): UnifiedLedgerLineItem[] => {
-  if (Array.isArray(sale.items) && sale.items.length > 0) {
-    return sale.items.map(it => {
-      const qty = Number(it.quantity_sold) || 0;
-      const unitPrice = Number(it.unit_price) || 0;
-      const lineTotal = Number(it.total_amount) || Math.round(qty * unitPrice * 100) / 100;
-      return {
-        item_name: it.item_name || 'Item',
-        quantity_sold: qty,
-        unit: String(it.unit || 'PCS'),
-        unit_price: unitPrice,
-        total_amount: lineTotal,
-      };
-    });
-  }
-  if (sale.item_name) {
-    const qty = Number(sale.quantity_sold) || 1;
-    const total = Number(sale.final_amount) || Number(sale.total_amount) || 0;
-    const unitPrice = Number(sale.unit_price) || (qty > 0 ? Math.round((total / qty) * 100) / 100 : total);
-    return [{
-      item_name: sale.item_name,
-      quantity_sold: qty,
-      unit: 'PCS',
-      unit_price: unitPrice,
-      total_amount: total,
-    }];
-  }
-  return [];
-};
-
-const extractRefundLineItems = (ref: RefundRecord): UnifiedLedgerLineItem[] => {
-  if (Array.isArray(ref.items) && ref.items.length > 0) {
-    return ref.items.map(it => {
-      const qty = Number(it.quantity_refunded) || 0;
-      const unitPrice = Number(it.unit_price) || 0;
-      const lineTotal = Number(it.refund_amount) || Math.round(qty * unitPrice * 100) / 100;
-      return {
-        item_name: it.item_name || 'Returned Item',
-        quantity_sold: qty,
-        unit: String(it.unit || 'PCS'),
-        unit_price: unitPrice,
-        total_amount: lineTotal,
-      };
-    });
-  }
-  if (ref.item_name) {
-    const qty = Number(ref.quantity_refunded) || 1;
-    const total = Number(ref.refund_amount) || 0;
-    return [{
-      item_name: ref.item_name,
-      quantity_sold: qty,
-      unit: 'PCS',
-      unit_price: qty > 0 ? Math.round((total / qty) * 100) / 100 : total,
-      total_amount: total,
-    }];
-  }
-  return [];
-};
-
-const formatPaidSaleChannel = (s: SaleTransaction): string => {
-  if (s.payment_method === 'Split Payment' && Array.isArray(s.payment_splits) && s.payment_splits.length > 0) {
-    return `Split: ${s.payment_splits.map(sp => `${sp.method} ₦${(Number(sp.amount) || 0).toLocaleString()}`).join(' + ')}`;
-  }
-  if (s.payment_method === 'POS' || s.payment_method === 'Debit/Credit Card') {
-    let details = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
-    if (s.payment_reference) details += ` (RRN: ${s.payment_reference})`;
-    return details;
-  }
-  if (s.payment_method === 'Bank Transfer') {
-    let details = s.bank_name ? `Bank: ${s.bank_name}` : 'Bank Transfer';
-    if (s.bank_account_number) details += ` (${s.bank_account_number})`;
-    if (s.payment_reference) details += ` (Ref: ${s.payment_reference})`;
-    return details;
-  }
-  if (s.payment_method === 'Cash') {
-    const tendered = Number(s.amount_paid) || 0;
-    const finalAmt = Number(s.final_amount) || 0;
-    const change = Number(s.change_due) || Math.max(0, tendered - finalAmt);
-    if (tendered > finalAmt && change > 0) {
-      return `Cash Drawer (Tendered ₦${tendered.toLocaleString()}, Change ₦${change.toLocaleString()})`;
-    }
-    return 'Cash Drawer (Paid in Full)';
-  }
-  return `${s.payment_method || 'Paid in Full'}${s.payment_reference ? ` (Ref: ${s.payment_reference})` : ''}`;
-};
-
-const getLedgerEntryTypeMeta = (type: UnifiedCustomerLedgerEntry['type']): { label: string; badgeClass: string } => {
-  switch (type) {
-    case 'PAID_SALE':
-      return { label: 'Paid Sale', badgeClass: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
-    case 'CREDIT_INVOICE':
-      return { label: 'Credit Sale', badgeClass: 'bg-blue-100 text-blue-800 border border-blue-200' };
-    case 'DOWN_PAYMENT':
-      return { label: 'Deposit', badgeClass: 'bg-purple-100 text-purple-800 border border-purple-200' };
-    case 'DEBT_REPAYMENT':
-      return { label: 'Repayment', badgeClass: 'bg-teal-100 text-teal-800 border border-teal-200' };
-    case 'RETURN_CREDIT':
-      return { label: 'Return Credit', badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200' };
-    case 'SALE_REFUND':
-      return { label: 'Refund', badgeClass: 'bg-rose-100 text-rose-800 border border-rose-200' };
-    case 'OPENING_BALANCE':
-    default:
-      return { label: 'Opening', badgeClass: 'bg-slate-200 text-slate-800 border border-slate-300' };
-  }
-};
-
-export const getCustomerDebtAging = (
-  customer: Customer,
-  allSales: SaleTransaction[],
-  allRepayments: CustomerDebtRepayment[]
-): DebtAgingInfo | null => {
-  const balance = Number(customer.balance) || 0;
-  if (balance <= 0) return null;
-
-  // Credit sales for this customer, sorted chronologically ascending
-  const creditSales = allSales
-    .filter(s => s.customer_id === customer.customer_id && s.payment_method === 'Credit / Pay Later')
-    .sort((a, b) => parseLedgerTimestamp(a.date_time) - parseLedgerTimestamp(b.date_time));
-
-  // Repayments for this customer
-  const repayments = allRepayments
-    .filter(r => r.customer_id === customer.customer_id);
-
-  let totalRepaid = repayments.reduce((sum, r) => sum + (Number(r.amount_paid) || 0), 0);
-
-  // FIFO matching of credit invoices against repayments
-  let earliestUnpaidDate: string | undefined;
-  let earliestUnpaidTxnId: string | undefined;
-
-  for (const sale of creditSales) {
-    const netDebtIncurred = Math.max(0, (Number(sale.final_amount) || 0) - (Number(sale.deposit_amount) || 0));
-    if (netDebtIncurred <= 0) continue;
-
-    if (totalRepaid >= netDebtIncurred) {
-      totalRepaid -= netDebtIncurred;
-    } else {
-      earliestUnpaidDate = sale.date_time;
-      earliestUnpaidTxnId = sale.transaction_id;
-      break;
-    }
-  }
-
-  let diffDays = 0;
-  if (earliestUnpaidDate) {
-    const invoiceTime = parseLedgerTimestamp(earliestUnpaidDate);
-    if (invoiceTime > 0) {
-      diffDays = Math.max(0, Math.floor((Date.now() - invoiceTime) / (1000 * 60 * 60 * 24)));
-    }
-  } else if (customer.last_purchase_date) {
-    const lastTime = parseLedgerTimestamp(customer.last_purchase_date);
-    if (lastTime > 0) {
-      diffDays = Math.max(0, Math.floor((Date.now() - lastTime) / (1000 * 60 * 60 * 24)));
-    }
-  }
-
-  if (diffDays > 90) {
-    return {
-      category: '90+ Days',
-      days: diffDays,
-      label: `${diffDays}d Overdue (90d+)`,
-      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300 font-extrabold',
-      dotColor: 'bg-rose-600 animate-pulse',
-      riskLevel: 'High Risk',
-      earliestUnpaidDate,
-      earliestUnpaidTxnId,
-    };
-  } else if (diffDays > 60) {
-    return {
-      category: '61-90 Days',
-      days: diffDays,
-      label: `${diffDays}d Delinquent (61-90d)`,
-      badgeClass: 'bg-orange-100 text-orange-800 border-orange-300',
-      dotColor: 'bg-orange-500',
-      riskLevel: 'Delinquent',
-      earliestUnpaidDate,
-      earliestUnpaidTxnId,
-    };
-  } else if (diffDays > 30) {
-    return {
-      category: '31-60 Days',
-      days: diffDays,
-      label: `${diffDays}d Overdue (31-60d)`,
-      badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
-      dotColor: 'bg-amber-500',
-      riskLevel: 'Overdue',
-      earliestUnpaidDate,
-      earliestUnpaidTxnId,
-    };
-  } else {
-    return {
-      category: 'Current',
-      days: diffDays,
-      label: `${diffDays}d (Current <30d)`,
-      badgeClass: 'bg-blue-100 text-blue-800 border-blue-200',
-      dotColor: 'bg-blue-600',
-      riskLevel: 'Normal',
-      earliestUnpaidDate,
-      earliestUnpaidTxnId,
-    };
-  }
-};
-
-export const buildCustomerUnifiedLedger = (
-  customer: Customer,
-  allSales: SaleTransaction[],
-  allRepayments: CustomerDebtRepayment[],
-  allRefunds: RefundRecord[] = [],
-  options?: { creditOnly?: boolean; staffNameMap?: Map<string, string> }
-): UnifiedCustomerLedgerEntry[] => {
-  const creditOnly = Boolean(options?.creditOnly);
-  const resolveStaff = (id?: string) => (id && options?.staffNameMap?.get(id)) || id || '';
-
-  const customerAllSales = allSales.filter(s => s.customer_id === customer.customer_id);
-  const isCreditSaleFn = (s: SaleTransaction) =>
-    s.payment_method === 'Credit / Pay Later' || Number(s.credit_amount || 0) > 0;
-
-  const repayments = allRepayments.filter(r => r.customer_id === customer.customer_id);
-
-  type RawEvent = Omit<UnifiedCustomerLedgerEntry, 'running_balance'>;
-  const events: RawEvent[] = [];
-
-  customerAllSales.forEach(s => {
-    const isCredit = isCreditSaleFn(s);
-    if (creditOnly && !isCredit) return;
-
-    const baseTime = parseLedgerTimestamp(s.date_time || (s as any).timestamp);
-    const items = extractSaleLineItems(s);
-    const itemCount = items.length || 1;
-    const finalAmt = Number(s.final_amount) || 0;
-    const subAmt = Number(s.total_amount) || finalAmt;
-    const discAmt = Number(s.discount_applied) || 0;
-    const staffLabel = resolveStaff(s.staff_id);
-
-    if (isCredit) {
-      // Credit Invoice Gross Entry
-      events.push({
-        id: `INV-${s.transaction_id}`,
-        date_time: s.date_time,
-        timestamp: baseTime,
-        type: 'CREDIT_INVOICE',
-        ref_number: s.transaction_id,
-        description: `Credit Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
-        channel: 'Credit / Pay Later',
-        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ₦${Number(s.deposit_amount).toLocaleString()} paid` : ' • ₦0 deposit'}`,
-        staff_name: staffLabel,
-        debit: finalAmt,
-        credit: 0,
-        items,
-        subtotal: subAmt,
-        discount_applied: discAmt,
-        discount_reason: s.discount_reason,
-        amount_billed: finalAmt,
-        amount_paid: Number(s.deposit_amount) || 0,
-        is_credit_related: true,
-        sale_raw: s,
-      });
-
-      // Down payment entry if deposited at checkout
-      const depAmt = Number(s.deposit_amount) || 0;
-      if (depAmt > 0) {
-        let channelDetails = 'Cash Drawer';
-        if (s.deposit_payment_method === 'POS') {
-          channelDetails = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
-          if (s.payment_reference) channelDetails += ` (RRN: ${s.payment_reference})`;
-        } else if (s.deposit_payment_method === 'Bank Transfer') {
-          channelDetails = s.bank_name ? `Bank: ${s.bank_name}` : 'Bank Transfer';
-          if (s.bank_account_number) channelDetails += ` (${s.bank_account_number})`;
-          if (s.payment_reference) channelDetails += ` (Ref: ${s.payment_reference})`;
-        }
-
-        events.push({
-          id: `DEP-${s.transaction_id}`,
-          date_time: s.date_time,
-          timestamp: baseTime + 1,
-          type: 'DOWN_PAYMENT',
-          ref_number: s.payment_reference || `DEP-${s.transaction_id}`,
-          description: `Counter Down Payment on ${s.transaction_id}`,
-          channel: String(s.deposit_payment_method || 'Cash'),
-          channel_details: channelDetails,
-          staff_name: staffLabel,
-          debit: 0,
-          credit: depAmt,
-          amount_billed: 0,
-          amount_paid: depAmt,
-          is_credit_related: true,
-          sale_raw: s,
-        });
-      }
-    } else {
-      // Paid-in-Full Sale (Cash, Bank Transfer, POS, Split Payment, etc.)
-      // Both debit = finalAmt (Amount Billed) and credit = finalAmt (Amount Paid) so running debt balance impact is ₦0.
-      events.push({
-        id: `SALE-${s.transaction_id}`,
-        date_time: s.date_time,
-        timestamp: baseTime,
-        type: 'PAID_SALE',
-        ref_number: s.transaction_id,
-        description: `${s.payment_method} Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
-        channel: s.payment_method,
-        channel_details: formatPaidSaleChannel(s),
-        staff_name: staffLabel,
-        debit: finalAmt,
-        credit: finalAmt,
-        items,
-        subtotal: subAmt,
-        discount_applied: discAmt,
-        discount_reason: s.discount_reason,
-        amount_billed: finalAmt,
-        amount_paid: finalAmt,
-        is_credit_related: false,
-        sale_raw: s,
-      });
-    }
-  });
-
-  repayments.forEach(r => {
-    const repTime = parseLedgerTimestamp(r.date_time);
-    let channelDetails = 'Cash Drawer';
-    if (r.payment_method === 'POS') {
-      channelDetails = r.pos_terminal_name ? `POS: ${r.pos_terminal_name}` : 'POS Terminal';
-      if (r.reference_number) channelDetails += ` (RRN: ${r.reference_number})`;
-    } else if (r.payment_method === 'Bank Transfer') {
-      channelDetails = r.bank_name ? `Bank: ${r.bank_name}` : 'Bank Transfer';
-      if (r.bank_account_number) channelDetails += ` (${r.bank_account_number})`;
-      if (r.reference_number) channelDetails += ` (Ref: ${r.reference_number})`;
-    }
-
-    const paid = Number(r.amount_paid) || 0;
-    events.push({
-      id: `REP-${r.repayment_id}`,
-      date_time: r.date_time,
-      timestamp: repTime,
-      type: 'DEBT_REPAYMENT',
-      ref_number: r.reference_number || r.repayment_id,
-      description: `Debt Settlement Receipt ${r.repayment_id}${r.notes ? ` (${r.notes})` : ''}`,
-      channel: r.payment_method,
-      channel_details: channelDetails,
-      staff_name: r.staff_name || resolveStaff(r.staff_id),
-      debit: 0,
-      credit: paid,
-      amount_billed: 0,
-      amount_paid: paid,
-      is_credit_related: true,
-      repayment_raw: r,
-    });
-  });
-
-  // Refunds & Credit Sale Return Reversals
-  const customerSaleMap = new Map(customerAllSales.map(s => [s.transaction_id, s]));
-  const customerRefunds = allRefunds.filter(
-    r => r.customer_id === customer.customer_id || customerSaleMap.has(r.original_transaction_id)
-  );
-
-  customerRefunds.forEach(ref => {
-    const refTime = parseLedgerTimestamp(ref.date_time || (ref as any).timestamp);
-    const origSale = customerSaleMap.get(ref.original_transaction_id);
-    const isCreditRefund = Boolean(origSale && isCreditSaleFn(origSale)) || Number((ref as any).credit_reversed_amount || 0) > 0;
-    const refItems = extractRefundLineItems(ref);
-
-    if (isCreditRefund) {
-      const reversedAmt = Number((ref as any).credit_reversed_amount ?? ref.refund_amount) || 0;
-      if (reversedAmt <= 0) return;
-      events.push({
-        id: `RET-${ref.refund_id}`,
-        date_time: ref.date_time,
-        timestamp: refTime,
-        type: 'RETURN_CREDIT',
-        ref_number: ref.refund_id,
-        description: `Goods Returned Credit (${ref.original_transaction_id}): ${ref.reason || 'Return'}`,
-        channel: 'Credit Return Reversal',
-        channel_details: `Restocked: ${ref.item_name} • Netted off customer debt`,
-        staff_name: resolveStaff(ref.authorized_by || ref.staff_id),
-        debit: 0,
-        credit: reversedAmt,
-        items: refItems,
-        refund_amount: Number(ref.refund_amount) || reversedAmt,
-        is_credit_related: true,
-        refund_raw: ref,
-      });
-    } else if (!creditOnly) {
-      const refundAmt = Number(ref.refund_amount) || 0;
-      if (refundAmt <= 0) return;
-      const targetChannel =
-        ref.payment_method === 'Cash'
-          ? 'Cash Drawer Float'
-          : ref.pos_terminal_name || ref.bank_name || ref.payment_method || 'Settlement Account';
-      events.push({
-        id: `REF-${ref.refund_id}`,
-        date_time: ref.date_time,
-        timestamp: refTime,
-        type: 'SALE_REFUND',
-        ref_number: ref.refund_id,
-        description: `Sale Refund (${ref.original_transaction_id}): ${ref.reason || 'Return'}`,
-        channel: ref.payment_method || 'Refund',
-        channel_details: `Refunded via ${targetChannel} • Stock restored`,
-        staff_name: resolveStaff(ref.authorized_by || ref.staff_id),
-        debit: 0,
-        credit: 0,
-        items: refItems,
-        refund_amount: refundAmt,
-        is_credit_related: false,
-        refund_raw: ref,
-      });
-    }
-  });
-
-  // Handle case of migrated / legacy opening debt balance before recorded credit events
-  const currentCustomerBalance = Number(customer.balance) || 0;
-  const hasCreditEvents = events.some(e => e.is_credit_related);
-  if (currentCustomerBalance > 0 && !hasCreditEvents) {
-    events.push({
-      id: `INIT-${customer.customer_id}`,
-      date_time: customer.registration_date || 'Initial',
-      timestamp: 0,
-      type: 'OPENING_BALANCE',
-      ref_number: 'OPENING-BAL',
-      description: 'Opening / Historical Debt Balance',
-      channel: 'System Migration',
-      channel_details: 'Migrated Account Balance',
-      staff_name: 'System Admin',
-      debit: currentCustomerBalance,
-      credit: 0,
-      amount_billed: currentCustomerBalance,
-      amount_paid: 0,
-      is_credit_related: true,
-    });
-  }
-
-  // Sort chronologically ascending
-  events.sort((a, b) => a.timestamp - b.timestamp);
-
-  // Compute running debt balance
-  let running = 0;
-  const ledger: UnifiedCustomerLedgerEntry[] = events.map(entry => {
-    running = Math.round((running + (entry.debit - entry.credit)) * 100) / 100;
-    return {
-      ...entry,
-      running_balance: running
-    };
-  });
-
-  return ledger;
+export type { DebtAgingInfo, UnifiedLedgerLineItem, UnifiedCustomerLedgerEntry };
+export {
+  parseLedgerTimestamp,
+  formatLedgerDateTime,
+  getLedgerEntryTypeMeta,
+  getCustomerDebtAging,
+  buildCustomerUnifiedLedger,
+  analyzeCustomerReconciliation,
 };
 
 interface CustomerManagerProps {
@@ -587,6 +80,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     addCustomer,
     updateCustomerDiscount,
     settleCustomerDebt,
+    reconcileCustomerBalance,
     getNextCustomerId,
     activeStaff,
     hasPermission,
@@ -595,6 +89,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
   const [search, setSearch] = useState('');
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
+  const [auditFocusCustomerId, setAuditFocusCustomerId] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<string>('All');
   const [selectedCustomerForDrawer, setSelectedCustomerForDrawer] = useState<Customer | null>(null);
   const [drawerTab, setDrawerTab] = useState<'overview' | 'sales' | 'debt_history'>('overview');
@@ -603,11 +99,39 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [expandedLedgerRows, setExpandedLedgerRows] = useState<Record<string, boolean>>({});
   const [statementScope, setStatementScope] = useState<'all' | 'credit_only'>('all');
 
+  const canAuditBalances = ['Manager', 'Admin', 'Super Admin'].includes(activeStaff.role);
+
   const staffNameMap = useMemo(() => {
     const map = new Map<string, string>();
     (employees || []).forEach(e => map.set(e.staff_id, e.staff_name));
     return map;
   }, [employees]);
+
+  // Keep open drawer & statement modals live-synced whenever central customers state updates
+  useEffect(() => {
+    if (selectedCustomerForDrawer) {
+      const fresh = customers.find(c => c.customer_id === selectedCustomerForDrawer.customer_id);
+      if (fresh && fresh !== selectedCustomerForDrawer) {
+        setSelectedCustomerForDrawer(fresh);
+      }
+    }
+  }, [customers, selectedCustomerForDrawer]);
+
+  // Count customer accounts where stored balance differs from Unified Financial Ledger receipts
+  const flaggedDiscrepancyCount = useMemo(() => {
+    if (!canAuditBalances) return 0;
+    let count = 0;
+    for (const c of customers) {
+      const ledger = buildCustomerUnifiedLedger(c, sales, customerDebtRepayments, refunds, {
+        creditOnly: false,
+        staffNameMap,
+      });
+      const stored = Math.round((Number(c.balance) || 0) * 100) / 100;
+      const computed = ledger.length > 0 ? Math.round((ledger[ledger.length - 1].running_balance || 0) * 100) / 100 : 0;
+      if (Math.abs(stored - computed) >= 1) count++;
+    }
+    return count;
+  }, [canAuditBalances, customers, sales, customerDebtRepayments, refunds, staffNameMap]);
 
   // Add Customer Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -1105,6 +629,30 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
             <Upload className="w-4 h-4 text-emerald-600" />
             <span>Bulk Import</span>
           </button>
+
+          {canAuditBalances && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuditFocusCustomerId(null);
+                setIsAuditModalOpen(true);
+              }}
+              className={`h-9 inline-flex items-center gap-2 px-3.5 rounded-xl font-semibold text-xs shadow-xs transition-all cursor-pointer border ${
+                flaggedDiscrepancyCount > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+              }`}
+              title="Scan all customer accounts for balance vs. receipt discrepancies and reconcile with audit trail"
+            >
+              <Scale className={`w-4 h-4 ${flaggedDiscrepancyCount > 0 ? 'text-amber-600' : 'text-indigo-600'}`} />
+              <span>Audit Balances</span>
+              {flaggedDiscrepancyCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white font-mono text-[10px] font-bold">
+                  {flaggedDiscrepancyCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <div className="hidden sm:block h-6 w-px bg-slate-200" />
 
@@ -2137,9 +1685,45 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 const salesEntriesCount = customerUnifiedLedger.filter(
                   i => i.type === 'PAID_SALE' || i.type === 'CREDIT_INVOICE'
                 ).length;
+                const storedBal = Math.round((Number(selectedCustomerForDrawer.balance) || 0) * 100) / 100;
+                const ledgerEndingBal = fullCustomerUnifiedLedger.length > 0
+                  ? Math.round((fullCustomerUnifiedLedger[fullCustomerUnifiedLedger.length - 1].running_balance || 0) * 100) / 100
+                  : 0;
+                const balanceGap = Math.round((storedBal - ledgerEndingBal) * 100) / 100;
+                const hasBalanceGap = Math.abs(balanceGap) >= 1;
 
                 return (
                 <div className="space-y-4">
+                  {/* Audited Discrepancy Alert Banner (if stored balance differs from receipts) */}
+                  {hasBalanceGap && (
+                    <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="text-xs">
+                          <div className="font-bold text-amber-950">
+                            Historical Balance Variance Detected ({balanceGap > 0 ? '+' : ''}₦{balanceGap.toLocaleString()})
+                          </div>
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            Stored Balance is <strong className="font-mono">₦{storedBal.toLocaleString()}</strong> while recorded receipts sum to{' '}
+                            <strong className="font-mono">₦{ledgerEndingBal.toLocaleString()}</strong>. Inspect the receipt jump timeline before approving a reconciliation.
+                          </p>
+                        </div>
+                      </div>
+                      {canAuditBalances && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuditFocusCustomerId(selectedCustomerForDrawer.customer_id);
+                            setIsAuditModalOpen(true);
+                          }}
+                          className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
+                        >
+                          <Scale className="w-3.5 h-3.5" />
+                          <span>Investigate & Reconcile</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {/* Balance & Financial Position Summary */}
                   <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2894,14 +2478,15 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       {/* Official Customer Statement of Account Modal */}
       {isStatementModalOpen && customerForStatement && (() => {
-        const statementLedger = buildCustomerUnifiedLedger(customerForStatement, sales, customerDebtRepayments, refunds, {
+        const liveStatementCust = customers.find(c => c.customer_id === customerForStatement.customer_id) || customerForStatement;
+        const statementLedger = buildCustomerUnifiedLedger(liveStatementCust, sales, customerDebtRepayments, refunds, {
           creditOnly: statementScope === 'credit_only',
           staffNameMap,
         });
-        const statementAging = getCustomerDebtAging(customerForStatement, sales, customerDebtRepayments);
+        const statementAging = getCustomerDebtAging(liveStatementCust, sales, customerDebtRepayments);
         const totalInvoiced = statementLedger.reduce((sum, e) => sum + e.debit, 0);
         const totalSettled = statementLedger.reduce((sum, e) => sum + e.credit, 0);
-        const currentBalance = Number(customerForStatement.balance) || 0;
+        const currentBalance = Number(liveStatementCust.balance) || 0;
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
@@ -3219,7 +2804,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       {/* Hidden Printable Statement of Account for Native / Browser Print & PDF Download */}
       {(statementToPrint || customerForStatement) && (() => {
-        const targetCust = (statementToPrint || customerForStatement)!;
+        const rawTargetCust = (statementToPrint || customerForStatement)!;
+        const targetCust = customers.find(c => c.customer_id === rawTargetCust.customer_id) || rawTargetCust;
         const statementLedger = buildCustomerUnifiedLedger(targetCust, sales, customerDebtRepayments, refunds, {
           creditOnly: statementScope === 'credit_only',
           staffNameMap,
@@ -3369,6 +2955,29 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       <CustomerBulkImportModal
         isOpen={isBulkImportOpen}
         onClose={() => setIsBulkImportOpen(false)}
+      />
+
+      {/* Manager / Admin Customer Balance Audit & Reconciliation Modal */}
+      <CustomerBalanceAuditModal
+        isOpen={isAuditModalOpen}
+        onClose={() => {
+          setIsAuditModalOpen(false);
+          setAuditFocusCustomerId(null);
+        }}
+        focusCustomerId={auditFocusCustomerId}
+        customers={customers}
+        sales={sales}
+        repayments={customerDebtRepayments}
+        refunds={refunds}
+        staffNameMap={staffNameMap}
+        activeStaff={activeStaff}
+        onReconcile={reconcileCustomerBalance}
+        onOpenCustomerLedger={(cust) => {
+          setSelectedCustomerForDrawer(cust);
+          setDrawerTab('debt_history');
+          setLedgerSearch('');
+          setExpandedLedgerRows({});
+        }}
       />
 
       {/* Hidden Printable Directory of All Customers */}

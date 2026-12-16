@@ -3,6 +3,7 @@ import {
   Product,
   ProductUnit,
   Customer,
+  CustomerBalanceAdjustment,
   Supplier,
   PurchaseOrder,
   PurchaseOrderItem,
@@ -300,6 +301,15 @@ interface PosContextType {
     staff_id?: string;
     staff_name?: string;
   }) => Promise<{ success: boolean; repayment?: CustomerDebtRepayment; error?: string }>;
+  reconcileCustomerBalance: (params: {
+    customer_id: string;
+    mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
+    target_balance: number;
+    adjustment_amount: number;
+    ledger_balance_at_time: number;
+    reason: string;
+    authorized_by?: string;
+  }) => Promise<{ success: boolean; customer?: Customer; adjustment?: CustomerBalanceAdjustment; error?: string }>;
 
   addSupplier: (supplier: Omit<Supplier, 'supplier_id'>) => Supplier;
   updateSupplier: (supplier_id: string, supplier: Partial<Supplier>) => void;
@@ -899,10 +909,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setCustomers(prev => prev.map(c => c.customer_id === updatedCustomer.customer_id ? updatedCustomer : c));
             }
           } else if (type === 'REFUND_COMPLETED') {
-            const { refund, products: updatedProducts, sales: updatedSales } = payload;
+            const { refund, products: updatedProducts, sales: updatedSales, customers: updatedCustomers } = payload;
             if (refund) setRefunds(prev => [refund, ...prev.filter(r => r.refund_id !== refund.refund_id)]);
             if (updatedProducts) setProducts(updatedProducts);
             if (updatedSales) setSales(updatedSales);
+            if (Array.isArray(updatedCustomers)) setCustomers(updatedCustomers);
             setRecentBroadcastNotice(`🔄 Central DB: Refund ${refund?.refund_id} recorded.`);
             setTimeout(() => setRecentBroadcastNotice(null), 5000);
           } else if (type === 'CUSTOMER_DISCOUNT_UPDATED') {
@@ -913,6 +924,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           } else if (type === 'CUSTOMER_UPDATED') {
             if (payload.customers) setCustomers(payload.customers);
+            if (payload.auditLogs) setAuditLogs(payload.auditLogs);
           } else if (type === 'SUPPLIERS_UPDATED') {
             if (payload.suppliers) setSuppliers(payload.suppliers);
           } else if (type === 'PRODUCTS_UPDATED') {
@@ -2565,10 +2577,32 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: 'Please select at least one item with a quantity greater than zero to refund.' };
     }
 
-    // Safety cap: total refunded cannot exceed remaining balance
+    // Exact kobo rounding reconciliation: eliminate ±₦0.01 drift on full or multi-item discounted returns
+    totalRefundAmount = Math.round(totalRefundAmount * 100) / 100;
     const summary = getTransactionRefundSummary(originalTxnId);
-    if (totalRefundAmount > summary.remainingRefundableTotal + 0.01) {
-      totalRefundAmount = summary.remainingRefundableTotal;
+    const activeRemainingItems = refundableItems.filter(r => r.remaining_qty > 0.001);
+    const returningAllRemainingItems =
+      validItemsToRefund.length === activeRemainingItems.length &&
+      validItemsToRefund.every(v => {
+        const itemInfo = activeRemainingItems.find(r => r.item_sn === v.item_sn);
+        return itemInfo && Math.abs(itemInfo.remaining_qty - v.quantity_refunded) < 0.005;
+      });
+
+    if (
+      returningAllRemainingItems ||
+      totalRefundAmount > summary.remainingRefundableTotal ||
+      Math.abs(summary.remainingRefundableTotal - totalRefundAmount) <= 0.05
+    ) {
+      const snappedTotal = Math.round(summary.remainingRefundableTotal * 100) / 100;
+      const roundingDelta = Math.round((snappedTotal - totalRefundAmount) * 100) / 100;
+      if (Math.abs(roundingDelta) > 0 && validItemsToRefund.length > 0) {
+        const lastIdx = validItemsToRefund.length - 1;
+        validItemsToRefund[lastIdx] = {
+          ...validItemsToRefund[lastIdx],
+          refund_amount: Math.max(0, Math.round((validItemsToRefund[lastIdx].refund_amount + roundingDelta) * 100) / 100),
+        };
+      }
+      totalRefundAmount = snappedTotal;
     }
 
     const refundId = `REF-${Date.now().toString().slice(-6)}`;
@@ -2625,6 +2659,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    // Compute exact credit debt reversal BEFORE constructing newRefund so both client & SQLite stay identical
+    const isCreditSale = saleTx.payment_method === 'Credit / Pay Later' || Number(saleTx.credit_amount || 0) > 0;
+    const targetCustomerObj = (saleTx.customer_id && saleTx.customer_id !== 'Walk-in')
+      ? customers.find(c => c.customer_id === saleTx.customer_id)
+      : undefined;
+    const computedCreditReversed = (isCreditSale && targetCustomerObj)
+      ? Math.min(Number(targetCustomerObj.balance) || 0, totalRefundAmount)
+      : 0;
+
     const newRefund: RefundRecord = {
       refund_id: refundId,
       original_transaction_id: originalTxnId,
@@ -2647,6 +2690,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bank_name: resolvedBankName,
       items: validItemsToRefund,
       is_full_refund: isNowFullRefund,
+      credit_reversed_amount: Math.round(computedCreditReversed * 100) / 100,
       disbursement_channel: disbursementChannel,
       disbursement_reference: disbursementReference,
     };
@@ -2667,7 +2711,6 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Deduct refunded amount from Customer's total_spent & reverse debt balance on credit sales
-    const isCreditSale = saleTx.payment_method === 'Credit / Pay Later' || Number(saleTx.credit_amount || 0) > 0;
     if (saleTx.customer_id && saleTx.customer_id !== 'Walk-in') {
       setCustomers(prev =>
         prev.map(c => {
@@ -2678,7 +2721,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? Math.max(0, Math.round((currentBal - creditToReverse) * 100) / 100)
               : currentBal;
             const nextCreditHistory = Array.isArray(c.credit_history) ? [...c.credit_history] : [];
-            if (isCreditSale && creditToReverse > 0) {
+            if (isCreditSale) {
               nextCreditHistory.unshift({
                 transaction_id: originalTxnId,
                 refund_id: refundId,
@@ -2688,7 +2731,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 refund_amount: totalRefundAmount,
                 remaining_balance: nextBalance,
                 status: isNowFullRefund ? 'RETURNED' : 'PARTIALLY_RETURNED',
-                notes: `Return credit reversal (${refundId}): ${reason}`,
+                notes: creditToReverse > 0
+                  ? `Return credit reversal (${refundId}): ${reason}`
+                  : `Goods returned after full payment (${refundId}, cash/direct refund ₦${totalRefundAmount.toLocaleString()}): ${reason}`,
               });
             }
             return {
@@ -4222,11 +4267,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateCustomer = (customer_id: string, updates: Partial<Customer>) => {
+    // Strip financial balance/ledger fields so profile edits can never overwrite debt balances
+    const {
+      balance: _ignoreBal,
+      credit_history: _ignoreCreditHistory,
+      repayment_history: _ignoreRepaymentHistory,
+      balance_adjustments: _ignoreAdjustments,
+      ...safeProfileUpdates
+    } = updates;
+
     let updatedCust: Customer | null = null;
     setCustomers(prev =>
       prev.map(c => {
         if (c.customer_id === customer_id) {
-          updatedCust = { ...c, ...updates };
+          updatedCust = { ...c, ...safeProfileUpdates };
           return updatedCust;
         }
         return c;
@@ -4398,6 +4452,63 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: any) {
       console.warn('[Central DB] Network error settling debt:', err);
       return { success: true, repayment };
+    }
+  };
+
+  const reconcileCustomerBalance = async (params: {
+    customer_id: string;
+    mode: 'SYNC_TO_LEDGER' | 'DEBIT_ADJUSTMENT' | 'CREDIT_ADJUSTMENT';
+    target_balance: number;
+    adjustment_amount: number;
+    ledger_balance_at_time: number;
+    reason: string;
+    authorized_by?: string;
+  }): Promise<{ success: boolean; customer?: Customer; adjustment?: CustomerBalanceAdjustment; error?: string }> => {
+    const {
+      customer_id,
+      mode,
+      target_balance,
+      adjustment_amount,
+      ledger_balance_at_time,
+      reason,
+      authorized_by,
+    } = params;
+
+    if (!reason || !reason.trim()) {
+      return { success: false, error: 'A verification reason is required to reconcile a customer balance.' };
+    }
+
+    try {
+      const res = await fetch('/api/customers/reconcile-balance', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          customer_id,
+          mode,
+          target_balance,
+          adjustment_amount,
+          ledger_balance_at_time,
+          reason: reason.trim(),
+          staff_id: activeStaff.staff_id,
+          staff_name: activeStaff.staff_name,
+          authorized_by: authorized_by || activeStaff.staff_name,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || 'Failed to reconcile customer balance.' };
+      }
+
+      if (Array.isArray(data.customers)) {
+        setCustomers(data.customers);
+      } else if (data.customer) {
+        setCustomers(prev => prev.map(c => (c.customer_id === customer_id ? data.customer : c)));
+      }
+
+      return { success: true, customer: data.customer, adjustment: data.adjustment };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error reconciling customer balance.' };
     }
   };
 
@@ -5664,6 +5775,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateCustomer,
         deleteCustomer,
         settleCustomerDebt,
+        reconcileCustomerBalance,
         addSupplier,
         updateSupplier,
         deleteSupplier,
