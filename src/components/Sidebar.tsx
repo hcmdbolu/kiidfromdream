@@ -251,9 +251,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`flex items-center space-x-3 cursor-pointer group select-none min-w-0 ${isHidden ? 'justify-center' : ''}`}
               title="SMARTSALES POS"
             >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-400 via-emerald-500 to-teal-600 flex items-center justify-center text-slate-950 shadow-md shadow-emerald-500/20 group-hover:scale-105 transition-transform shrink-0">
-                <Store className="w-6 h-6 stroke-[2.5]" />
-              </div>
+              <img
+                src="/icon.png"
+                alt="SmartSales POS"
+                className="w-10 h-10 rounded-xl shadow-lg shadow-emerald-500/20 group-hover:scale-105 transition-transform shrink-0 object-contain"
+              />
               {!isHidden && (
                 <div className="min-w-0">
                   <div className="flex items-center space-x-1.5">

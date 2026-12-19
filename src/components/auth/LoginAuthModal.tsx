@@ -504,9 +504,11 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
                   <img src={storeLogo} alt="Logo" className="w-full h-full object-contain" />
                 </div>
               ) : (
-                <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white font-black text-xl shadow-lg shadow-emerald-500/25 mb-3 tracking-wider">
-                  <Store className="w-7 h-7" />
-                </div>
+                <img
+                  src="/icon.png"
+                  alt="SmartSales POS"
+                  className="w-16 h-16 rounded-2xl shadow-xl shadow-emerald-950/60 mb-3 object-contain"
+                />
               )}
 
               {/* Title & Live Status */}
