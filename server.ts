@@ -854,11 +854,26 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
       });
     }
 
-    // Credit / Pay Later sales must be attached to a registered customer account
+    // Credit / Pay Later sales must be attached to a registered customer account and deposit <= final_amount
+    const preDepositAmt = Number(transaction.deposit_amount) || 0;
     const preCreditAmt = Number(transaction.credit_amount || 0);
     const preIsCredit = transaction.payment_method === 'Credit / Pay Later' || preCreditAmt > 0;
+    if (preIsCredit) {
+      if (!Number.isFinite(preDepositAmt) || preDepositAmt < 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Credit sale deposit amount must be a valid non-negative number.',
+        });
+      }
+      if (preDepositAmt > finalAmount + 0.01) {
+        return res.status(400).json({
+          success: false,
+          error: `Deposit amount (₦${preDepositAmt.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${finalAmount.toLocaleString()}).`,
+        });
+      }
+    }
     const preEffectiveCredit = preIsCredit
-      ? (preCreditAmt > 0 ? preCreditAmt : Math.max(0, finalAmount - (Number(transaction.deposit_amount) || 0)))
+      ? (preCreditAmt > 0 ? preCreditAmt : Math.max(0, finalAmount - preDepositAmt))
       : 0;
     if (preIsCredit && preEffectiveCredit > 0) {
       if (!transaction.customer_id || transaction.customer_id === 'Walk-in') {

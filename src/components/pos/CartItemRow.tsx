@@ -3,41 +3,72 @@
  * Memoized POS cart line-item row displaying item metadata, loose vs. bulk pack badges,
  * live unit profit margin, line subtotal, quantity stepper/decimal input, and scale trigger.
  */
-import React, { memo } from 'react';
+import React, { memo, useState } from 'react';
 import { CartItem, Product } from '../../types';
-import { Minus, Plus, Scale } from 'lucide-react';
+import { Minus, Plus, Scale, Tag, X } from 'lucide-react';
 
 /** Props passed from PosTerminal to render and control an individual cart line item. */
 export interface CartItemRowProps {
   item: CartItem;
   product?: Product;
+  canApplyLineDiscount?: boolean;
   onUpdateQuantity: (item_sn: string, quantity: number, sellUnit?: 'BASE' | 'BULK') => void;
+  onApplyLineDiscount?: (itemKey: string, discountType: 'fixed' | 'percent', discountValue: number) => { success: boolean; error?: string };
+  onClearLineDiscount?: (itemKey: string) => void;
   onRemove: (item_sn: string, sellUnit?: 'BASE' | 'BULK') => void;
   onOpenWeigh: (product: Product, currentQty: number) => void;
 }
 
 /**
  * Renders a single product row inside the active POS cart with quantity adjustment,
- * live gross margin visibility, and quick access to the scale-weighing modal.
+ * manual per-product discount control, live gross margin visibility, and scale-weighing modal trigger.
  */
 export const CartItemRow: React.FC<CartItemRowProps> = memo(({
   item,
   product,
+  canApplyLineDiscount = true,
   onUpdateQuantity,
+  onApplyLineDiscount,
+  onClearLineDiscount,
   onRemove,
   onOpenWeigh,
 }) => {
+  const [showDiscountEditor, setShowDiscountEditor] = useState(false);
+  const [discType, setDiscType] = useState<'fixed' | 'percent'>(item.discount_type || 'fixed');
+  const [discInput, setDiscInput] = useState<string>(item.discount_value ? String(item.discount_value) : '');
+  const [discErr, setDiscErr] = useState<string | null>(null);
+
+  const itemKey = item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`;
+  const lineDiscount = Number(item.discount_amount) || 0;
+  const lineNetTotal = item.net_amount !== undefined ? Number(item.net_amount) : Math.max(0, item.total_amount - lineDiscount);
+
   // Determine whether this line is sold as a bulk pack and resolve its matching acquisition cost
   const isBulk = item.sell_unit === 'BULK';
   const costPrice = isBulk
     ? (product?.bulk_item_cost ?? (product?.item_cost ? product.item_cost * (item.conversion_factor || 1) : item.cost_price ?? (item.unit_price * 0.6)))
     : (product?.item_cost ?? item.cost_price ?? (item.unit_price * 0.6));
 
-  // Compute real-time line gross profit and profit margin percentage for cashier visibility
-  const lineProfit = Math.round(item.total_amount - (costPrice * item.quantity_sold));
-  const marginPct = item.unit_price > 0 
-    ? Math.round(((item.unit_price - costPrice) / item.unit_price) * 1000) / 10 
+  // Compute real-time line gross profit and profit margin percentage for cashier visibility (after any line discount)
+  const lineProfit = Math.round(lineNetTotal - (costPrice * item.quantity_sold));
+  const marginPct = lineNetTotal > 0
+    ? Math.round((lineProfit / lineNetTotal) * 1000) / 10
     : 0;
+
+  const handleSaveLineDiscount = () => {
+    if (!onApplyLineDiscount) return;
+    const val = parseFloat(discInput);
+    if (isNaN(val) || val < 0) {
+      setDiscErr('Enter a valid amount ≥ 0');
+      return;
+    }
+    const res = onApplyLineDiscount(itemKey, discType, val);
+    if (!res.success) {
+      setDiscErr(res.error || 'Could not apply discount');
+      return;
+    }
+    setDiscErr(null);
+    setShowDiscountEditor(false);
+  };
 
   return (
     <div className="py-2.5 border-b border-slate-100 text-xs hover:bg-slate-50/70 rounded-lg px-1.5 transition-colors">
@@ -74,20 +105,115 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
           </div>
         </div>
 
-        {/* Line Subtotal & Remove Action */}
+        {/* Line Subtotal, Discount Badge & Remove Action */}
         <div className="text-right shrink-0">
-          <div className="font-bold text-slate-900 font-mono">
-            ₦{item.total_amount.toLocaleString()}
+          {lineDiscount > 0 ? (
+            <>
+              <div className="text-[10px] text-slate-400 line-through font-mono">
+                ₦{item.total_amount.toLocaleString()}
+              </div>
+              <div className="font-bold text-emerald-700 font-mono">
+                ₦{lineNetTotal.toLocaleString()}
+              </div>
+              <div className="text-[9.5px] font-semibold text-emerald-600 font-mono">
+                -₦{lineDiscount.toLocaleString()}{item.discount_type === 'percent' && item.discount_value ? ` (${item.discount_value}%)` : ''}
+              </div>
+            </>
+          ) : (
+            <div className="font-bold text-slate-900 font-mono">
+              ₦{item.total_amount.toLocaleString()}
+            </div>
+          )}
+          <div className="flex items-center justify-end gap-2 mt-0.5">
+            {canApplyLineDiscount && onApplyLineDiscount && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscType(item.discount_type || 'fixed');
+                  setDiscInput(item.discount_value ? String(item.discount_value) : '');
+                  setDiscErr(null);
+                  setShowDiscountEditor(v => !v);
+                }}
+                className={`text-[10px] font-semibold flex items-center gap-0.5 hover:underline cursor-pointer ${lineDiscount > 0 ? 'text-emerald-700' : 'text-indigo-600 hover:text-indigo-800'}`}
+                title="Apply manual discount to this product line only"
+              >
+                <Tag className="w-2.5 h-2.5" />
+                <span>{lineDiscount > 0 ? 'Edit Disc' : 'Discount'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onRemove(item.item_sn, item.sell_unit)}
+              className="text-[10px] text-rose-500 hover:text-rose-700 font-medium hover:underline transition-colors cursor-pointer"
+            >
+              Remove
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onRemove(item.item_sn, item.sell_unit)}
-            className="text-[10px] text-rose-500 hover:text-rose-700 font-medium hover:underline transition-colors cursor-pointer"
-          >
-            Remove
-          </button>
         </div>
       </div>
+
+      {/* Inline Manual Per-Product Discount Editor */}
+      {showDiscountEditor && onApplyLineDiscount && (
+        <div className="mt-2 p-2 bg-indigo-50/70 border border-indigo-200 rounded-lg space-y-1.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 bg-white border border-indigo-200 rounded p-0.5">
+              <button
+                type="button"
+                onClick={() => setDiscType('fixed')}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${discType === 'fixed' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                ₦ Fixed
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiscType('percent')}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${discType === 'percent' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                % Percent
+              </button>
+            </div>
+            <input
+              type="number"
+              min="0"
+              max={discType === 'percent' ? 100 : item.total_amount}
+              step={discType === 'percent' ? '0.5' : '50'}
+              value={discInput}
+              onChange={(e) => setDiscInput(e.target.value)}
+              placeholder={discType === 'percent' ? 'e.g. 5' : 'e.g. 500'}
+              className="w-24 px-2 py-1 bg-white border border-indigo-300 rounded text-right font-mono font-bold text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            <button
+              type="button"
+              onClick={handleSaveLineDiscount}
+              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold text-[10px]"
+            >
+              Apply
+            </button>
+            {lineDiscount > 0 && onClearLineDiscount && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearLineDiscount(itemKey);
+                  setShowDiscountEditor(false);
+                }}
+                className="px-1.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded font-bold text-[10px]"
+                title="Remove line discount"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowDiscountEditor(false)}
+              className="p-0.5 text-slate-400 hover:text-slate-600"
+              title="Close"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {discErr && <p className="text-[10px] text-rose-600 font-semibold">{discErr}</p>}
+        </div>
+      )}
 
       {/* Row 2: Weight & Stepper Controls (Responsive 2-tier, never clipped) */}
       <div className="mt-2 flex items-center justify-between gap-2">
@@ -160,13 +286,16 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
     </div>
   );
 }, (prev, next) => {
-  // Custom shallow comparator: re-render only when this line's quantities, amounts, or backing stock change
+  // Custom shallow comparator: re-render only when this line's quantities, amounts, discounts, or backing stock change
   return (
     prev.item.item_sn === next.item.item_sn &&
     prev.item.sell_unit === next.item.sell_unit &&
     prev.item.quantity_sold === next.item.quantity_sold &&
     prev.item.total_amount === next.item.total_amount &&
+    prev.item.discount_amount === next.item.discount_amount &&
+    prev.item.net_amount === next.item.net_amount &&
     prev.item.maxAvailable === next.item.maxAvailable &&
+    prev.canApplyLineDiscount === next.canApplyLineDiscount &&
     prev.product?.quantity === next.product?.quantity
   );
 });

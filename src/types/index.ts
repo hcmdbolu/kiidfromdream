@@ -244,6 +244,14 @@ export interface SaleItem {
   sell_unit?: 'BASE' | 'BULK';
   conversion_factor?: number;
   base_quantity_deducted?: number;
+  /** Optional manual per-product discount mode ('fixed' in ₦ or 'percent' %). */
+  discount_type?: 'fixed' | 'percent';
+  /** Raw discount value entered by the operator (₦ amount or % rate). */
+  discount_value?: number;
+  /** Computed monetary discount applied exclusively to this product line (₦). */
+  discount_amount?: number;
+  /** Net line total after subtracting this product line's manual discount (₦). */
+  net_amount?: number;
 }
 
 /** Complete counter sale invoice capturing items, discounts, tender splits, credit terms, and operator metadata. */

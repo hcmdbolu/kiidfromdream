@@ -120,6 +120,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const [salesSearchQuery, setSalesSearchQuery] = useState('');
   const [salesPaymentFilter, setSalesPaymentFilter] = useState<string>('All');
   const [salesSortOrder, setSalesSortOrder] = useState<'desc' | 'asc'>('desc');
+  // Dedicated Payment & Collection Reports (Bank / POS / Transfer / Statement) and Product Sales Report filters
+  const [paymentReportTab, setPaymentReportTab] = useState<'Bank' | 'POS' | 'Transfer' | 'Statement'>('Bank');
+  const [paymentReportSearch, setPaymentReportSearch] = useState('');
+  const [statementChannelFilter, setStatementChannelFilter] = useState<'All' | 'Cash' | 'POS' | 'Transfer' | 'Bank Deposit'>('All');
+  const [selectedProductSalesSn, setSelectedProductSalesSn] = useState<string>('ALL');
 
   // Robust helper to extract comparable YYYY-MM-DD from various date formats:
   // - ISO: "2026-10-02T00:41:44.123Z" or "2026-10-02 00:41:44"
@@ -422,12 +427,27 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   };
 
   /**
-   * Allocates a sale's post-discount `final_amount` proportionally across its line items so that
-   * sum(lineNetRevenue) === sale.final_amount across Top KPI, Category Breakdown, and Product Matrix.
+   * Resolves post-discount net revenue for every line item in a sale.
+   * Uses exact line-level `net_amount` / `discount_amount` when recorded (manual per-product discounts),
+   * and falls back to proportional allocation of `sale.final_amount` for historical order-level discounts.
    */
   const getSaleLineNetRevenues = (sale: any): number[] => {
     const items = Array.isArray(sale.items) ? sale.items : [];
     const rawRevs = items.map((it: any) => Number(it.total_amount) || ((Number(it.unit_price) || 0) * (Number(it.quantity_sold) || 0)));
+    const hasExplicitLineDiscounts = items.some((it: any) => (Number(it.discount_amount) || 0) > 0 || it.net_amount !== undefined);
+    if (hasExplicitLineDiscounts) {
+      const lineNets = items.map((it: any, idx: number) => {
+        if (it.net_amount !== undefined) return Math.max(0, Number(it.net_amount) || 0);
+        return Math.max(0, rawRevs[idx] - (Number(it.discount_amount) || 0));
+      });
+      const netSum = lineNets.reduce((s: number, v: number) => s + v, 0);
+      const targetNet = Number(sale.final_amount) || 0;
+      if (netSum > 0 && Math.abs(netSum - targetNet) > 0.01) {
+        const extraScale = targetNet / netSum;
+        return lineNets.map((v: number) => v * extraScale);
+      }
+      return lineNets;
+    }
     const rawSum = rawRevs.reduce((s: number, v: number) => s + v, 0);
     const targetNet = Number(sale.final_amount) || 0;
     if (rawSum <= 0) return rawRevs;
@@ -1647,6 +1667,255 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return 'All Time History';
   }, [dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
+  // Dedicated Payment & Collection Reports (Bank, POS, Transfer, Statement):
+  // Aggregates every recorded monetary inflow in the selected period across direct sales,
+  // split-tender legs, credit down payments, debt repayments, and cash-to-bank treasury deposits.
+  const paymentCollectionEntries = useMemo(() => {
+    type CollectionRow = {
+      id: string;
+      date_time: string;
+      sortTs: number;
+      customer_name: string;
+      channel: 'POS' | 'Transfer' | 'Cash' | 'Bank Deposit';
+      account_label: string;
+      reference: string;
+      source_type: 'Sale' | 'Split Sale' | 'Credit Deposit' | 'Debt Repayment' | 'Bank Deposit';
+      amount: number;
+    };
+    const rows: CollectionRow[] = [];
+    const custNameMap = new Map(customers.map(c => [c.customer_id, c.full_name]));
+    const toTs = (d?: string) => (d ? (new Date(d).getTime() || 0) : 0);
+
+    // 1. Direct sales, split legs, and credit down payments
+    relevantSales.forEach(sale => {
+      const dt = sale.date_time || (sale as any).timestamp || '';
+      const ts = toTs(dt);
+      const custName = (sale as any).customer_name || (sale.customer_id && sale.customer_id !== 'Walk-in' ? custNameMap.get(sale.customer_id) : undefined) || 'Walk-in Customer';
+      const refBase = sale.payment_reference || (sale as any).invoice_number || sale.transaction_id;
+
+      if (sale.payment_method === 'Split Payment' && Array.isArray(sale.payment_splits) && sale.payment_splits.length > 0) {
+        sale.payment_splits.forEach((sp, idx) => {
+          const amt = Number(sp.amount) || 0;
+          if (amt <= 0) return;
+          const ch: CollectionRow['channel'] =
+            sp.method === 'Bank Transfer' ? 'Transfer'
+            : (sp.method === 'POS' || sp.method === 'Debit/Credit Card') ? 'POS'
+            : 'Cash';
+          rows.push({
+            id: `${sale.transaction_id}-SP-${idx}`,
+            date_time: dt,
+            sortTs: ts,
+            customer_name: custName,
+            channel: ch,
+            account_label: sp.pos_terminal_name || sp.bank_name || sp.method,
+            reference: sp.reference || refBase,
+            source_type: 'Split Sale',
+            amount: amt,
+          });
+        });
+      } else if (sale.payment_method === 'Credit / Pay Later') {
+        const dep = Number(sale.deposit_amount) || 0;
+        if (dep > 0) {
+          const depMethod = sale.deposit_payment_method || 'Cash';
+          const ch: CollectionRow['channel'] =
+            depMethod === 'Bank Transfer' ? 'Transfer'
+            : (depMethod === 'POS' || depMethod === 'Debit/Credit Card') ? 'POS'
+            : 'Cash';
+          rows.push({
+            id: `${sale.transaction_id}-DEP`,
+            date_time: dt,
+            sortTs: ts,
+            customer_name: custName,
+            channel: ch,
+            account_label: sale.pos_terminal_name || sale.bank_name || depMethod,
+            reference: refBase,
+            source_type: 'Credit Deposit',
+            amount: dep,
+          });
+        }
+      } else {
+        const amt = Number(sale.final_amount) || 0;
+        if (amt <= 0) return;
+        const ch: CollectionRow['channel'] =
+          sale.payment_method === 'Bank Transfer' ? 'Transfer'
+          : (sale.payment_method === 'POS' || sale.payment_method === 'Debit/Credit Card') ? 'POS'
+          : 'Cash';
+        rows.push({
+          id: sale.transaction_id,
+          date_time: dt,
+          sortTs: ts,
+          customer_name: custName,
+          channel: ch,
+          account_label: sale.pos_terminal_name || sale.bank_name || sale.payment_method,
+          reference: refBase,
+          source_type: 'Sale',
+          amount: amt,
+        });
+      }
+    });
+
+    // 2. Customer debt repayments collected in the period
+    relevantDebtRepayments.forEach(rep => {
+      const amt = Number(rep.amount_paid) || 0;
+      if (amt <= 0) return;
+      const ch: CollectionRow['channel'] =
+        rep.payment_method === 'Bank Transfer' ? 'Transfer'
+        : rep.payment_method === 'POS' ? 'POS'
+        : 'Cash';
+      rows.push({
+        id: rep.repayment_id,
+        date_time: rep.date_time,
+        sortTs: toTs(rep.date_time),
+        customer_name: rep.customer_name || custNameMap.get(rep.customer_id) || rep.customer_id,
+        channel: ch,
+        account_label: rep.pos_terminal_name || rep.bank_name || rep.payment_method,
+        reference: rep.reference_number || rep.repayment_id,
+        source_type: 'Debt Repayment',
+        amount: amt,
+      });
+    });
+
+    // 3. Cash-to-Bank treasury deposits in the period
+    (cashTransfers || [])
+      .filter(t => (t.transfer_type || 'POS_TO_BANK') === 'POS_TO_BANK' && matchesDateRange(t.date_time || (t as any).timestamp))
+      .forEach(trf => {
+        const amt = Number(trf.amount_transferred) || 0;
+        if (amt <= 0) return;
+        rows.push({
+          id: trf.transfer_id,
+          date_time: trf.date_time,
+          sortTs: toTs(trf.date_time),
+          customer_name: `${trf.cashier_staff_name || 'Cashier'} (Cash-to-Bank)`,
+          channel: 'Bank Deposit',
+          account_label: trf.destination_bank_name || 'Bank Account',
+          reference: trf.deposit_slip_number || trf.transfer_id,
+          source_type: 'Bank Deposit',
+          amount: amt,
+        });
+      });
+
+    return rows.sort((a, b) => b.sortTs - a.sortTs);
+  }, [relevantSales, relevantDebtRepayments, cashTransfers, customers, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
+
+  // Filtered rows for the currently active Payment & Collection Report tab (Bank / POS / Transfer / Statement)
+  const filteredPaymentCollectionRows = useMemo(() => {
+    const q = paymentReportSearch.trim().toLowerCase();
+    return paymentCollectionEntries.filter(row => {
+      if (paymentReportTab === 'Bank') {
+        // Bank report covers all bank-settled inflows: direct Transfers, POS card settlements, and Cash-to-Bank deposits
+        if (row.channel !== 'Transfer' && row.channel !== 'POS' && row.channel !== 'Bank Deposit') return false;
+      } else if (paymentReportTab === 'POS') {
+        if (row.channel !== 'POS') return false;
+      } else if (paymentReportTab === 'Transfer') {
+        if (row.channel !== 'Transfer') return false;
+      } else if (paymentReportTab === 'Statement' && statementChannelFilter !== 'All') {
+        if (row.channel !== statementChannelFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        row.customer_name.toLowerCase().includes(q) ||
+        row.reference.toLowerCase().includes(q) ||
+        row.account_label.toLowerCase().includes(q) ||
+        row.source_type.toLowerCase().includes(q)
+      );
+    });
+  }, [paymentCollectionEntries, paymentReportTab, statementChannelFilter, paymentReportSearch]);
+
+  // Dedicated Product Sales Report (Product | Qty. Sold | Unit Price | Gross Sales | Discount | Net Sales | Period):
+  // Uses exact per-line discounts when present and base-unit quantities so every product shows both volume and value.
+  const productSalesReportRows = useMemo(() => {
+    const map: Record<string, { sn: string; name: string; unit: string; qtySold: number; grossSales: number; discountTotal: number; netSales: number; fallbackUnitPrice: number }> = {};
+
+    relevantSales.forEach(sale => {
+      if (sale.items && sale.items.length > 0) {
+        const netRevs = getSaleLineNetRevenues(sale);
+        sale.items.forEach((item, idx) => {
+          const prod = productBySnMap.get(item.item_sn);
+          const baseQty = resolveBaseQuantity(item.quantity_sold, item, prod);
+          const gross = Number(item.total_amount) || ((Number(item.unit_price) || 0) * (Number(item.quantity_sold) || 0));
+          const net = netRevs[idx] ?? gross;
+          const disc = Math.max(0, gross - net);
+          if (!map[item.item_sn]) {
+            map[item.item_sn] = {
+              sn: item.item_sn,
+              name: item.item_name || prod?.item_name || item.item_sn,
+              unit: prod?.product_measure_unit || item.unit || 'PCS',
+              qtySold: 0,
+              grossSales: 0,
+              discountTotal: 0,
+              netSales: 0,
+              fallbackUnitPrice: prod?.selling_price || item.unit_price || 0,
+            };
+          }
+          map[item.item_sn].qtySold += baseQty;
+          map[item.item_sn].grossSales += gross;
+          map[item.item_sn].discountTotal += disc;
+          map[item.item_sn].netSales += net;
+        });
+      } else if (sale.item_sn) {
+        const prod = productBySnMap.get(sale.item_sn);
+        const baseQty = resolveBaseQuantity(sale.quantity_sold || 0, sale, prod);
+        const disc = Number(sale.discount_applied) || 0;
+        const net = Number(sale.final_amount) || 0;
+        const gross = Number(sale.total_amount) || (net + disc);
+        if (!map[sale.item_sn]) {
+          map[sale.item_sn] = {
+            sn: sale.item_sn,
+            name: sale.item_name || prod?.item_name || sale.item_sn,
+            unit: prod?.product_measure_unit || 'PCS',
+            qtySold: 0,
+            grossSales: 0,
+            discountTotal: 0,
+            netSales: 0,
+            fallbackUnitPrice: prod?.selling_price || sale.unit_price || 0,
+          };
+        }
+        map[sale.item_sn].qtySold += baseQty;
+        map[sale.item_sn].grossSales += gross;
+        map[sale.item_sn].discountTotal += disc;
+        map[sale.item_sn].netSales += net;
+      }
+    });
+
+    // Deduct returned quantities and refunded amounts
+    relevantRefunds.forEach(ref => {
+      const refItems = Array.isArray(ref.items) && ref.items.length > 0
+        ? ref.items
+        : [{ item_sn: ref.item_sn, quantity_refunded: ref.quantity_refunded, refund_amount: ref.refund_amount }];
+      const lineAmtSum = refItems.reduce((s: number, it: any) => s + (Number(it.refund_amount) || 0), 0);
+      const targetRefAmt = Number(ref.refund_amount) || 0;
+      const amtScale = lineAmtSum > 0 && Math.abs(lineAmtSum - targetRefAmt) > 0.01 ? (targetRefAmt / lineAmtSum) : 1;
+      refItems.forEach((it: any) => {
+        if (!it.item_sn || !map[it.item_sn]) return;
+        const prod = productBySnMap.get(it.item_sn);
+        const baseQty = resolveBaseQuantity(Number(it.quantity_refunded) || 0, it, prod);
+        const amtRef = lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length;
+        map[it.item_sn].qtySold = Math.max(0, map[it.item_sn].qtySold - baseQty);
+        map[it.item_sn].grossSales = Math.max(0, map[it.item_sn].grossSales - amtRef);
+        map[it.item_sn].netSales = Math.max(0, map[it.item_sn].netSales - amtRef);
+      });
+    });
+
+    return Object.values(map)
+      .map(r => {
+        const cleanQty = Math.round(r.qtySold * 1000) / 1000;
+        const gross = Math.round(r.grossSales);
+        const disc = Math.round(r.discountTotal);
+        const net = Math.round(r.netSales);
+        const unitPrice = cleanQty > 0 ? Math.round(gross / cleanQty) : r.fallbackUnitPrice;
+        return {
+          ...r,
+          qtySold: cleanQty,
+          unitPrice,
+          grossSales: gross,
+          discountTotal: disc,
+          netSales: net,
+          period: dateRangeLabel,
+        };
+      })
+      .sort((a, b) => b.netSales - a.netSales);
+  }, [relevantSales, relevantRefunds, productBySnMap, dateRangeLabel]);
+
   return (
     <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
@@ -1852,99 +2121,99 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         </div>
       )}
 
-      {/* Executive 6-Card KPI Summary Grid (Retail Gross, Discounts, Refunds, Net Sales, Gross Profit, Receivables) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+      {/* Executive 6-Card KPI Summary Grid — 3 Large Boxes on Top Row, 3 on Bottom Row (full visibility for ₦20M+) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         
         {/* Card 1: Retail Gross Sales */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold text-slate-700">Retail Gross Sales</span>
-            <DollarSign className="w-4 h-4 text-emerald-600" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs sm:text-sm">
+            <span className="font-bold text-slate-700">Retail Gross Sales</span>
+            <DollarSign className="w-5 h-5 text-emerald-600 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-slate-950 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-slate-950 font-mono whitespace-nowrap tracking-tight">
             ₦{retailGrossSales.toLocaleString()}
           </div>
-          <div className="text-[11px] text-slate-500">
+          <div className="text-xs text-slate-500 font-medium">
             <span>{relevantSales.length} Total Transaction(s)</span>
           </div>
         </div>
 
         {/* Card 2: Discounts Allowed */}
-        <div className="bg-white p-4 rounded-xl border border-amber-200 bg-amber-50/20 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-amber-700 text-xs">
-            <span className="font-semibold text-amber-900">Discounts Allowed</span>
-            <Tag className="w-4 h-4 text-amber-600" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-amber-200 bg-amber-50/20 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-amber-700 text-xs sm:text-sm">
+            <span className="font-bold text-amber-900">Discounts Allowed</span>
+            <Tag className="w-5 h-5 text-amber-600 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-amber-800 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-amber-800 font-mono whitespace-nowrap tracking-tight">
             ₦{totalDiscountsGiven.toLocaleString()}
           </div>
-          <div className="text-[11px] text-amber-700 font-medium">
+          <div className="text-xs text-amber-700 font-medium">
             <span>{discountPercentageOfSales}% of Retail • {discountedSalesCount} Order(s)</span>
           </div>
         </div>
 
         {/* Card 3: Refunds & Returns */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold text-slate-700">Refunds & Returns</span>
-            <RotateCcw className="w-4 h-4 text-rose-500" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs sm:text-sm">
+            <span className="font-bold text-slate-700">Refunds & Returns</span>
+            <RotateCcw className="w-5 h-5 text-rose-500 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-rose-600 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-rose-600 font-mono whitespace-nowrap tracking-tight">
             ₦{totalRefundAmount.toLocaleString()}
           </div>
-          <div className="text-[11px] text-slate-500 flex items-center justify-between">
+          <div className="text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>{totalRefundCount} Event(s)</span>
-            {returnedQuantity > 0 && <span className="text-emerald-700 font-medium">+{returnedQuantity} Restocked</span>}
+            {returnedQuantity > 0 && <span className="text-emerald-700 font-semibold">+{returnedQuantity} Restocked</span>}
           </div>
         </div>
 
         {/* Card 4: Net Invoiced Sales (Accrual) */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold text-slate-700">Net Invoiced Sales</span>
-            <TrendingUp className="w-4 h-4 text-blue-600" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs sm:text-sm">
+            <span className="font-bold text-slate-700">Net Invoiced Sales</span>
+            <TrendingUp className="w-5 h-5 text-blue-600 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-blue-900 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-blue-900 font-mono whitespace-nowrap tracking-tight">
             ₦{netRevenue.toLocaleString()}
           </div>
-          <div className="text-[11px] text-slate-500 flex items-center justify-between">
+          <div className="text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Accrual Billed</span>
             <span className="text-emerald-700 font-semibold font-mono" title="Actual collected cash inflow">
-              ₦{paymentReconciliation.totalReconciled.toLocaleString()} cash
+              ₦{paymentReconciliation.totalReconciled.toLocaleString()} collected
             </span>
           </div>
         </div>
 
         {/* Card 5: Realized Gross Profit */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold text-slate-700">Realized Gross Profit</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs sm:text-sm">
+            <span className="font-bold text-slate-700">Realized Gross Profit (P&amp;L)</span>
+            <ShieldCheck className={`w-5 h-5 shrink-0 ${grossProfit < 0 ? 'text-rose-600' : 'text-emerald-600'}`} />
           </div>
-          <div className="text-2xl font-black text-emerald-700 font-mono">
+          <div className={`text-2xl sm:text-3xl font-black font-mono whitespace-nowrap tracking-tight ${grossProfit < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
             ₦{grossProfit.toLocaleString()}
           </div>
-          <div className="text-[11px] text-emerald-600 font-semibold flex items-center justify-between">
+          <div className={`text-xs font-semibold flex items-center justify-between gap-2 ${grossProfit < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
             <span>{profitMargin}% Net Margin</span>
-            <span className="text-slate-400 text-[10px] font-normal font-mono">COGS ₦{netCogs.toLocaleString()}</span>
+            <span className="text-slate-500 text-[11px] font-normal font-mono">COGS ₦{netCogs.toLocaleString()}</span>
           </div>
         </div>
 
         {/* Card 6: Outstanding Debt (Receivables Portfolio) */}
-        <div className="bg-white p-4 rounded-xl border border-indigo-200 bg-indigo-50/20 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-indigo-700 text-xs">
-            <span className="font-semibold text-indigo-950">Accounts Receivable</span>
-            <Clock className="w-4 h-4 text-indigo-600" />
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 shadow-sm flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between text-indigo-700 text-xs sm:text-sm">
+            <span className="font-bold text-indigo-950">Accounts Receivable</span>
+            <Clock className="w-5 h-5 text-indigo-600 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-indigo-950 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-indigo-950 font-mono whitespace-nowrap tracking-tight">
             ₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}
           </div>
-          <div className="text-[11px] text-indigo-800 flex items-center justify-between font-medium">
+          <div className="text-xs text-indigo-800 flex items-center justify-between gap-2 font-medium">
             <span>{creditDebtSummary.activeDebtorCount} Active Debtor(s)</span>
             {creditDebtSummary.periodNewDebtIncurred > 0 ? (
-              <span className="text-amber-800 font-mono text-[10px] font-bold">+₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} new</span>
+              <span className="text-amber-800 font-mono text-[11px] font-bold">+₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} new</span>
             ) : (
-              <span className="text-slate-400 font-mono text-[10px]">₦0 new</span>
+              <span className="text-slate-400 font-mono text-[11px]">₦0 new</span>
             )}
           </div>
         </div>
@@ -2422,6 +2691,265 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             </div>
           </div>
 
+        </div>
+
+        {/* 2b. Dedicated Payment & Collection Reports (Bank, POS, Transfer, Statement) */}
+        <div id="printable-payment-collection-report" className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <div className="flex items-center space-x-2">
+                <Building2 className="w-4 h-4 text-blue-600" />
+                <h3 className="font-bold text-slate-900 text-sm">Payment &amp; Collection Reports ({paymentReportTab})</h3>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Dedicated transaction-level collection reports by channel for {dateRangeLabel}.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 no-print">
+              <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-lg text-xs">
+                {(['Bank', 'POS', 'Transfer', 'Statement'] as const).map(tab => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setPaymentReportTab(tab)}
+                    className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
+                      paymentReportTab === tab ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+
+              {paymentReportTab === 'Statement' && (
+                <select
+                  value={statementChannelFilter}
+                  onChange={(e) => setStatementChannelFilter(e.target.value as any)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-semibold text-slate-700"
+                >
+                  <option value="All">All Channels</option>
+                  <option value="Cash">Cash Only</option>
+                  <option value="POS">POS Only</option>
+                  <option value="Transfer">Transfer Only</option>
+                  <option value="Bank Deposit">Bank Deposits</option>
+                </select>
+              )}
+
+              <input
+                type="text"
+                value={paymentReportSearch}
+                onChange={(e) => setPaymentReportSearch(e.target.value)}
+                placeholder="Search customer or ref..."
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-700 w-44 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+
+              <button
+                type="button"
+                onClick={() => triggerPrintSection('printing-payment-collections')}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-semibold text-xs flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void triggerDownloadPdf('printing-payment-collections', `smartsales_payment_${paymentReportTab.toLowerCase()}_${getLocalDateString(new Date())}.pdf`, true)}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+            </div>
+          </div>
+
+          {(() => {
+            const totalCollected = filteredPaymentCollectionRows.reduce((s, r) => s + r.amount, 0);
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-blue-50/60 border border-blue-200 rounded-xl text-xs">
+                  <span className="font-semibold text-blue-900">
+                    Showing <strong>{filteredPaymentCollectionRows.length}</strong> recorded transaction(s) in <strong>{paymentReportTab}</strong> ({dateRangeLabel})
+                  </span>
+                  <span className="font-mono font-black text-blue-950 text-sm">
+                    Total Collected: ₦{Math.round(totalCollected).toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-slate-200 max-h-80 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 text-[10px] uppercase sticky top-0">
+                      <tr>
+                        <th className="py-2.5 px-4">Transaction Date</th>
+                        <th className="py-2.5 px-4">Customer / Source</th>
+                        <th className="py-2.5 px-4">Payment Channel</th>
+                        <th className="py-2.5 px-4">Reference No.</th>
+                        <th className="py-2.5 px-4 text-right">Amount Received (₦)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-700">
+                      {filteredPaymentCollectionRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-slate-400">
+                            No {paymentReportTab} payment transactions recorded for {dateRangeLabel}.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredPaymentCollectionRows.slice(0, 200).map(row => (
+                          <tr key={row.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">{row.date_time}</td>
+                            <td className="py-2 px-4">
+                              <span className="font-semibold text-slate-900">{row.customer_name}</span>
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{row.source_type}</span>
+                            </td>
+                            <td className="py-2 px-4">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                row.channel === 'POS' ? 'bg-purple-100 text-purple-800' :
+                                row.channel === 'Transfer' ? 'bg-blue-100 text-blue-800' :
+                                row.channel === 'Bank Deposit' ? 'bg-indigo-100 text-indigo-800' :
+                                'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {row.channel}
+                              </span>
+                              <span className="ml-1.5 text-[10px] text-slate-500">{row.account_label}</span>
+                            </td>
+                            <td className="py-2 px-4 font-mono text-[11px] text-slate-600">{row.reference}</td>
+                            <td className="py-2 px-4 text-right font-mono font-bold text-slate-950">₦{Math.round(row.amount).toLocaleString()}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    {filteredPaymentCollectionRows.length > 0 && (
+                      <tfoot className="bg-slate-900 text-white font-bold">
+                        <tr>
+                          <td colSpan={4} className="py-2.5 px-4 text-xs">
+                            PERIOD TOTAL ({filteredPaymentCollectionRows.length} Transactions)
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono text-sm text-emerald-300">
+                            ₦{Math.round(totalCollected).toLocaleString()}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* 2c. Dedicated Product Sales Report (Qty. Sold, Unit Price, Gross Sales, Discount, Net Sales, Period) */}
+        <div id="printable-product-sales-report" className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <div className="flex items-center space-x-2">
+                <Package className="w-4 h-4 text-emerald-600" />
+                <h3 className="font-bold text-slate-900 text-sm">Product Sales Report (Quantity &amp; Monetary Value)</h3>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Itemized product sales showing quantity sold, unit price, gross sales, manual discounts, and net sales for {dateRangeLabel}.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 no-print">
+              <select
+                value={selectedProductSalesSn}
+                onChange={(e) => setSelectedProductSalesSn(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-semibold text-slate-700 max-w-xs"
+              >
+                <option value="ALL">All Products ({productSalesReportRows.length})</option>
+                {productSalesReportRows.map(p => (
+                  <option key={p.sn} value={p.sn}>{p.name} ({p.sn})</option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => triggerPrintSection('printing-product-sales')}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-semibold text-xs flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void triggerDownloadPdf('printing-product-sales', `smartsales_product_sales_${getLocalDateString(new Date())}.pdf`, true)}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+            </div>
+          </div>
+
+          {(() => {
+            const visibleRows = selectedProductSalesSn === 'ALL'
+              ? productSalesReportRows
+              : productSalesReportRows.filter(r => r.sn === selectedProductSalesSn);
+            const sumQty = Math.round(visibleRows.reduce((s, r) => s + r.qtySold, 0) * 1000) / 1000;
+            const sumGross = visibleRows.reduce((s, r) => s + r.grossSales, 0);
+            const sumDisc = visibleRows.reduce((s, r) => s + r.discountTotal, 0);
+            const sumNet = visibleRows.reduce((s, r) => s + r.netSales, 0);
+
+            return (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 text-[10px] uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Product</th>
+                      <th className="py-2.5 px-4 text-center">Qty. Sold</th>
+                      <th className="py-2.5 px-4 text-right">Unit Price (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Gross Sales (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Discount (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Net Sales (₦)</th>
+                      <th className="py-2.5 px-4 text-center">Period</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {visibleRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-slate-400">
+                          No product sales recorded for {dateRangeLabel}.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleRows.map(r => (
+                        <tr key={r.sn} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4">
+                            <strong className="text-slate-900">{r.name}</strong>
+                            <span className="block text-[10px] text-slate-400 font-mono">{r.sn}</span>
+                          </td>
+                          <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-800">
+                            {r.qtySold.toLocaleString(undefined, { maximumFractionDigits: 3 })} <span className="text-[10px] font-normal text-slate-400">{r.unit}</span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono text-slate-700">₦{r.unitPrice.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-slate-800">₦{r.grossSales.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-amber-700">
+                            {r.discountTotal > 0 ? `-₦${r.discountTotal.toLocaleString()}` : '₦0'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-black text-slate-950">₦{r.netSales.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-center text-[11px] text-slate-500 whitespace-nowrap">{r.period}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                  {visibleRows.length > 0 && (
+                    <tfoot className="bg-slate-900 text-white font-bold">
+                      <tr>
+                        <td className="py-2.5 px-4">TOTALS ({visibleRows.length} Product{visibleRows.length === 1 ? '' : 's'})</td>
+                        <td className="py-2.5 px-4 text-center font-mono">{sumQty.toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>
+                        <td className="py-2.5 px-4 text-right text-slate-400">—</td>
+                        <td className="py-2.5 px-4 text-right font-mono">₦{sumGross.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-amber-300">-₦{sumDisc.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-emerald-300">₦{sumNet.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-center text-[10px] text-slate-300">{dateRangeLabel}</td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            );
+          })()}
         </div>
 
         {/* 3. Product Profitability Leaderboard & Cost-Floor Risk Matrix */}

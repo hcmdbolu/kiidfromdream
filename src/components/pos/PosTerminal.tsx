@@ -81,6 +81,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     cart,
     addToCart,
     updateCartQuantity,
+    setCartItemDiscount,
+    clearCartItemDiscount,
     removeFromCart,
     clearCart,
     selectedCustomerId,
@@ -447,8 +449,19 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
           payment_reference: 'CASH-DRAWER',
         };
       } else if (selectedPaymentMethod === 'Credit / Pay Later') {
+        const rawDep = Number(creditDeposit);
+        if (creditDeposit.trim() !== '' && (!Number.isFinite(rawDep) || rawDep < 0)) {
+          setCheckoutError('Deposit amount must be a valid non-negative number.');
+          return;
+        }
         const depNum = Math.max(0, Number(creditDeposit) || 0);
-        const creditAmt = Math.max(0, cartFinalTotal - depNum);
+        if (depNum > cartFinalTotal + 0.01) {
+          setCheckoutError(
+            `Deposit amount (₦${depNum.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${cartFinalTotal.toLocaleString()}). Enter ₦${cartFinalTotal.toLocaleString()} or less.`
+          );
+          return;
+        }
+        const creditAmt = Math.max(0, Math.round((cartFinalTotal - depNum) * 100) / 100);
         
         let depositMeta: {
           pos_terminal_id?: string;
@@ -1088,7 +1101,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       key={item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`}
                       item={item}
                       product={products.find(p => p.item_sn === item.item_sn)}
+                      canApplyLineDiscount={true}
                       onUpdateQuantity={updateCartQuantity}
+                      onApplyLineDiscount={(itemKey, dType, dVal) => setCartItemDiscount(itemKey, dType, dVal)}
+                      onClearLineDiscount={clearCartItemDiscount}
                       onRemove={removeFromCart}
                       onOpenWeigh={handleOpenWeigh}
                     />
@@ -1609,8 +1625,17 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                   value={creditDeposit}
                                   onChange={(e) => setCreditDeposit(e.target.value)}
                                   placeholder="0 (if full credit)"
-                                  className="w-full p-2 bg-white border border-indigo-200 rounded-lg text-right font-mono font-bold text-xs focus:ring-1 focus:ring-indigo-500"
+                                  className={`w-full p-2 bg-white border rounded-lg text-right font-mono font-bold text-xs focus:ring-1 ${
+                                    (Number(creditDeposit) || 0) > cartFinalTotal
+                                      ? 'border-rose-400 text-rose-700 focus:ring-rose-500'
+                                      : 'border-indigo-200 focus:ring-indigo-500'
+                                  }`}
                                 />
+                                {(Number(creditDeposit) || 0) > cartFinalTotal && (
+                                  <p className="mt-1 text-[10px] font-bold text-rose-600">
+                                    Deposit (₦{(Number(creditDeposit) || 0).toLocaleString()}) exceeds credit-sale total (₦{cartFinalTotal.toLocaleString()}).
+                                  </p>
+                                )}
                               </div>
                               <div>
                                 <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
@@ -2216,7 +2241,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               <button
                 type="button"
                 onClick={handleCheckout}
-                disabled={cart.length === 0 || (paymentMode === 'split' && Math.abs(splitRemainingBalance) > 1)}
+                disabled={
+                  cart.length === 0 ||
+                  (paymentMode === 'split' && Math.abs(splitRemainingBalance) > 1) ||
+                  (paymentMode === 'single' && selectedPaymentMethod === 'Credit / Pay Later' && (Number(creditDeposit) || 0) > cartFinalTotal + 0.01)
+                }
                 className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md flex items-center justify-center space-x-2 transition-all"
               >
                 <span>Complete Sale & Print Receipt</span>

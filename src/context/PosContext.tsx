@@ -166,6 +166,8 @@ interface PosContextType {
   cart: CartItem[];
   addToCart: (product: Product, quantity?: number, sellUnit?: 'BASE' | 'BULK') => boolean;
   updateCartQuantity: (item_sn: string, quantity: number, sellUnit?: 'BASE' | 'BULK') => boolean;
+  setCartItemDiscount: (itemKeyOrSn: string, discountType: 'fixed' | 'percent', discountValue: number, authorizedBy?: string) => { success: boolean; error?: string };
+  clearCartItemDiscount: (itemKeyOrSn: string) => void;
   removeFromCart: (item_sn: string, sellUnit?: 'BASE' | 'BULK') => void;
   clearCart: () => void;
 
@@ -203,6 +205,7 @@ interface PosContextType {
     customerDiscountPercent: number;
     wholesaleDiscount: number;
     customDiscount: number;
+    lineItemDiscountsTotal: number;
     totalDiscount: number;
     policyApplied?: 'BEST_DISCOUNT' | 'CONTROLLED_STACKING';
     isCapped?: boolean;
@@ -1946,21 +1949,122 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setCart(prev => {
-      const nextCart = prev.map(item =>
-        (item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`) === targetKey
-          ? {
-            ...item,
-            quantity_sold: cleanQty,
-            base_quantity_deducted: newBaseRequired,
-            total_amount: Math.round(cleanQty * item.unit_price),
-          }
-          : item
-      );
+      const nextCart = prev.map(item => {
+        if ((item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`) !== targetKey) {
+          return item;
+        }
+        const nextGross = Math.round(cleanQty * item.unit_price);
+        let nextLineDisc = 0;
+        if (item.discount_type === 'percent' && (item.discount_value || 0) > 0) {
+          nextLineDisc = Math.min(nextGross, Math.round((nextGross * (item.discount_value || 0)) / 100));
+        } else if (item.discount_type === 'fixed' && (item.discount_value || 0) > 0) {
+          nextLineDisc = Math.min(nextGross, Math.round(item.discount_value || 0));
+        }
+        return {
+          ...item,
+          quantity_sold: cleanQty,
+          base_quantity_deducted: newBaseRequired,
+          total_amount: nextGross,
+          discount_amount: nextLineDisc > 0 ? nextLineDisc : undefined,
+          net_amount: Math.max(0, nextGross - nextLineDisc),
+        };
+      });
       syncToActiveOrder({ cart: nextCart });
       return nextCart;
     });
 
     return true;
+  };
+
+  /**
+   * Applies a manual discount (fixed ₦ or %) to a single product line in the cart without
+   * affecting any other item on the invoice. Recalculates line net_amount immediately.
+   */
+  const setCartItemDiscount = (
+    itemKeyOrSn: string,
+    discountType: 'fixed' | 'percent',
+    discountValue: number,
+    authorizedBy?: string
+  ): { success: boolean; error?: string } => {
+    const cleanVal = Number(discountValue);
+    if (!Number.isFinite(cleanVal) || cleanVal < 0) {
+      return { success: false, error: 'Discount value must be a valid non-negative number.' };
+    }
+    if (discountType === 'percent' && cleanVal > 100) {
+      return { success: false, error: 'Percentage discount cannot exceed 100%.' };
+    }
+
+    const targetItem = cart.find(
+      item =>
+        (item.cart_item_id && item.cart_item_id === itemKeyOrSn) ||
+        `${item.item_sn}_${item.sell_unit || 'BASE'}` === itemKeyOrSn ||
+        item.item_sn === itemKeyOrSn
+    );
+    if (!targetItem) {
+      return { success: false, error: 'Product line not found in cart.' };
+    }
+
+    const lineGross = Math.round(targetItem.total_amount || (targetItem.quantity_sold * targetItem.unit_price));
+    const computedDiscount = discountType === 'percent'
+      ? Math.round((lineGross * cleanVal) / 100)
+      : Math.round(cleanVal);
+
+    if (computedDiscount > lineGross) {
+      return { success: false, error: `Line discount (₦${computedDiscount.toLocaleString()}) cannot exceed line total (₦${lineGross.toLocaleString()}).` };
+    }
+
+    const targetKey = targetItem.cart_item_id || `${targetItem.item_sn}_${targetItem.sell_unit || 'BASE'}`;
+    setCart(prev => {
+      const nextCart = prev.map(item => {
+        if ((item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`) !== targetKey) {
+          return item;
+        }
+        return {
+          ...item,
+          discount_type: computedDiscount > 0 ? discountType : undefined,
+          discount_value: computedDiscount > 0 ? cleanVal : undefined,
+          discount_amount: computedDiscount > 0 ? computedDiscount : undefined,
+          net_amount: Math.max(0, lineGross - computedDiscount),
+        };
+      });
+      syncToActiveOrder({ cart: nextCart });
+      return nextCart;
+    });
+
+    if (authorizedBy) {
+      setDiscountAuthorizedByState(authorizedBy);
+      syncToActiveOrder({ discountAuthorizedBy: authorizedBy });
+    }
+
+    addAuditLogInternal({
+      category: 'Sales',
+      action: 'DISCOUNT_APPLIED',
+      details: computedDiscount > 0
+        ? `Manual line discount applied to ${targetItem.item_name}: -₦${computedDiscount.toLocaleString()} (${discountType === 'percent' ? `${cleanVal}%` : `₦${cleanVal}`}) by ${authorizedBy || activeStaff.staff_name}.`
+        : `Manual line discount cleared on ${targetItem.item_name} by ${authorizedBy || activeStaff.staff_name}.`,
+      severity: 'INFO',
+    });
+
+    return { success: true };
+  };
+
+  /** Removes any manual line-level discount from a single product line in the active cart. */
+  const clearCartItemDiscount = (itemKeyOrSn: string) => {
+    setCart(prev => {
+      const nextCart = prev.map(item => {
+        const key = item.cart_item_id || `${item.item_sn}_${item.sell_unit || 'BASE'}`;
+        if (key !== itemKeyOrSn && item.item_sn !== itemKeyOrSn) return item;
+        return {
+          ...item,
+          discount_type: undefined,
+          discount_value: undefined,
+          discount_amount: undefined,
+          net_amount: item.total_amount,
+        };
+      });
+      syncToActiveOrder({ cart: nextCart });
+      return nextCart;
+    });
   };
 
   /** Removes a matching line item (by composite `cart_item_id`, or `item_sn` + optional unit) from the active cart. */
@@ -2004,34 +2108,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Rounded to 3 decimal places to support fractional weights (e.g., 0.25kg / 1.5kg) without float drift.
   const cartTotalQuantity = Math.round(cart.reduce((acc, item) => acc + item.quantity_sold, 0) * 1000) / 1000;
 
-  // 1. Customer Agreed/Approved Discount Rate (percentage negotiated on the customer profile)
-  const customerDiscountPercent = selectedCustomer?.discount_percent || 0;
-  const customerDiscount = customerDiscountPercent > 0
-    ? Math.round((cartSubtotal * customerDiscountPercent) / 100)
-    : 0;
+  // 1. Automatic discount rules (customer VIP %, wholesale 50+ bulk %, and preset auto-rules)
+  // are disabled per store policy — all discounts are applied manually per product line (or explicit manual entry).
+  const customerDiscountPercent = 0;
+  const customerDiscount = 0;
+  const wholesaleDiscount = 0;
 
-  // 2. Wholesale Discount Rule: Wholesale or Restaurant customer buying 50+ units/kg automatically gets 10% off
-  const isWholesaleEligible =
-    selectedCustomer &&
-    (selectedCustomer.customer_type === 'Wholesale' || selectedCustomer.customer_type === 'Restaurant') &&
-    cartTotalQuantity >= 50;
+  // 2. Sum manual per-product line discounts across the active cart
+  const lineItemDiscountsTotal = Math.round(
+    cart.reduce((acc, item) => acc + (Number(item.discount_amount) || 0), 0)
+  );
 
-  const wholesaleDiscount = isWholesaleEligible ? Math.round(cartSubtotal * 0.10) : 0;
-
-  // 3. Apply store stacking policy (BEST_DISCOUNT vs CONTROLLED_STACKING) and max-percent cap
-  const effectiveDiscountResult = calculateEffectiveDiscount({
-    customerDiscount,
-    wholesaleDiscount,
-    customDiscount,
-    cartSubtotal,
-    config: discountSecurityConfig,
-  });
-
-  // 4. Derive final payable total, any capped/disallowed discount portion, and acquisition cost-floor safety
-  const totalDiscount = effectiveDiscountResult.totalDiscount;
+  // 3. Derive final payable total (manual per-line discounts + any explicit manual order discount)
+  const totalDiscount = Math.min(cartSubtotal, Math.max(0, Math.round(lineItemDiscountsTotal + customDiscount)));
   const cartFinalTotal = Math.max(0, cartSubtotal - totalDiscount);
-  const sumDiscounts = customerDiscount + wholesaleDiscount + customDiscount;
-  const disallowedDiscount = Math.max(0, sumDiscounts - totalDiscount);
+  const disallowedDiscount = 0;
   const marginValidation = validateProfitMargin(cart, totalDiscount, products);
 
   // Consolidated discount breakdown object consumed by POS cart summary, checkout modal, and receipts
@@ -2040,9 +2131,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     customerDiscountPercent,
     wholesaleDiscount,
     customDiscount,
+    lineItemDiscountsTotal,
     totalDiscount,
-    policyApplied: effectiveDiscountResult.policyApplied,
-    isCapped: effectiveDiscountResult.capped,
+    policyApplied: discountSecurityConfig.stacking_policy,
+    isCapped: false,
     disallowedDiscount,
     profitMarginValid: marginValidation.isSafe,
     grossMarginRemaining: marginValidation.projectedGrossProfit,
@@ -2140,6 +2232,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const isCredit = paymentMethod === 'Credit / Pay Later';
     const depositAmount = isCredit ? Math.max(0, Number(paymentMeta?.deposit_amount) || 0) : 0;
+    if (isCredit && depositAmount > cartFinalTotal + 0.01) {
+      return {
+        success: false,
+        error: `Deposit amount (₦${depositAmount.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${cartFinalTotal.toLocaleString()}).`,
+      };
+    }
     const creditAmount = isCredit
       ? Math.max(0, paymentMeta?.credit_amount !== undefined ? Number(paymentMeta.credit_amount) : (cartFinalTotal - depositAmount))
       : 0;
@@ -2154,14 +2252,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : undefined;
 
     const discountReasons: string[] = [];
-    if (customerDiscount > 0) {
-      discountReasons.push(`Customer Approved Discount (${customerDiscountPercent}%)`);
-    }
-    if (wholesaleDiscount > 0) {
-      discountReasons.push('10% Wholesale bulk order (50kg+)');
+    const discountedLines = cart.filter(i => (Number(i.discount_amount) || 0) > 0);
+    if (discountedLines.length > 0) {
+      discountReasons.push(
+        `Product discounts: ${discountedLines.map(i => `${i.item_name} (-₦${(Number(i.discount_amount) || 0).toLocaleString()})`).join(', ')}`
+      );
     }
     if (customDiscount > 0) {
-      discountReasons.push(`${customDiscountReason || 'Manager discount'} (-₦${customDiscount.toLocaleString()})`);
+      discountReasons.push(`${customDiscountReason || 'Manual discount'} (-₦${customDiscount.toLocaleString()})`);
     }
 
     const newTransaction: SaleTransaction = {
@@ -2178,6 +2276,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sell_unit: item.sell_unit,
         conversion_factor: item.conversion_factor,
         base_quantity_deducted: item.base_quantity_deducted,
+        discount_type: item.discount_type,
+        discount_value: item.discount_value,
+        discount_amount: item.discount_amount,
+        net_amount: item.net_amount ?? Math.max(0, item.total_amount - (Number(item.discount_amount) || 0)),
       })),
       item_sn: cart[0]?.item_sn,
       item_name: cart[0]?.item_name,
@@ -2186,9 +2288,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       total_amount: cartSubtotal,
       discount_applied: totalDiscount,
       discount_reason: discountReasons.join(' | ') || 'None',
-      discount_authorized_by: customDiscount > 0
+      discount_authorized_by: totalDiscount > 0
         ? (discountAuthorizedBy || activeStaff.staff_name)
-        : (customerDiscount > 0 ? (selectedCustomer?.discount_notes || 'Manager Approved') : undefined),
+        : undefined,
       final_amount: cartFinalTotal,
       payment_method: paymentMethod,
       payment_splits: paymentSplits && paymentSplits.length > 0 ? paymentSplits : undefined,
@@ -2793,9 +2895,24 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: `Cannot refund more than remaining returnable quantity for ${refItem.item_name} (Max: ${refItem.remaining_qty} ${refItem.unit}).` };
       }
 
-      // Proportional discount factor if transaction had discount applied
-      const discountFactor = saleTx.total_amount > 0 ? (saleTx.final_amount / saleTx.total_amount) : 1;
-      const itemRefundAmount = Math.round((q * refItem.unit_price * discountFactor) * 100) / 100;
+      // Use exact per-line post-discount unit price when line-level discount was recorded;
+      // otherwise fall back to proportional order-level discount factor for historical sales.
+      const origSaleLineForPrice = (saleTx.items || []).find(
+        i => i.item_sn === refItem.item_sn && Math.abs((Number(i.unit_price) || 0) - (Number(refItem.unit_price) || 0)) < 1
+      ) || (saleTx.items || []).find(i => i.item_sn === refItem.item_sn);
+      const hasExplicitLineDiscounts = (saleTx.items || []).some(
+        i => (Number(i.discount_amount) || 0) > 0 || i.net_amount !== undefined
+      );
+      let itemRefundAmount: number;
+      if (hasExplicitLineDiscounts && origSaleLineForPrice && origSaleLineForPrice.quantity_sold > 0) {
+        const lineNet = origSaleLineForPrice.net_amount !== undefined
+          ? Number(origSaleLineForPrice.net_amount)
+          : Math.max(0, (Number(origSaleLineForPrice.total_amount) || 0) - (Number(origSaleLineForPrice.discount_amount) || 0));
+        itemRefundAmount = Math.round(((lineNet / origSaleLineForPrice.quantity_sold) * q) * 100) / 100;
+      } else {
+        const discountFactor = saleTx.total_amount > 0 ? (saleTx.final_amount / saleTx.total_amount) : 1;
+        itemRefundAmount = Math.round((q * refItem.unit_price * discountFactor) * 100) / 100;
+      }
       const prodRecord = products.find(p => p.item_sn === refItem.item_sn);
       // Match original sale line so carton/bulk returns preserve carton cost_price and conversion_factor
       const origSaleLine = (saleTx.items || []).find(
@@ -6213,6 +6330,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cart,
         addToCart,
         updateCartQuantity,
+        setCartItemDiscount,
+        clearCartItemDiscount,
         removeFromCart,
         clearCart,
         selectedCustomerId,

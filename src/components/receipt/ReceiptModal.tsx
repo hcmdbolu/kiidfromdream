@@ -236,11 +236,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                           {item.quantity_sold} {item.unit}
                         </span>
                         <span className="w-[28%] text-right font-black font-mono text-slate-950">
-                          ₦{item.total_amount.toLocaleString()}
+                          ₦{(item.net_amount !== undefined ? item.net_amount : Math.max(0, item.total_amount - (Number(item.discount_amount) || 0))).toLocaleString()}
                         </span>
                       </div>
-                      <div className="text-[8.5px] text-slate-500 pl-0.5">
-                        {item.item_sn} • ₦{item.unit_price.toLocaleString()}/{item.unit}
+                      <div className="text-[8.5px] text-slate-500 pl-0.5 flex items-center justify-between">
+                        <span>{item.item_sn} • ₦{item.unit_price.toLocaleString()}/{item.unit}</span>
+                        {(Number(item.discount_amount) || 0) > 0 && (
+                          <span className="font-bold text-emerald-700">
+                            Disc: -₦{(Number(item.discount_amount) || 0).toLocaleString()}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ))

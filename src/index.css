@@ -26,9 +26,31 @@
     .printing-cycle-count-report,
     .printing-cycle-count-slip,
     .printing-stock-count-sheet,
-    .printing-exec-discrepancy
+    .printing-exec-discrepancy,
+    .printing-payment-collections,
+    .printing-product-sales
   )) * {
     visibility: hidden;
+  }
+
+  /* Dedicated Payment & Collection Reports and Product Sales Report print/PDF isolation */
+  body.printing-payment-collections * { visibility: hidden; }
+  body.printing-payment-collections #printable-payment-collection-report,
+  body.printing-payment-collections #printable-payment-collection-report * { visibility: visible; }
+  body.printing-payment-collections #printable-payment-collection-report .no-print { display: none !important; }
+  body.printing-payment-collections #printable-payment-collection-report {
+    position: absolute; left: 0; top: 0; width: 100%; background: white !important; border: none !important; box-shadow: none !important;
+  }
+  body.printing-payment-collections #printable-payment-collection-report .overflow-y-auto {
+    max-height: none !important; overflow: visible !important;
+  }
+
+  body.printing-product-sales * { visibility: hidden; }
+  body.printing-product-sales #printable-product-sales-report,
+  body.printing-product-sales #printable-product-sales-report * { visibility: visible; }
+  body.printing-product-sales #printable-product-sales-report .no-print { display: none !important; }
+  body.printing-product-sales #printable-product-sales-report {
+    position: absolute; left: 0; top: 0; width: 100%; background: white !important; border: none !important; box-shadow: none !important;
   }
   /* Reveal only the thermal receipt container and its descendants during standard receipt printing */
   #printable-receipt, #printable-receipt * {
