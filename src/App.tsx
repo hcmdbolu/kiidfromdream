@@ -171,7 +171,7 @@ function MainApp() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-slate-100/70 text-slate-800 flex flex-col md:flex-row font-sans antialiased selection:bg-emerald-500 selection:text-white">
+    <div className="h-screen w-screen overflow-hidden bg-[#f4f7fb] text-slate-800 flex flex-col md:flex-row font-sans antialiased selection:bg-emerald-500 selection:text-white">
       {/* Side Navigation Bar (By the Sides) */}
       <Sidebar
         currentTab={currentTab}

@@ -140,7 +140,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const roleBadge = ROLE_BADGES[activeStaff.role] || ROLE_BADGES.Cashier;
 
   return (
-    <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
+    <div className="bg-white/90 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-30 shadow-xs">
       {/* Broadcast Banner if any */}
       {recentBroadcastNotice && (
         <div className="bg-emerald-600 text-white text-xs px-4 py-1.5 font-medium flex items-center justify-between shadow-xs">

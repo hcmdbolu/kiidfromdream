@@ -231,7 +231,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Main Side Panel */}
       <aside 
         className={`
-          fixed inset-y-0 left-0 z-40 bg-[#0f172a] border-r border-slate-800/80 text-slate-300 flex flex-col h-screen shrink-0 select-none overflow-hidden transition-all duration-300 ease-in-out
+          fixed inset-y-0 left-0 z-40 bg-gradient-to-b from-slate-950 via-[#0f172a] to-slate-950 border-r border-white/10 text-slate-300 flex flex-col h-screen shrink-0 select-none overflow-hidden transition-all duration-300 ease-in-out
           ${mobileMenuOpen ? 'translate-x-0 w-72 shadow-2xl' : '-translate-x-full'}
           ${isHidden 
             ? 'md:translate-x-0 md:static md:w-20 md:shrink-0' 

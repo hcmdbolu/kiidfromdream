@@ -275,6 +275,26 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
   // Render nothing while the modal is hidden
   if (!isOpen) return null;
 
+  // Live clock for the sleek Lockscreen & Sign-in kiosk header
+  const [liveClock, setLiveClock] = useState<string>(() =>
+    new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  );
+  const [liveDate, setLiveDate] = useState<string>(() =>
+    new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const tick = () => {
+      const now = new Date();
+      setLiveClock(now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+      setLiveDate(now.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }));
+    };
+    tick();
+    const t = setInterval(tick, 15000);
+    return () => clearInterval(t);
+  }, [isOpen]);
+
   // Derived display flags and store branding metadata for standalone vs overlay rendering
   const isStandalone = !isAuthenticated || mode === 'LOGIN';
   const isLockScreen = mode === 'LOCK' && !overrideLockScreen;
@@ -285,16 +305,30 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
     <div 
       className={
         isStandalone 
-          ? "min-h-screen w-full bg-slate-950 flex flex-col items-center justify-center p-4 selection:bg-emerald-500 selection:text-white relative overflow-hidden"
-          : "fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 min-h-screen selection:bg-emerald-500 selection:text-white"
+          ? "min-h-screen w-full bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/90 flex flex-col items-center justify-center p-4 sm:p-6 selection:bg-emerald-500 selection:text-white relative overflow-y-auto"
+          : "fixed inset-0 z-50 overflow-y-auto bg-slate-950/80 backdrop-blur-xl flex flex-col items-center justify-center p-4 sm:p-6 min-h-screen selection:bg-emerald-500 selection:text-white"
       }
     >
-      {/* Ambient background glow for deep emerald theme */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[400px] bg-emerald-600/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-10 right-10 w-[350px] h-[350px] bg-blue-600/5 rounded-full blur-3xl pointer-events-none" />
+      {/* Subtle architectural grid & ambient glow backdrop */}
+      <div className="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,0.04)_1px,transparent_1px)] [background-size:24px_24px] pointer-events-none" />
+      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[640px] h-[420px] bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute bottom-8 right-8 w-[380px] h-[380px] bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
-      {/* Main Glassmorphic Modal / Card */}
-      <div className={`w-full max-w-[460px] bg-slate-900/90 border border-slate-800/90 rounded-3xl shadow-2xl shadow-emerald-950/40 p-6 sm:p-8 text-center relative z-10 ${shake ? 'animate-shake' : ''}`}>
+      {/* Sleek Live Clock & Store Status Pill above Lockscreen / Login Card */}
+      <div className="relative z-10 mb-4 flex flex-col items-center text-center select-none">
+        <div className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-white/95 drop-shadow-xs">
+          {liveClock}
+        </div>
+        <div className="mt-1 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[11px] font-medium text-slate-300 backdrop-blur-md">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          <span>{liveDate}</span>
+          <span className="text-slate-500">•</span>
+          <span className="text-emerald-300 font-semibold truncate max-w-[180px]">{storeName}</span>
+        </div>
+      </div>
+
+      {/* Main Sleek Glassmorphic Modal / Card */}
+      <div className={`w-full max-w-[440px] sm:max-w-[470px] bg-slate-900/80 backdrop-blur-2xl border border-white/10 ring-1 ring-white/5 rounded-[2rem] shadow-2xl shadow-black/50 p-6 sm:p-8 text-center relative z-10 transition-all ${shake ? 'animate-shake' : ''}`}>
         
         {/* Dismiss button if already authenticated and merely switching / unlocking */}
         {isAuthenticated && onClose && mode !== 'LOCK' && (
@@ -376,7 +410,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
             </div>
 
             {/* Touchscreen Numpad */}
-            <div className="grid grid-cols-3 gap-2.5 max-w-[280px] mx-auto mt-2">
+            <div className="grid grid-cols-3 gap-3 max-w-[292px] mx-auto mt-3">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'CLEAR', '0', 'BACK'].map((btn) => {
                 if (btn === 'CLEAR') {
                   return (
@@ -385,7 +419,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
                       type="button"
                       disabled={lockoutSeconds > 0 || isLoading}
                       onClick={() => handleNumpadPress('CLEAR')}
-                      className="h-13 rounded-2xl bg-slate-800/60 hover:bg-slate-700/80 border border-slate-700/60 text-slate-300 font-bold text-xs uppercase tracking-wider transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
+                      className="h-14 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 font-bold text-xs uppercase tracking-wider transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
                     >
                       Clear
                     </button>
@@ -398,7 +432,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
                       type="button"
                       disabled={lockoutSeconds > 0 || isLoading}
                       onClick={() => handleNumpadPress('BACK')}
-                      className="h-13 rounded-2xl bg-slate-800/60 hover:bg-slate-700/80 border border-slate-700/60 text-slate-300 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
+                      className="h-14 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
                       title="Backspace"
                     >
                       <Delete className="w-5 h-5" />
@@ -411,7 +445,7 @@ export const LoginAuthModal: React.FC<LoginAuthModalProps> = ({
                     type="button"
                     disabled={lockoutSeconds > 0 || isLoading}
                     onClick={() => handleNumpadPress(btn)}
-                    className="h-13 rounded-2xl bg-slate-800/90 hover:bg-emerald-600 hover:text-white border border-slate-700/70 text-white font-extrabold text-xl shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
+                    className="h-14 rounded-2xl bg-slate-800/80 hover:bg-emerald-500 hover:border-emerald-400 hover:shadow-lg hover:shadow-emerald-500/25 border border-white/10 text-white font-extrabold text-xl shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
                   >
                     {btn}
                   </button>

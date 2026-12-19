@@ -322,3 +322,60 @@
   background: rgba(148, 163, 184, 0.5);
 }
 
+/* =========================================================================
+   SLEEK MODERN POS UI/UX POLISH (v3.7.0) — Visual Comfort & Responsiveness
+   ========================================================================= */
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: #f4f7fb;
+    color: #0f172a;
+  }
+
+  /* Keep currency and quantity columns perfectly aligned vertically */
+  .font-mono,
+  table td,
+  table th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Crisp, comfortable keyboard focus indicators across buttons, inputs, and selects */
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(16, 185, 129, 0.55);
+    outline-offset: 2px;
+  }
+}
+
+/* Smooth modern scrollbars across tables, modals, and main workspace */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+/* Smooth touch momentum scrolling on responsive data tables */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+

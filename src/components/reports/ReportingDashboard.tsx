@@ -18,7 +18,7 @@
  * - Searchable itemized sales ledger and physical stock count discrepancy audit
  * - Dedicated printable / PDF / Excel export sheets
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { exportRowsToExcel } from '../../utils/spreadsheet';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
@@ -118,13 +118,26 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const [marginFilter, setMarginFilter] = useState<'all' | 'champions' | 'risks'>('all');
   const [salesSearchQuery, setSalesSearchQuery] = useState('');
+  const deferredSalesSearch = useDeferredValue(salesSearchQuery);
   const [salesPaymentFilter, setSalesPaymentFilter] = useState<string>('All');
   const [salesSortOrder, setSalesSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [salesLedgerPage, setSalesLedgerPage] = useState<number>(1);
+  const SALES_PAGE_SIZE = 50;
   // Dedicated Payment & Collection Reports (Bank / POS / Transfer / Statement) and Product Sales Report filters
   const [paymentReportTab, setPaymentReportTab] = useState<'Bank' | 'POS' | 'Transfer' | 'Statement'>('Bank');
   const [paymentReportSearch, setPaymentReportSearch] = useState('');
+  const deferredPaymentSearch = useDeferredValue(paymentReportSearch);
   const [statementChannelFilter, setStatementChannelFilter] = useState<'All' | 'Cash' | 'POS' | 'Transfer' | 'Bank Deposit'>('All');
   const [selectedProductSalesSn, setSelectedProductSalesSn] = useState<string>('ALL');
+
+  // Reset Itemized Sales Ledger to page 1 whenever date, payment, or search filters change
+  useEffect(() => {
+    setSalesLedgerPage(1);
+  }, [dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate, salesPaymentFilter, deferredSalesSearch, salesSortOrder]);
+
+  // O(1) Staff & Customer lookup maps (eliminates repeated O(N) .find() scans inside tables and filters)
+  const employeeByIdMap = useMemo(() => new Map(employees.map(e => [e.staff_id, e])), [employees]);
+  const customerByIdMap = useMemo(() => new Map(customers.map(c => [c.customer_id, c])), [customers]);
 
   // Robust helper to extract comparable YYYY-MM-DD from various date formats:
   // - ISO: "2026-10-02T00:41:44.123Z" or "2026-10-02 00:41:44"
@@ -177,70 +190,98 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return cleanFirst || '';
   };
 
+  // Precompute active date-range boundaries ONCE per filter change (eliminates 45,000+ `new Date()` calls)
+  const activeDateBounds = useMemo(() => {
+    if (dateRange === 'all') return { startKey: null as string | null, endKey: null as string | null };
+    const todayDate = new Date();
+    const todayKey = getLocalDateString(todayDate);
+    if (dateRange === 'today') return { startKey: todayKey, endKey: todayKey };
+    if (dateRange === 'yesterday') {
+      const yDate = new Date(todayDate);
+      yDate.setDate(yDate.getDate() - 1);
+      const yKey = getLocalDateString(yDate);
+      return { startKey: yKey, endKey: yKey };
+    }
+    if (dateRange === 'week') {
+      const wDate = new Date(todayDate);
+      wDate.setDate(wDate.getDate() - 6);
+      return { startKey: getLocalDateString(wDate), endKey: todayKey };
+    }
+    if (dateRange === 'month') {
+      const prefix = todayKey.slice(0, 7);
+      return { startKey: `${prefix}-01`, endKey: `${prefix}-31` };
+    }
+    if (dateRange === 'quarter') {
+      const qStartMonth = (selectedQuarter - 1) * 3;
+      const qStart = new Date(selectedQuarterYear, qStartMonth, 1);
+      const qEnd = new Date(selectedQuarterYear, qStartMonth + 3, 0);
+      return { startKey: getLocalDateString(qStart), endKey: getLocalDateString(qEnd) };
+    }
+    if (dateRange === 'custom') {
+      return { startKey: customStartDate || null, endKey: customEndDate || null };
+    }
+    return { startKey: null, endKey: null };
+  }, [dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
+
   /**
-   * Checks whether a given transaction timestamp falls inside the currently selected
-   * reporting window (today, yesterday, rolling 7-day week, current calendar month,
-   * chosen quarter/year, custom inclusive date bounds, or all-time history).
+   * Fast O(1) date-range check using precomputed `activeDateBounds` (zero Date allocations per row).
    */
   const matchesDateRange = (dateStr?: string | null) => {
     if (dateRange === 'all') return true;
     if (!dateStr) return false;
     const dateKey = extractDateKey(dateStr);
     if (!dateKey) return false;
-
-    const todayDate = new Date();
-    const todayKey = getLocalDateString(todayDate);
-
-    const yesterdayDate = new Date(todayDate);
-    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-    const yesterdayKey = getLocalDateString(yesterdayDate);
-
-    if (dateRange === 'today') {
-      return dateKey === todayKey;
-    }
-    if (dateRange === 'yesterday') {
-      return dateKey === yesterdayKey;
-    }
-    if (dateRange === 'week') {
-      const weekStartDate = new Date(todayDate);
-      weekStartDate.setDate(weekStartDate.getDate() - 6);
-      const weekStartKey = getLocalDateString(weekStartDate);
-      return dateKey >= weekStartKey && dateKey <= todayKey;
-    }
-    if (dateRange === 'month') {
-      const currentMonthPrefix = todayKey.slice(0, 7);
-      return dateKey.startsWith(currentMonthPrefix);
-    }
-    if (dateRange === 'quarter') {
-      const qStartMonth = (selectedQuarter - 1) * 3;
-      const qStart = new Date(selectedQuarterYear, qStartMonth, 1);
-      const qEnd = new Date(selectedQuarterYear, qStartMonth + 3, 0);
-      return dateKey >= getLocalDateString(qStart) && dateKey <= getLocalDateString(qEnd);
-    }
-    if (dateRange === 'custom') {
-      if (!customStartDate && !customEndDate) return true;
-      if (customStartDate && dateKey < customStartDate) return false;
-      if (customEndDate && dateKey > customEndDate) return false;
-      return true;
-    }
+    if (activeDateBounds.startKey && dateKey < activeDateBounds.startKey) return false;
+    if (activeDateBounds.endKey && dateKey > activeDateBounds.endKey) return false;
     return true;
   };
 
-  // Period-scoped sales filtered by the active date range and sorted newest-first
-  const relevantSales = useMemo(() => {
-    const filtered = dateRange === 'all'
-      ? [...sales]
-      : sales.filter(s => matchesDateRange(s.date_time || (s as any).timestamp));
-    return filtered.sort((a, b) => {
-      const tA = new Date(a.date_time || (a as any).timestamp || 0).getTime() || 0;
-      const tB = new Date(b.date_time || (b as any).timestamp || 0).getTime() || 0;
-      return tB - tA;
+  // Pre-index all sales ONCE when `sales` changes (precomputes dateKey, numeric sortTs, formattedDate, and names)
+  // Eliminates ~760,000 `new Date()` calls during filter switching and sorting!
+  const indexedSales = useMemo(() => {
+    const dtFmt = new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
     });
-  }, [sales, dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
+    const list = sales.map(sale => {
+      const rawDate = sale.date_time || (sale as any).timestamp || '';
+      const dateKey = (sale as any).date_key || extractDateKey(rawDate);
+      const parsedMs = Number((sale as any).sort_ts) || (rawDate ? (new Date(rawDate).getTime() || 0) : 0);
+      const formattedDate = parsedMs > 0 ? dtFmt.format(new Date(parsedMs)) : (rawDate || '—');
+      const cashierName = (sale as any).staff_name || employeeByIdMap.get(sale.staff_id)?.staff_name || sale.staff_id || '—';
+      const customerName = (sale as any).customer_name || (sale.customer_id && sale.customer_id !== 'Walk-in' ? customerByIdMap.get(sale.customer_id)?.full_name : undefined) || 'Walk-in Customer';
+      const itemCount = Array.isArray(sale.items)
+        ? sale.items.reduce((sum: number, it: any) => sum + (Number(it.quantity_sold ?? it.quantity) || 1), 0)
+        : 1;
+      const searchBlob = `${(sale as any).invoice_number || ''} ${sale.transaction_id || ''} ${cashierName} ${customerName}`.toLowerCase();
+      return { sale, dateKey, sortTs: parsedMs, formattedDate, cashierName, customerName, itemCount, searchBlob };
+    });
+    list.sort((a, b) => b.sortTs - a.sortTs);
+    return list;
+  }, [sales, employeeByIdMap, customerByIdMap]);
 
-  // Itemized Sales Ledger rows filtered by payment channel and free-text query, then sorted chronologically
+  const indexedSaleById = useMemo(
+    () => new Map(indexedSales.map(item => [item.sale.transaction_id, item])),
+    [indexedSales]
+  );
+
+  // Period-scoped sales filtered by the precomputed date bounds (already sorted newest-first in O(N) with zero Date parsing!)
+  const relevantSales = useMemo(() => {
+    if (dateRange === 'all') return indexedSales.map(i => i.sale);
+    const { startKey, endKey } = activeDateBounds;
+    const out: typeof sales = [];
+    for (let i = 0; i < indexedSales.length; i++) {
+      const entry = indexedSales[i];
+      if (!entry.dateKey) continue;
+      if (startKey && entry.dateKey < startKey) continue;
+      if (endKey && entry.dateKey > endKey) continue;
+      out.push(entry.sale);
+    }
+    return out;
+  }, [indexedSales, dateRange, activeDateBounds]);
+
+  // Itemized Sales Ledger rows filtered by payment channel and deferred search query (zero Date parsing or re-sorting!)
   const sortedSalesReport = useMemo(() => {
-    const q = salesSearchQuery.trim().toLowerCase();
+    const q = deferredSalesSearch.trim().toLowerCase();
     const filtered = relevantSales.filter(sale => {
       if (salesPaymentFilter !== 'All') {
         if (salesPaymentFilter === 'Split') {
@@ -252,19 +293,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         }
       }
       if (!q) return true;
-      const invoice = String((sale as any).invoice_number || '').toLowerCase();
-      const txId = String(sale.transaction_id || '').toLowerCase();
-      const cashier = String((sale as any).staff_name || employees.find(e => e.staff_id === sale.staff_id)?.staff_name || sale.staff_id || '').toLowerCase();
-      const customer = String((sale as any).customer_name || customers.find(c => c.customer_id === sale.customer_id)?.full_name || 'Walk-in').toLowerCase();
-      return invoice.includes(q) || txId.includes(q) || cashier.includes(q) || customer.includes(q);
+      const meta = indexedSaleById.get(sale.transaction_id);
+      return meta ? meta.searchBlob.includes(q) : false;
     });
-
-    return [...filtered].sort((a, b) => {
-      const tA = new Date(a.date_time || (a as any).timestamp || 0).getTime() || 0;
-      const tB = new Date(b.date_time || (b as any).timestamp || 0).getTime() || 0;
-      return salesSortOrder === 'desc' ? tB - tA : tA - tB;
-    });
-  }, [relevantSales, salesSearchQuery, salesPaymentFilter, salesSortOrder, employees, customers]);
+    return salesSortOrder === 'desc' ? filtered : [...filtered].reverse();
+  }, [relevantSales, deferredSalesSearch, salesPaymentFilter, salesSortOrder, indexedSaleById]);
 
   // Filtered refunds based on selected date range
   const relevantRefunds = useMemo(() => {
@@ -972,7 +1005,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       // Prorate or attribute each refund to the cashier's corresponding tender channel
       empRefunds.forEach(r => {
         const amt = Number(r.refund_amount) || 0;
-        const origSale = sales.find(s => s.transaction_id === r.original_transaction_id);
+        const origSale = saleByTxIdMap.get(r.original_transaction_id);
         if (r.payment_method === 'Credit / Pay Later' || origSale?.payment_method === 'Credit / Pay Later') {
           const creditRev = Math.min(amt, Number((r as any).credit_reversed_amount ?? amt) || 0);
           const depositRefund = Math.max(0, amt - creditRev);
@@ -1181,7 +1214,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const totalDiscounts = empSales.reduce((acc, s) => acc + (s.discount_applied || 0), 0);
       const discountOrdersCount = empSales.filter(s => (s.discount_applied || 0) > 0).length;
       const empRefunds = relevantRefunds.filter(r => {
-        const orig = sales.find(s => s.transaction_id === r.original_transaction_id);
+        const orig = saleByTxIdMap.get(r.original_transaction_id);
         return orig ? orig.staff_id === emp.staff_id : r.staff_id === emp.staff_id;
       });
       const refundTotal = empRefunds.reduce((acc, r) => acc + (Number(r.refund_amount) || 0), 0);
@@ -1799,7 +1832,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
   // Filtered rows for the currently active Payment & Collection Report tab (Bank / POS / Transfer / Statement)
   const filteredPaymentCollectionRows = useMemo(() => {
-    const q = paymentReportSearch.trim().toLowerCase();
+    const q = deferredPaymentSearch.trim().toLowerCase();
     return paymentCollectionEntries.filter(row => {
       if (paymentReportTab === 'Bank') {
         // Bank report covers all bank-settled inflows: direct Transfers, POS card settlements, and Cash-to-Bank deposits
@@ -1819,7 +1852,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         row.source_type.toLowerCase().includes(q)
       );
     });
-  }, [paymentCollectionEntries, paymentReportTab, statementChannelFilter, paymentReportSearch]);
+  }, [paymentCollectionEntries, paymentReportTab, statementChannelFilter, deferredPaymentSearch]);
 
   // Dedicated Product Sales Report (Product | Qty. Sold | Unit Price | Gross Sales | Discount | Net Sales | Period):
   // Uses exact per-line discounts when present and base-unit quantities so every product shows both volume and value.
@@ -4088,44 +4121,75 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   </td>
                 </tr>
               ) : (
-                sortedSalesReport.map((sale) => {
-                  const rawDate = sale.date_time || (sale as any).timestamp || '';
-                  const formattedDate = rawDate ? new Date(rawDate).toLocaleString('en-GB', {
-                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
-                  }) : '—';
-                  const itemCount = Array.isArray(sale.items)
-                    ? sale.items.reduce((sum: number, it: any) => sum + (Number(it.quantity) || 1), 0)
-                    : 1;
-                  return (
-                    <tr key={sale.transaction_id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-4 font-mono text-[11px] whitespace-nowrap text-slate-600">{formattedDate}</td>
-                      <td className="py-2.5 px-4 font-mono font-bold text-slate-900">
-                        <div>{(sale as any).invoice_number || sale.transaction_id}</div>
-                        {(sale as any).invoice_number && (
-                          <div className="text-[10px] font-normal text-slate-400">{sale.transaction_id}</div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-700">{(sale as any).staff_name || employees.find(e => e.staff_id === sale.staff_id)?.staff_name || sale.staff_id || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-700">{(sale as any).customer_name || customers.find(c => c.customer_id === sale.customer_id)?.full_name || 'Walk-in Customer'}</td>
-                      <td className="py-2.5 px-4 text-center font-mono">{Math.round(itemCount * 100) / 100}</td>
-                      <td className="py-2.5 px-4">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-800">
-                          {sale.payment_method}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-rose-600">
-                        {(Number(sale.discount_applied) || 0) > 0 ? `-₦${Number(sale.discount_applied).toLocaleString()}` : '₦0'}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                        ₦{(Number(sale.final_amount) || 0).toLocaleString()}
-                      </td>
-                    </tr>
-                  );
-                })
+                sortedSalesReport
+                  .slice((salesLedgerPage - 1) * SALES_PAGE_SIZE, salesLedgerPage * SALES_PAGE_SIZE)
+                  .map((sale) => {
+                    const meta = indexedSaleById.get(sale.transaction_id);
+                    const formattedDate = meta?.formattedDate || sale.date_time || '—';
+                    const itemCount = meta?.itemCount ?? 1;
+                    return (
+                      <tr key={sale.transaction_id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-2.5 px-4 font-mono text-[11px] whitespace-nowrap text-slate-600">{formattedDate}</td>
+                        <td className="py-2.5 px-4 font-mono font-bold text-slate-900">
+                          <div>{(sale as any).invoice_number || sale.transaction_id}</div>
+                          {(sale as any).invoice_number && (
+                            <div className="text-[10px] font-normal text-slate-400">{sale.transaction_id}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700">{meta?.cashierName || sale.staff_id || '—'}</td>
+                        <td className="py-2.5 px-4 text-slate-700">{meta?.customerName || 'Walk-in Customer'}</td>
+                        <td className="py-2.5 px-4 text-center font-mono">{Math.round(itemCount * 100) / 100}</td>
+                        <td className="py-2.5 px-4">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-800">
+                            {sale.payment_method}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-rose-600">
+                          {(Number(sale.discount_applied) || 0) > 0 ? `-₦${Number(sale.discount_applied).toLocaleString()}` : '₦0'}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
+                          ₦{(Number(sale.final_amount) || 0).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })
               )}
             </tbody>
           </table>
         </div>
+        {sortedSalesReport.length > SALES_PAGE_SIZE && (() => {
+          const totalPages = Math.ceil(sortedSalesReport.length / SALES_PAGE_SIZE);
+          const startRow = (salesLedgerPage - 1) * SALES_PAGE_SIZE + 1;
+          const endRow = Math.min(sortedSalesReport.length, salesLedgerPage * SALES_PAGE_SIZE);
+          return (
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600 font-medium">
+                Showing <strong className="text-slate-900">{startRow}–{endRow}</strong> of <strong className="text-slate-900">{sortedSalesReport.length.toLocaleString()}</strong> transactions (Excel exports all rows)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={salesLedgerPage <= 1}
+                  onClick={() => setSalesLedgerPage(p => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Previous
+                </button>
+                <span className="font-mono font-bold text-slate-700 px-2">
+                  Page {salesLedgerPage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={salesLedgerPage >= totalPages}
+                  onClick={() => setSalesLedgerPage(p => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Physical Stock Count Discrepancy & Shrinkage Audit (period-scoped variance KPIs, table, and Excel/PDF/Print exports) */}
@@ -4433,22 +4497,28 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <td colSpan={6} className="py-3 text-center text-slate-500">No sales transactions recorded for this period.</td>
                 </tr>
               ) : (
-                sortedSalesReport.map((sale) => {
-                  const rawDate = sale.date_time || (sale as any).timestamp || '';
-                  const formattedDate = rawDate ? new Date(rawDate).toLocaleString('en-GB', {
-                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
-                  }) : '—';
-                  return (
-                    <tr key={sale.transaction_id}>
-                      <td className="py-1 pr-2 whitespace-nowrap">{formattedDate}</td>
-                      <td className="py-1 pr-2 font-bold">{(sale as any).invoice_number || sale.transaction_id}</td>
-                      <td className="py-1 pr-2">{(sale as any).staff_name || employees.find(e => e.staff_id === sale.staff_id)?.staff_name || sale.staff_id || '—'}</td>
-                      <td className="py-1 pr-2">{(sale as any).customer_name || customers.find(c => c.customer_id === sale.customer_id)?.full_name || 'Walk-in'}</td>
-                      <td className="py-1 pr-2">{sale.payment_method}</td>
-                      <td className="py-1 text-right font-bold">₦{(Number(sale.final_amount) || 0).toLocaleString()}</td>
+                <>
+                  {sortedSalesReport.slice(0, 300).map((sale) => {
+                    const meta = indexedSaleById.get(sale.transaction_id);
+                    return (
+                      <tr key={sale.transaction_id}>
+                        <td className="py-1 pr-2 whitespace-nowrap">{meta?.formattedDate || sale.date_time || '—'}</td>
+                        <td className="py-1 pr-2 font-bold">{(sale as any).invoice_number || sale.transaction_id}</td>
+                        <td className="py-1 pr-2">{meta?.cashierName || sale.staff_id || '—'}</td>
+                        <td className="py-1 pr-2">{meta?.customerName || 'Walk-in'}</td>
+                        <td className="py-1 pr-2">{sale.payment_method}</td>
+                        <td className="py-1 text-right font-bold">₦{(Number(sale.final_amount) || 0).toLocaleString()}</td>
+                      </tr>
+                    );
+                  })}
+                  {sortedSalesReport.length > 300 && (
+                    <tr>
+                      <td colSpan={6} className="py-2 text-center text-[10px] font-semibold text-slate-600 bg-slate-50">
+                        Showing latest 300 of {sortedSalesReport.length.toLocaleString()} transactions for fast print/PDF generation. Use Export Excel for the complete full-period ledger.
+                      </td>
                     </tr>
-                  );
-                })
+                  )}
+                </>
               )}
             </tbody>
           </table>

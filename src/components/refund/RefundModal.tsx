@@ -57,6 +57,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
 
   // Transaction selection, per-SKU return quantities, return reason, and inline manager PIN override state
   const [selectedTxId, setSelectedTxId] = useState<string>(initialTransaction?.transaction_id || '');
+  const [txSearch, setTxSearch] = useState<string>('');
   const [itemRefundQuantities, setItemRefundQuantities] = useState<Record<string, number>>({});
   const [reason, setReason] = useState<string>('Customer Changed Mind');
   const [customReasonNote, setCustomReasonNote] = useState<string>('');
@@ -402,22 +403,44 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
             </div>
           )}
 
-          {/* Transaction Selection Bar */}
-          <div>
-            <label className="block font-bold text-slate-800 mb-1.5 uppercase text-[10px] tracking-wider">
+          {/* Transaction Selection Bar (searchable + capped to 100 options so large sales logs open instantly) */}
+          <div className="space-y-2">
+            <label className="block font-bold text-slate-800 uppercase text-[10px] tracking-wider">
               Select Sale Transaction to Refund *
             </label>
+            <input
+              type="text"
+              value={txSearch}
+              onChange={(e) => setTxSearch(e.target.value)}
+              placeholder="Filter by TXN ID, invoice, amount, or date (showing latest 100 by default)..."
+              className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-rose-500 focus:outline-hidden"
+            />
             <select
               value={selectedTxId}
               onChange={(e) => setSelectedTxId(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-900 text-xs font-semibold focus:ring-2 focus:ring-rose-500 focus:outline-hidden"
             >
               <option value="">-- Choose Transaction to Refund --</option>
-              {sales.map(s => (
-                <option key={s.transaction_id} value={s.transaction_id}>
-                  {s.transaction_id} • ₦{s.final_amount.toLocaleString()} ({s.payment_method}) • {s.date_time} {s.status === 'REFUNDED' ? '[ALREADY REFUNDED]' : s.status === 'PARTIALLY_REFUNDED' ? '[PARTIAL REFUND]' : ''}
-                </option>
-              ))}
+              {(() => {
+                const q = txSearch.trim().toLowerCase();
+                const matched = q
+                  ? sales.filter(s =>
+                      String(s.transaction_id || '').toLowerCase().includes(q) ||
+                      String((s as any).invoice_number || '').toLowerCase().includes(q) ||
+                      String(s.date_time || '').toLowerCase().includes(q) ||
+                      String(s.final_amount || '').includes(q)
+                    ).slice(0, 100)
+                  : sales.slice(0, 100);
+                if (selectedTxId && !matched.some(s => s.transaction_id === selectedTxId)) {
+                  const found = sales.find(s => s.transaction_id === selectedTxId);
+                  if (found) matched.unshift(found);
+                }
+                return matched.map(s => (
+                  <option key={s.transaction_id} value={s.transaction_id}>
+                    {s.transaction_id} • ₦{s.final_amount.toLocaleString()} ({s.payment_method}) • {s.date_time} {s.status === 'REFUNDED' ? '[ALREADY REFUNDED]' : s.status === 'PARTIALLY_REFUNDED' ? '[PARTIAL REFUND]' : ''}
+                  </option>
+                ));
+              })()}
             </select>
           </div>
 
