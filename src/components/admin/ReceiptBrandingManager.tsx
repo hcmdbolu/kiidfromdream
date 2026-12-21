@@ -9,6 +9,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { ReceiptBrandingConfig } from '../../types';
+import {
+  COUNTRY_PRESETS,
+  CURRENCY_PRESETS,
+  getCountryPreset,
+  getCurrencyPreset,
+} from '../../utils/currency';
 import { 
   Printer, 
   Upload, 
@@ -26,9 +32,11 @@ import {
   Mail,
   Receipt,
   Eye,
-  Info
+  Info,
+  Globe
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /**
  * Two-column settings view pairing receipt branding form controls on the left
  * with an interactive live thermal receipt mockup on the right.
@@ -288,6 +296,87 @@ export const ReceiptBrandingManager: React.FC = () => {
         
         {/* Left Column: Form Controls (7 Columns) */}
         <form onSubmit={handleSave} className="lg:col-span-7 space-y-5">
+
+          {/* Section 0: Country & Currency Settings (Global Support) */}
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2">
+                <Globe className="w-4 h-4 text-emerald-600" />
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
+                  Country &amp; Currency Settings
+                </h2>
+              </div>
+              <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                {form.currency_code || 'NGN'} ({(form.currency_symbol || `${getCurrencySymbol()}`).trim()})
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Operating Country
+                </label>
+                <select
+                  value={form.country_code || 'NG'}
+                  onChange={e => {
+                    const country = getCountryPreset(e.target.value);
+                    const defCurrency = getCurrencyPreset(country.defaultCurrencyCode);
+                    setForm({
+                      ...form,
+                      country_code: country.code,
+                      country_name: country.name,
+                      currency_code: defCurrency.code,
+                      currency_symbol: defCurrency.symbol,
+                      currency_locale: defCurrency.locale,
+                      currency_decimals: defCurrency.decimals,
+                      setup_completed: true,
+                    });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                >
+                  {COUNTRY_PRESETS.map(c => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.defaultCurrencyCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Display Currency
+                </label>
+                <select
+                  value={form.currency_code || 'NGN'}
+                  onChange={e => {
+                    const cur = getCurrencyPreset(e.target.value);
+                    setForm({
+                      ...form,
+                      currency_code: cur.code,
+                      currency_symbol: cur.symbol,
+                      currency_locale: cur.locale,
+                      currency_decimals: cur.decimals,
+                      setup_completed: true,
+                    });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                >
+                  {CURRENCY_PRESETS.map(cur => (
+                    <option key={cur.code} value={cur.code}>
+                      {cur.code} ({cur.symbol.trim()}) — {cur.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+              <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Display-Only Policy:</strong> Changing the currency updates symbols and number formatting across all screens, receipts, and reports immediately. Historical transaction amounts are <strong>never</strong> silently converted.
+              </span>
+            </div>
+          </div>
           
           {/* Section 1: Business Header & Contact */}
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80 space-y-4">
@@ -760,11 +849,11 @@ export const ReceiptBrandingManager: React.FC = () => {
                         <span className="w-[52%] truncate font-bold text-slate-950">{item.name}</span>
                         <span className="w-[20%] text-center font-semibold text-slate-700">{item.qty}</span>
                         <span className="w-[28%] text-right font-black font-mono text-slate-950">
-                          ₦{item.total.toLocaleString()}
+                          {getCurrencySymbol()}{item.total.toLocaleString()}
                         </span>
                       </div>
                       <div className="text-[8.5px] text-slate-500 pl-0.5">
-                        {item.sn} • ₦{item.unitPrice.toLocaleString()}
+                        {item.sn} • {getCurrencySymbol()}{item.unitPrice.toLocaleString()}
                       </div>
                     </div>
                   ))}
@@ -775,27 +864,27 @@ export const ReceiptBrandingManager: React.FC = () => {
               <div className="space-y-1 text-[10px] py-1.5 border-b border-dashed border-slate-300">
                 <div className="flex justify-between text-slate-700">
                   <span>Subtotal:</span>
-                  <span className="font-bold font-mono text-slate-900">₦{sampleSubtotal.toLocaleString()}</span>
+                  <span className="font-bold font-mono text-slate-900">{getCurrencySymbol()}{sampleSubtotal.toLocaleString()}</span>
                 </div>
 
                 <div className="flex justify-between text-emerald-700 font-bold">
                   <span>VIP Customer Discount:</span>
-                  <span className="font-mono">-₦{sampleDiscount.toLocaleString()}</span>
+                  <span className="font-mono">-{getCurrencySymbol()}{sampleDiscount.toLocaleString()}</span>
                 </div>
 
                 <div className="flex justify-between text-[12.5px] font-black text-slate-950 pt-1 border-t border-slate-300">
                   <span>TOTAL PAID:</span>
-                  <span className="font-mono">₦{sampleTotal.toLocaleString()}</span>
+                  <span className="font-mono">{getCurrencySymbol()}{sampleTotal.toLocaleString()}</span>
                 </div>
 
                 <div className="bg-slate-50 p-1.5 rounded text-[9px] space-y-0.5 mt-1 border border-slate-200">
                   <div className="flex justify-between text-slate-700">
                     <span>• Cash Payment:</span>
-                    <span className="font-bold font-mono">₦15,000</span>
+                    <span className="font-bold font-mono">{getCurrencySymbol()}15,000</span>
                   </div>
                   <div className="flex justify-between text-slate-700">
                     <span>• POS Split (Moniepoint):</span>
-                    <span className="font-bold font-mono">₦13,000</span>
+                    <span className="font-bold font-mono">{getCurrencySymbol()}13,000</span>
                   </div>
                 </div>
               </div>

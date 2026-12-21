@@ -27,6 +27,7 @@ import {
 } from '../../utils/customerLedger';
 import { PinAuthModal } from '../security/PinAuthModal';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props for the CustomerBalanceAuditModal reconciliation workflow. */
 interface CustomerBalanceAuditModalProps {
   isOpen: boolean;
@@ -199,8 +200,8 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
           type: 'success',
           text:
             mode === 'SYNC_TO_LEDGER'
-              ? `${audit.customer.full_name}'s balance was synced to ₦${target_balance.toLocaleString()} and logged in the Audit Trail.`
-              : `Posted audited adjustment (₦${adjustment_amount.toLocaleString()}) for ${audit.customer.full_name}. Statement and balance now match at ₦${target_balance.toLocaleString()}.`,
+              ? `${audit.customer.full_name}'s balance was synced to ${getCurrencySymbol()}${target_balance.toLocaleString()} and logged in the Audit Trail.`
+              : `Posted audited adjustment (${getCurrencySymbol()}${adjustment_amount.toLocaleString()}) for ${audit.customer.full_name}. Statement and balance now match at ${getCurrencySymbol()}${target_balance.toLocaleString()}.`,
         });
       }
     } finally {
@@ -280,7 +281,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
             <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
               <span className="text-[10px] uppercase font-bold text-amber-800 block">Total Variance</span>
               <span className="text-lg font-black text-amber-900 font-mono">
-                ₦{totalAbsVariance.toLocaleString()}
+                {getCurrencySymbol()}{totalAbsVariance.toLocaleString()}
               </span>
             </div>
           </div>
@@ -385,8 +386,8 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                         {audit.hasDiscrepancy ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
                             {audit.gap > 0
-                              ? `Stored Balance +₦${absGap.toLocaleString()} Higher`
-                              : `Ledger Balance +₦${absGap.toLocaleString()} Higher`}
+                              ? `Stored Balance +${getCurrencySymbol()}${absGap.toLocaleString()} Higher`
+                              : `Ledger Balance +${getCurrencySymbol()}${absGap.toLocaleString()} Higher`}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
@@ -401,15 +402,15 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                       </div>
                       <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono">
                         <span>
-                          Stored Balance: <strong className="text-slate-900">₦{audit.storedBalance.toLocaleString()}</strong>
+                          Stored Balance: <strong className="text-slate-900">{getCurrencySymbol()}{audit.storedBalance.toLocaleString()}</strong>
                         </span>
                         <span>
-                          Receipt Ledger: <strong className="text-blue-800">₦{audit.ledgerBalance.toLocaleString()}</strong>
+                          Receipt Ledger: <strong className="text-blue-800">{getCurrencySymbol()}{audit.ledgerBalance.toLocaleString()}</strong>
                         </span>
                         <span>
                           Difference:{' '}
                           <strong className={audit.hasDiscrepancy ? 'text-rose-700' : 'text-emerald-700'}>
-                            {audit.gap > 0 ? '+' : ''}₦{audit.gap.toLocaleString()}
+                            {audit.gap > 0 ? '+' : ''}{getCurrencySymbol()}{audit.gap.toLocaleString()}
                           </strong>
                         </span>
                       </div>
@@ -453,7 +454,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                         {audit.jumps.length === 0 ? (
                           <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-600">
                             {audit.hasDiscrepancy
-                              ? `No jump detected inside repayment receipts. The ${audit.gap > 0 ? '+' : ''}₦${audit.gap.toLocaleString()} gap likely comes from an opening/migrated balance or a balance edit prior to recorded repayments.`
+                              ? `No jump detected inside repayment receipts. The ${audit.gap > 0 ? '+' : ''}${getCurrencySymbol()}${audit.gap.toLocaleString()} gap likely comes from an opening/migrated balance or a balance edit prior to recorded repayments.`
                               : 'All repayment receipt chains (previous balance → remaining balance) match recorded sales cleanly.'}
                           </div>
                         ) : (
@@ -468,7 +469,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                                     Window: {j.fromDate} → {j.toDate}
                                   </span>
                                   <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono font-bold text-[11px]">
-                                    Jump: {j.delta > 0 ? '+' : ''}₦{j.delta.toLocaleString()}
+                                    Jump: {j.delta > 0 ? '+' : ''}{getCurrencySymbol()}{j.delta.toLocaleString()}
                                   </span>
                                 </div>
                                 <p className="text-slate-700 leading-relaxed">{j.explanation}</p>
@@ -478,13 +479,13 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                                       <strong>Receipt:</strong> {j.suspectReceipt.repayment_id}
                                     </span>
                                     <span>
-                                      <strong>Amount:</strong> ₦{j.suspectReceipt.amount_paid.toLocaleString()}
+                                      <strong>Amount:</strong> {getCurrencySymbol()}{j.suspectReceipt.amount_paid.toLocaleString()}
                                     </span>
                                     <span>
                                       <strong>Channel:</strong> {j.suspectReceipt.channel_details}
                                     </span>
                                     <span>
-                                      <strong>Saved Balance:</strong> ₦{j.suspectReceipt.previous_balance.toLocaleString()} → ₦{j.suspectReceipt.remaining_balance.toLocaleString()}
+                                      <strong>Saved Balance:</strong> {getCurrencySymbol()}{j.suspectReceipt.previous_balance.toLocaleString()} → {getCurrencySymbol()}{j.suspectReceipt.remaining_balance.toLocaleString()}
                                     </span>
                                   </div>
                                 )}
@@ -513,7 +514,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                                     <span className="font-medium text-slate-800">{adj.reason}</span>
                                   </div>
                                   <span className="font-mono font-bold text-indigo-800">
-                                    ₦{adj.previous_balance.toLocaleString()} → ₦{adj.new_balance.toLocaleString()}
+                                    {getCurrencySymbol()}{adj.previous_balance.toLocaleString()} → {getCurrencySymbol()}{adj.new_balance.toLocaleString()}
                                   </span>
                                 </div>
                               ))}
@@ -539,7 +540,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                               onChange={e =>
                                 setReasonsByCust(prev => ({ ...prev, [cid]: e.target.value }))
                               }
-                              placeholder="e.g. Verified ₦83,000 OPay transfer on 18 Nov bank statement — synced balance to receipts"
+                              placeholder={`e.g. Verified ${getCurrencySymbol()}83,000 OPay transfer on 18 Nov bank statement — synced balance to receipts`}
                               className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-600"
                             />
                           </div>
@@ -555,7 +556,7 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                               <div className="font-bold text-xs flex items-center gap-1.5">
                                 <RefreshCw className="w-3.5 h-3.5" />
                                 <span>
-                                  Sync Stored Balance to Receipts (Set to ₦{Math.max(0, audit.ledgerBalance).toLocaleString()})
+                                  Sync Stored Balance to Receipts (Set to {getCurrencySymbol()}{Math.max(0, audit.ledgerBalance).toLocaleString()})
                                 </span>
                               </div>
                               <div className="text-[10px] text-emerald-100">
@@ -572,12 +573,12 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
                               <div className="font-bold text-xs flex items-center gap-1.5">
                                 <Scale className="w-3.5 h-3.5" />
                                 <span>
-                                  Keep ₦{audit.storedBalance.toLocaleString()} & Post Adjustment (
-                                  {audit.gap > 0 ? `+₦${absGap.toLocaleString()}` : `-₦${absGap.toLocaleString()}`})
+                                  Keep {getCurrencySymbol()}{audit.storedBalance.toLocaleString()} & Post Adjustment (
+                                  {audit.gap > 0 ? `+${getCurrencySymbol()}${absGap.toLocaleString()}` : `-${getCurrencySymbol()}${absGap.toLocaleString()}`})
                                 </span>
                               </div>
                               <div className="text-[10px] text-indigo-100">
-                                Choose this if the customer truly owes ₦{audit.storedBalance.toLocaleString()} — adds an explained line to the Statement.
+                                Choose this if the customer truly owes {getCurrencySymbol()}{audit.storedBalance.toLocaleString()} — adds an explained line to the Statement.
                               </div>
                             </button>
                           </div>
@@ -619,8 +620,8 @@ export const CustomerBalanceAuditModal: React.FC<CustomerBalanceAuditModalProps>
           pendingAction
             ? `Confirm ${
                 pendingAction.mode === 'SYNC_TO_LEDGER'
-                  ? `syncing ${pendingAction.audit.customer.full_name}'s balance to ₦${pendingAction.target_balance.toLocaleString()}`
-                  : `posting an audited ${pendingAction.mode === 'DEBIT_ADJUSTMENT' ? '+' : '-'}₦${pendingAction.adjustment_amount.toLocaleString()} adjustment for ${pendingAction.audit.customer.full_name}`
+                  ? `syncing ${pendingAction.audit.customer.full_name}'s balance to ${getCurrencySymbol()}${pendingAction.target_balance.toLocaleString()}`
+                  : `posting an audited ${pendingAction.mode === 'DEBIT_ADJUSTMENT' ? '+' : '-'}${getCurrencySymbol()}${pendingAction.adjustment_amount.toLocaleString()} adjustment for ${pendingAction.audit.customer.full_name}`
               }. Reason: "${pendingAction.reason}"`
             : ''
         }

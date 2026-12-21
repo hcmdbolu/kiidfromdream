@@ -87,6 +87,12 @@ import {
   ProfitMarginValidationResult,
 } from '../utils/discountRules';
 import { INITIAL_PRODUCT_CATEGORIES } from '../data/initialData';
+import {
+  setActiveCurrencyConfig,
+  getCurrencySymbol,
+  getCurrencyCode,
+  formatCurrency,
+} from '../utils/currency';
 
 /**
  * Public contract exposed by `usePos()` to every screen and modal in SmartSales POS.
@@ -388,6 +394,9 @@ interface PosContextType {
   receiptSettings: ReceiptBrandingConfig;
   updateReceiptSettings: (settings: Partial<ReceiptBrandingConfig>) => Promise<boolean>;
   resetReceiptSettings: () => Promise<boolean>;
+  currencySymbol: string;
+  currencyCode: string;
+  formatMoney: (value: number | string | null | undefined) => string;
 
   // Alerts
   lowStockCount: number;
@@ -876,7 +885,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.POS_TERMINALS, posTerminals); }, [posTerminals, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CASH_TRANSFERS, cashTransfers, 150); }, [cashTransfers, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CUSTOMER_DEBT_REPAYMENTS, customerDebtRepayments, 200); }, [customerDebtRepayments, scheduleLocalCache]);
-  useEffect(() => { scheduleLocalCache(STORAGE_KEYS.RECEIPT_SETTINGS, receiptSettings); }, [receiptSettings, scheduleLocalCache]);
+  useEffect(() => {
+    setActiveCurrencyConfig(receiptSettings);
+    scheduleLocalCache(STORAGE_KEYS.RECEIPT_SETTINGS, receiptSettings);
+  }, [receiptSettings, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.DISCOUNT_SECURITY, discountSecurityConfig); }, [discountSecurityConfig, scheduleLocalCache]);
   useEffect(() => { scheduleLocalCache(STORAGE_KEYS.CATEGORIES, categories); }, [categories, scheduleLocalCache]);
 
@@ -995,7 +1007,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (exists) return prev;
                 return [transaction, ...prev];
               });
-              setRecentBroadcastNotice(`🔔 Central DB: Sale ${transaction.transaction_id} (₦${Number(transaction.final_amount).toLocaleString()}) recorded.`);
+              setRecentBroadcastNotice(`🔔 Central DB: Sale ${transaction.transaction_id} (${getCurrencySymbol()}${Number(transaction.final_amount).toLocaleString()}) recorded.`);
               setTimeout(() => setRecentBroadcastNotice(null), 6000);
             }
             if (updatedProducts) setProducts(updatedProducts);
@@ -1045,7 +1057,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (payload.cashTransfers) setCashTransfers(payload.cashTransfers);
             if (payload.auditLogs) setAuditLogs(payload.auditLogs);
             if (payload.transfer) {
-              setRecentBroadcastNotice(`🏦 Cash Transfer: ₦${payload.transfer.amount_transferred.toLocaleString()} banked from Cashier ${payload.transfer.cashier_staff_name}.`);
+              setRecentBroadcastNotice(`🏦 Cash Transfer: ${getCurrencySymbol()}${payload.transfer.amount_transferred.toLocaleString()} banked from Cashier ${payload.transfer.cashier_staff_name}.`);
               setTimeout(() => setRecentBroadcastNotice(null), 5000);
             }
           } else if (type === 'CUSTOMER_DEBT_SETTLED') {
@@ -1053,7 +1065,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (payload.customers) setCustomers(payload.customers);
             if (payload.auditLogs) setAuditLogs(payload.auditLogs);
             if (payload.repayment) {
-              setRecentBroadcastNotice(`💰 Debt Repayment: ₦${Number(payload.repayment.amount_paid || payload.repayment.amount).toLocaleString()} received from ${payload.repayment.customer_name}.`);
+              setRecentBroadcastNotice(`💰 Debt Repayment: ${getCurrencySymbol()}${Number(payload.repayment.amount_paid || payload.repayment.amount).toLocaleString()} received from ${payload.repayment.customer_name}.`);
               setTimeout(() => setRecentBroadcastNotice(null), 5000);
             }
           } else if (type === 'RECEIPT_SETTINGS_UPDATED') {
@@ -2010,7 +2022,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : Math.round(cleanVal);
 
     if (computedDiscount > lineGross) {
-      return { success: false, error: `Line discount (₦${computedDiscount.toLocaleString()}) cannot exceed line total (₦${lineGross.toLocaleString()}).` };
+      return { success: false, error: `Line discount (${getCurrencySymbol()}${computedDiscount.toLocaleString()}) cannot exceed line total (${getCurrencySymbol()}${lineGross.toLocaleString()}).` };
     }
 
     const targetKey = targetItem.cart_item_id || `${targetItem.item_sn}_${targetItem.sell_unit || 'BASE'}`;
@@ -2040,7 +2052,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       category: 'Sales',
       action: 'DISCOUNT_APPLIED',
       details: computedDiscount > 0
-        ? `Manual line discount applied to ${targetItem.item_name}: -₦${computedDiscount.toLocaleString()} (${discountType === 'percent' ? `${cleanVal}%` : `₦${cleanVal}`}) by ${authorizedBy || activeStaff.staff_name}.`
+        ? `Manual line discount applied to ${targetItem.item_name}: -${getCurrencySymbol()}${computedDiscount.toLocaleString()} (${discountType === 'percent' ? `${cleanVal}%` : `₦${cleanVal}`}) by ${authorizedBy || activeStaff.staff_name}.`
         : `Manual line discount cleared on ${targetItem.item_name} by ${authorizedBy || activeStaff.staff_name}.`,
       severity: 'INFO',
     });
@@ -2215,7 +2227,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!marginResult.isSafe && !discountAuthorizedBy?.includes('PIN')) {
         return {
           success: false,
-          error: `Margin Protection Shield: Selling at a projected loss of ₦${Math.abs(marginResult.projectedGrossProfit).toLocaleString()} below product acquisition cost (₦${marginResult.totalCost.toLocaleString()}). Requires Manager/Owner PIN authorization.`
+          error: `Margin Protection Shield: Selling at a projected loss of ${getCurrencySymbol()}${Math.abs(marginResult.projectedGrossProfit).toLocaleString()} below product acquisition cost (${getCurrencySymbol()}${marginResult.totalCost.toLocaleString()}). Requires Manager/Owner PIN authorization.`
         };
       }
     }
@@ -2235,7 +2247,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isCredit && depositAmount > cartFinalTotal + 0.01) {
       return {
         success: false,
-        error: `Deposit amount (₦${depositAmount.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${cartFinalTotal.toLocaleString()}).`,
+        error: `Deposit amount (${getCurrencySymbol()}${depositAmount.toLocaleString()}) exceeds the outstanding credit-sale balance (${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}).`,
       };
     }
     const creditAmount = isCredit
@@ -2259,7 +2271,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     }
     if (customDiscount > 0) {
-      discountReasons.push(`${customDiscountReason || 'Manual discount'} (-₦${customDiscount.toLocaleString()})`);
+      discountReasons.push(`${customDiscountReason || 'Manual discount'} (-${getCurrencySymbol()}${customDiscount.toLocaleString()})`);
     }
 
     const newTransaction: SaleTransaction = {
@@ -2377,14 +2389,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? ` [Split: ${paymentSplits.map(s => `${s.method} ₦${s.amount.toLocaleString()}`).join(' + ')}]`
       : '';
     const creditDetail = isCredit
-      ? ` [Credit Sale: ₦${creditAmount.toLocaleString()} Debt, ₦${depositAmount.toLocaleString()} Deposit (${depositMethod || 'None'}), Due: ${paymentDueDate}]`
+      ? ` [Credit Sale: ${getCurrencySymbol()}${creditAmount.toLocaleString()} Debt, ${getCurrencySymbol()}${depositAmount.toLocaleString()} Deposit (${depositMethod || 'None'}), Due: ${paymentDueDate}]`
       : '';
 
     // 4. LOG IN IMMUTABLE AUDIT TRAIL
     addAuditLogInternal({
       category: 'Sales',
       action: 'SALE_COMPLETED',
-      details: `Completed ${txnId} for ₦${cartFinalTotal.toLocaleString()} via ${paymentMethod}${splitSummary}${creditDetail}. Items: ${cart.map(c => `${c.quantity_sold}${c.unit} ${c.item_name}`).join(', ')}. Cashier: ${activeStaff.staff_name}.${selectedCustomer ? ` Customer: ${selectedCustomer.full_name}.` : ''}`,
+      details: `Completed ${txnId} for ${getCurrencySymbol()}${cartFinalTotal.toLocaleString()} via ${paymentMethod}${splitSummary}${creditDetail}. Items: ${cart.map(c => `${c.quantity_sold}${c.unit} ${c.item_name}`).join(', ')}. Cashier: ${activeStaff.staff_name}.${selectedCustomer ? ` Customer: ${selectedCustomer.full_name}.` : ''}`,
       severity: 'SUCCESS',
       metadata: {
         transaction_id: txnId,
@@ -2508,7 +2520,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Sales',
       action: 'ORDER_PARKED',
-      details: `Parked/Held walk-in order "${label}" (${cart.length} item(s), ₦${cartFinalTotal.toLocaleString()}). Reason: ${finalParkReason}. Cashier: ${activeStaff.staff_name}.`,
+      details: `Parked/Held walk-in order "${label}" (${cart.length} item(s), ${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}). Reason: ${finalParkReason}. Cashier: ${activeStaff.staff_name}.`,
       severity: 'INFO',
       metadata: { order_id: currentOrder.id, items_count: cart.length, total: cartFinalTotal, reason: finalParkReason },
     });
@@ -2684,7 +2696,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Sales',
       action: 'ORDER_VOIDED',
-      details: `Voided aborted order "${orderLabel}" (₦${finalOrderTotal.toLocaleString()}). Reason: ${reason}.${notes ? ` Notes: ${notes}.` : ''} Cashier: ${activeStaff.staff_name} (${activeStaff.role}). Items: ${itemsList.map(i => `${i.quantity_sold}${i.unit} ${i.item_name}`).join(', ') || 'Empty Cart'}. Inventory stock preserved.`,
+      details: `Voided aborted order "${orderLabel}" (${getCurrencySymbol()}${finalOrderTotal.toLocaleString()}). Reason: ${reason}.${notes ? ` Notes: ${notes}.` : ''} Cashier: ${activeStaff.staff_name} (${activeStaff.role}). Items: ${itemsList.map(i => `${i.quantity_sold}${i.unit} ${i.item_name}`).join(', ') || 'Empty Cart'}. Inventory stock preserved.`,
       severity: 'WARNING',
       metadata: { void_id: voidRecord.void_id, order_id: orderId, reason, total_amount: finalOrderTotal, items_count: itemsList.length },
     });
@@ -3106,7 +3118,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 status: isNowFullRefund ? 'RETURNED' : 'PARTIALLY_RETURNED',
                 notes: creditToReverse > 0
                   ? `Return credit reversal (${refundId}): ${reason}`
-                  : `Goods returned after full payment (${refundId}, cash/direct refund ₦${totalRefundAmount.toLocaleString()}): ${reason}`,
+                  : `Goods returned after full payment (${refundId}, cash/direct refund ${getCurrencySymbol()}${totalRefundAmount.toLocaleString()}): ${reason}`,
               });
             }
             return {
@@ -3137,7 +3149,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Refunds',
       action: 'REFUND_PROCESSED',
-      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refundId} for ₦${totalRefundAmount.toLocaleString()} completed on Txn ${originalTxnId}. Items restocked: [${itemsDescription}]. Deducted from: ${paymentTarget}. Reason: "${reason}". Authorized by Manager/Admin: ${managerName}.`,
+      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refundId} for ${getCurrencySymbol()}${totalRefundAmount.toLocaleString()} completed on Txn ${originalTxnId}. Items restocked: [${itemsDescription}]. Deducted from: ${paymentTarget}. Reason: "${reason}". Authorized by Manager/Admin: ${managerName}.`,
       severity: 'WARNING',
       metadata: {
         refundId,
@@ -3575,7 +3587,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Validate Amount
     if (isNaN(amount) || amount <= 0) {
-      return { success: false, error: 'Transfer amount must be greater than ₦0.' };
+      return { success: false, error: `Transfer amount must be greater than ${getCurrencySymbol()}0.` };
     }
 
     const drawerSummaries = getCashierDrawerSummary(cashierStaffId);
@@ -3585,7 +3597,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isBankToPos && amount > cashBefore) {
       return {
         success: false,
-        error: `Cannot transfer ₦${amount.toLocaleString()}. Cashier only has ₦${cashBefore.toLocaleString()} cash in hand.`
+        error: `Cannot transfer ${getCurrencySymbol()}${amount.toLocaleString()}. Cashier only has ${getCurrencySymbol()}${cashBefore.toLocaleString()} cash in hand.`
       };
     }
 
@@ -3637,8 +3649,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const auditAction = isBankToPos ? 'FLOAT_REPLENISHMENT_FROM_BANK' : 'CASH_TRANSFER_TO_BANK';
     const auditDetails = isBankToPos
-      ? `Replenished ₦${amount.toLocaleString()} cash float from ${destBankName} (${destAccNumber}) to Cashier ${cashier.staff_name} (${cashier.staff_id}). New float in hand: ₦${cashAfter.toLocaleString()}. Authorized by: ${authStaff.staff_name} (${authStaff.role}). Note: "${notes.trim()}". Ref: ${newTransfer.deposit_slip_number}`
-      : `Transferred ₦${amount.toLocaleString()} cash from Cashier ${cashier.staff_name} (${cashier.staff_id}) to ${destBankName} (${destAccNumber}). Remaining float with cashier: ₦${cashAfter.toLocaleString()}. Authorized by: ${authStaff.staff_name} (${authStaff.role}). Note: "${notes.trim()}". Ref: ${newTransfer.deposit_slip_number}`;
+      ? `Replenished ${getCurrencySymbol()}${amount.toLocaleString()} cash float from ${destBankName} (${destAccNumber}) to Cashier ${cashier.staff_name} (${cashier.staff_id}). New float in hand: ${getCurrencySymbol()}${cashAfter.toLocaleString()}. Authorized by: ${authStaff.staff_name} (${authStaff.role}). Note: "${notes.trim()}". Ref: ${newTransfer.deposit_slip_number}`
+      : `Transferred ${getCurrencySymbol()}${amount.toLocaleString()} cash from Cashier ${cashier.staff_name} (${cashier.staff_id}) to ${destBankName} (${destAccNumber}). Remaining float with cashier: ${getCurrencySymbol()}${cashAfter.toLocaleString()}. Authorized by: ${authStaff.staff_name} (${authStaff.role}). Note: "${notes.trim()}". Ref: ${newTransfer.deposit_slip_number}`;
 
     addAuditLogInternal({
       staff_id: authStaff.staff_id,
@@ -3883,7 +3895,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'CycleCount',
       action: 'CYCLE_COUNT_ADJUSTED',
-      details: `Physical Cycle Count ${count_id} on ${prod.item_name} (${prod.item_sn}): System had ${systemQty}${prod.product_measure_unit}, physically counted ${countedQty}${prod.product_measure_unit} (Variance: ${variance > 0 ? `+${variance}` : variance}, Cost Impact: ₦${varianceCost.toLocaleString()}). Stock adjusted: ${data.adjustStock ? 'YES' : 'NO'}. Supervisor: ${activeStaff.staff_name}. Reason: ${data.reason}.`,
+      details: `Physical Cycle Count ${count_id} on ${prod.item_name} (${prod.item_sn}): System had ${systemQty}${prod.product_measure_unit}, physically counted ${countedQty}${prod.product_measure_unit} (Variance: ${variance > 0 ? `+${variance}` : variance}, Cost Impact: ${getCurrencySymbol()}${varianceCost.toLocaleString()}). Stock adjusted: ${data.adjustStock ? 'YES' : 'NO'}. Supervisor: ${activeStaff.staff_name}. Reason: ${data.reason}.`,
       severity: variance === 0 ? 'INFO' : 'WARNING',
       metadata: { count_id, item_sn: data.item_sn, variance, unit_cost: unitCost, variance_cost: varianceCost, adjustStock: data.adjustStock },
     });
@@ -4080,7 +4092,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Inventory',
       action: 'PRODUCT_CREATED',
-      details: `Created new product SKU: ${newProduct.item_name} (${item_sn}). Price: ₦${newProduct.selling_price}, Initial Stock: ${newProduct.quantity}${newProduct.product_measure_unit}.`,
+      details: `Created new product SKU: ${newProduct.item_name} (${item_sn}). Price: ${getCurrencySymbol()}${newProduct.selling_price}, Initial Stock: ${newProduct.quantity}${newProduct.product_measure_unit}.`,
       severity: 'SUCCESS',
     });
 
@@ -4129,7 +4141,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Inventory',
       action: 'PRODUCT_CREATED',
-      details: `Bulk imported ${createdProducts.length} products (${createdProducts[0]?.item_sn} - ${createdProducts[createdProducts.length - 1]?.item_sn}). Total Units: ${totalStock.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 3 })}, Total Value: ₦${totalValue.toLocaleString()}.`,
+      details: `Bulk imported ${createdProducts.length} products (${createdProducts[0]?.item_sn} - ${createdProducts[createdProducts.length - 1]?.item_sn}). Total Units: ${totalStock.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 3 })}, Total Value: ${getCurrencySymbol()}${totalValue.toLocaleString()}.`,
       severity: 'SUCCESS',
       metadata: {
         imported_count: createdProducts.length,
@@ -4427,7 +4439,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addAuditLogInternal({
         category: 'Security',
         action: 'PERMISSION_DENIED',
-        details: `User ${activeStaff.staff_name} (${activeStaff.role}) attempted to apply ₦${amount.toLocaleString()} discount without Manager or Admin authorization.`,
+        details: `User ${activeStaff.staff_name} (${activeStaff.role}) attempted to apply ${getCurrencySymbol()}${amount.toLocaleString()} discount without Manager or Admin authorization.`,
         severity: 'ALERT',
       });
       return { success: false, error: 'Applying discounts requires Manager or Administrator authorization.' };
@@ -4440,7 +4452,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Sales',
       action: 'MANAGER_OVERRIDE',
-      details: `Custom discount of ₦${amount.toLocaleString()} added to transaction by ${authorizedBy || activeStaff.staff_name}. Reason: ${reason || 'Customer Discount'}.`,
+      details: `Custom discount of ${getCurrencySymbol()}${amount.toLocaleString()} added to transaction by ${authorizedBy || activeStaff.staff_name}. Reason: ${reason || 'Customer Discount'}.`,
       severity: 'INFO',
     });
 
@@ -4595,7 +4607,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addAuditLogInternal({
         category: 'Security',
         action: 'PERMISSION_DENIED',
-        details: `Failed discount PIN authorization attempt by cashier ${activeStaff.staff_name} (${activeStaff.role}) for ₦${amount.toLocaleString()} discount.`,
+        details: `Failed discount PIN authorization attempt by cashier ${activeStaff.staff_name} (${activeStaff.role}) for ${getCurrencySymbol()}${amount.toLocaleString()} discount.`,
         severity: 'ALERT',
       });
       return { success: false, error: 'Incorrect Discount Authorization PIN.' };
@@ -4611,7 +4623,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Sales',
       action: 'DISCOUNT_PIN_VERIFIED',
-      details: `Cashier ${activeStaff.staff_name} applied ₦${amount.toLocaleString()} discount using Manager Discount Authorization PIN. Reason: ${reason}.`,
+      details: `Cashier ${activeStaff.staff_name} applied ${getCurrencySymbol()}${amount.toLocaleString()} discount using Manager Discount Authorization PIN. Reason: ${reason}.`,
       severity: 'SUCCESS',
       metadata: { amount, reason, ruleId },
     });
@@ -4655,7 +4667,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!marginCheck.isSafe) {
         return {
           success: false,
-          error: `PIN_REQUIRED:${rule.name} (Breaches Cost Floor - ₦${Math.abs(marginCheck.projectedGrossProfit).toLocaleString()} below acquisition cost):${evalResult.calculatedDiscount}`,
+          error: `PIN_REQUIRED:${rule.name} (Breaches Cost Floor - ${getCurrencySymbol()}${Math.abs(marginCheck.projectedGrossProfit).toLocaleString()} below acquisition cost):${evalResult.calculatedDiscount}`,
         };
       }
     }
@@ -4668,7 +4680,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Sales',
       action: 'DISCOUNT_PIN_VERIFIED',
-      details: `Pre-approved discount rule applied: ${rule.name} (-₦${evalResult.calculatedDiscount.toLocaleString()}).`,
+      details: `Pre-approved discount rule applied: ${rule.name} (-${getCurrencySymbol()}${evalResult.calculatedDiscount.toLocaleString()}).`,
       severity: 'INFO',
     });
 
@@ -4859,7 +4871,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const cleanAmount = Number(amount) || 0;
     if (cleanAmount <= 0) {
-      return { success: false, error: 'Repayment amount must be greater than ₦0.' };
+      return { success: false, error: `Repayment amount must be greater than ${getCurrencySymbol()}0.` };
     }
 
     const customer = customers.find(c => c.customer_id === customer_id);
@@ -4917,7 +4929,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Finance',
       action: 'CUSTOMER_DEBT_REPAID' as any,
-      details: `Customer debt repayment of ₦${cleanAmount.toLocaleString()} received from ${customer.full_name} (${customer_id}) via ${payment_method}${pos_terminal_name ? ` [${pos_terminal_name}]` : ''}${bank_name ? ` [${bank_name}]` : ''}. Remaining debt balance: ₦${newBalance.toLocaleString()}. Cashier: ${cStaffName}.`,
+      details: `Customer debt repayment of ${getCurrencySymbol()}${cleanAmount.toLocaleString()} received from ${customer.full_name} (${customer_id}) via ${payment_method}${pos_terminal_name ? ` [${pos_terminal_name}]` : ''}${bank_name ? ` [${bank_name}]` : ''}. Remaining debt balance: ${getCurrencySymbol()}${newBalance.toLocaleString()}. Cashier: ${cStaffName}.`,
       severity: 'SUCCESS',
       metadata: {
         repayment_id: repayment.repayment_id,
@@ -5341,7 +5353,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLogInternal({
       category: 'Purchasing',
       action: 'PO_CREATED',
-      details: `Generated ${po_id} with ${poItems.length} item(s) from ${supplier?.supplier_name || poData.supplier_id}. Total: ₦${totalCost.toLocaleString()}.`,
+      details: `Generated ${po_id} with ${poItems.length} item(s) from ${supplier?.supplier_name || poData.supplier_id}. Total: ${getCurrencySymbol()}${totalCost.toLocaleString()}.`,
       severity: 'SUCCESS',
       metadata: { po_id, supplier_id: poData.supplier_id, total_cost: totalCost, items_count: poItems.length },
     });
@@ -6403,6 +6415,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         receiptSettings,
         updateReceiptSettings,
         resetReceiptSettings,
+        currencySymbol: receiptSettings.currency_symbol || getCurrencySymbol(),
+        currencyCode: receiptSettings.currency_code || getCurrencyCode(),
+        formatMoney: (val: number | string | null | undefined) => formatCurrency(val),
         lowStockCount,
         expiringSoonCount,
         addAuditLog,

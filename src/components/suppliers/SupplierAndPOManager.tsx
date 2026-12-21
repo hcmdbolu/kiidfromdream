@@ -699,7 +699,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
         </div>
 
         {/* Global Action Buttons */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
+        <div className="flex flex-wrap items-center justify-center gap-3 shrink-0 no-print bg-white/95 px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-xs mx-auto xl:mx-0">
           {activeSubTab === 'orders' ? (
             <>
               <button
@@ -730,6 +730,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                 label="Export & Print"
                 icon={<Printer className="w-4 h-4" />}
                 variant="dark"
+                align="center"
                 items={[
                   {
                     id: 'print-suppliers',
@@ -824,7 +825,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                   <th className="py-3 px-4">Supplier</th>
                   <th className="py-3 px-4">Items Summary</th>
                   <th className="py-3 px-4">Progress</th>
-                  <th className="py-3 px-4">Total Cost (₦)</th>
+                  <th className="py-3 px-4">Total Cost ({getCurrencySymbol()})</th>
                   <th className="py-3 px-4">Dates</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
@@ -879,7 +880,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                                 {items[0]?.item_name || po.item_sn || 'Product'}
                               </div>
                               <div className="text-[10px] text-slate-500">
-                                {items[0]?.quantity_ordered || po.quantity_ordered} {items[0]?.product_measure_unit || 'KG'} @ ₦{(items[0]?.unit_cost || po.unit_cost || 0).toLocaleString()}
+                                {items[0]?.quantity_ordered || po.quantity_ordered} {items[0]?.product_measure_unit || 'KG'} @ {getCurrencySymbol()}{(items[0]?.unit_cost || po.unit_cost || 0).toLocaleString()}
                               </div>
                             </div>
                           )}
@@ -913,7 +914,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                         </td>
 
                         <td className="py-3.5 px-4 font-mono font-bold text-slate-950">
-                          ₦{po.total_cost.toLocaleString()}
+                          {getCurrencySymbol()}{po.total_cost.toLocaleString()}
                         </td>
 
                         <td className="py-3.5 px-4 font-mono text-[11px]">
@@ -1223,7 +1224,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-emerald-900 mb-1">Cost (₦)</label>
+                    <label className="block text-[10px] font-semibold text-emerald-900 mb-1">Cost ({getCurrencySymbol()})</label>
                     <input
                       type="number"
                       min="0"
@@ -1252,8 +1253,8 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                       <tr>
                         <th className="py-2 px-3">Item</th>
                         <th className="py-2 px-3">Qty</th>
-                        <th className="py-2 px-3">Unit Cost (₦)</th>
-                        <th className="py-2 px-3">Subtotal (₦)</th>
+                        <th className="py-2 px-3">Unit Cost ({getCurrencySymbol()})</th>
+                        <th className="py-2 px-3">Subtotal ({getCurrencySymbol()})</th>
                         <th className="py-2 px-3 text-right">Remove</th>
                       </tr>
                     </thead>
@@ -1291,7 +1292,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                               />
                             </td>
                             <td className="py-2 px-3 font-mono font-bold text-slate-900">
-                              ₦{item.total_cost.toLocaleString()}
+                              ${getCurrencySymbol()}{item.total_cost.toLocaleString()}
                             </td>
                             <td className="py-2 px-3 text-right">
                               <button
@@ -1325,7 +1326,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                   <div className="text-right">
                     <span className="text-[10px] text-emerald-400 uppercase tracking-wider block">Total Order Value</span>
                     <strong className="text-base font-extrabold font-mono text-emerald-300">
-                      ₦{totalDraftOrderCost.toLocaleString()}
+                      ${getCurrencySymbol()}{totalDraftOrderCost.toLocaleString()}
                     </strong>
                   </div>
                 </div>
@@ -1458,7 +1459,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                       <tr>
                         <th className="py-2.5 px-3">Item & Current Inventory</th>
                         <th className="py-2.5 px-3">Ordered</th>
-                        <th className="py-2.5 px-3">Already Rec'd</th>
+                        <th className="py-2.5 px-3">Already Rec`d</th>
                         <th className="py-2.5 px-3">Remaining Backorder</th>
                         <th className="py-2.5 px-3">Receiving Now</th>
                         <th className="py-2.5 px-3 min-w-[240px]">Batch Expiry Date</th>
@@ -1733,7 +1734,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase block">Total Value</span>
-                  <span className="font-mono font-bold text-emerald-700">₦{viewHistoryPo.total_cost.toLocaleString()}</span>
+                  <span className="font-mono font-bold text-emerald-700">{getCurrencySymbol()}{viewHistoryPo.total_cost.toLocaleString()}</span>
                 </div>
               </div>
 
@@ -1782,8 +1783,8 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                               <td className="py-2 px-3">{ord}</td>
                               <td className="py-2 px-3 font-bold text-emerald-700">{rec}</td>
                               <td className="py-2 px-3 font-bold text-amber-700">{pending}</td>
-                              <td className="py-2 px-3 font-mono">₦{(item.unit_cost || 0).toLocaleString()}</td>
-                              <td className="py-2 px-3 font-mono font-bold">₦{item.total_cost.toLocaleString()}</td>
+                              <td className="py-2 px-3 font-mono">{getCurrencySymbol()}{(item.unit_cost || 0).toLocaleString()}</td>
+                              <td className="py-2 px-3 font-mono font-bold">{getCurrencySymbol()}{item.total_cost.toLocaleString()}</td>
                             </tr>
                           );
                         });
@@ -2232,7 +2233,7 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                   <div className="space-y-0.5">
                     <div>Order Date: <strong className="font-mono">{grnPrintPo.order_date}</strong></div>
                     <div>Due Date: <strong className="font-mono">{grnPrintPo.expected_delivery_date || 'N/A'}</strong></div>
-                    <div>Total PO Value: <strong className="font-mono text-emerald-700">₦{grnPrintPo.total_cost.toLocaleString()}</strong></div>
+                    <div>Total PO Value: <strong className="font-mono text-emerald-700">{getCurrencySymbol()}{grnPrintPo.total_cost.toLocaleString()}</strong></div>
                     {grnPrintPo.notes && <div className="text-slate-500 italic mt-1">"{grnPrintPo.notes}"</div>}
                   </div>
                 </div>
@@ -2248,10 +2249,10 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                     <tr>
                       <th className="py-2 px-3">Item Description</th>
                       <th className="py-2 px-3 text-center">Ordered</th>
-                      <th className="py-2 px-3 text-center">Total Rec'd</th>
+                      <th className="py-2 px-3 text-center">Total Rec`d</th>
                       <th className="py-2 px-3 text-center">Pending Backorder</th>
                       <th className="py-2 px-3 text-right">Unit Cost</th>
-                      <th className="py-2 px-3 text-right">Total (₦)</th>
+                      <th className="py-2 px-3 text-right">Total ({getCurrencySymbol()})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -2259,8 +2260,8 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                       const items = grnPrintPo.items && grnPrintPo.items.length > 0
                         ? grnPrintPo.items
                         : [{
-                            item_sn: grnPrintPo.item_sn || '',
-                            item_name: grnPrintPo.item_sn || '',
+                            item_sn: grnPrintPo.item_sn || `',
+                            item_name: grnPrintPo.item_sn || '`,
                             quantity_ordered: grnPrintPo.quantity_ordered || 0,
                             quantity_received: grnPrintPo.quantity_received || 0,
                             unit_cost: grnPrintPo.unit_cost || 0,
@@ -2280,8 +2281,8 @@ export const SupplierAndPOManager: React.FC<SupplierAndPOManagerProps> = ({
                             <td className="py-2 px-3 text-center font-medium">{ord}</td>
                             <td className="py-2 px-3 text-center font-bold text-emerald-700">{rec}</td>
                             <td className="py-2 px-3 text-center font-bold text-amber-700">{pending}</td>
-                            <td className="py-2 px-3 text-right font-mono">₦{(it.unit_cost || 0).toLocaleString()}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">₦{(it.total_cost || 0).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono">{getCurrencySymbol()}{(it.unit_cost || 0).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold">{getCurrencySymbol()}{(it.total_cost || 0).toLocaleString()}</td>
                           </tr>
                         );
                       });

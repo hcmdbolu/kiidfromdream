@@ -58,6 +58,7 @@ import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { playScanSuccessBeep, playScanErrorBeep } from '../../utils/soundEffects';
 import { BarcodeDiagnosticModal } from '../hardware/BarcodeDiagnosticModal';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props connecting PosTerminal with the parent shell's customer modal and parked-orders shortcut. */
 interface PosTerminalProps {
   onOpenCustomerModal: () => void;
@@ -255,7 +256,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     const added = addToCart(product, 1, 'BASE');
     if (added) {
       playScanSuccessBeep();
-      setScanNotice({ text: `⚡ Scanned: ${product.item_name} (₦${product.selling_price.toLocaleString()}) added to cart.`, type: 'success' });
+      setScanNotice({ text: `⚡ Scanned: ${product.item_name} (${getCurrencySymbol()}${product.selling_price.toLocaleString()}) added to cart.`, type: 'success' });
       setTimeout(() => setScanNotice(null), 3500);
     } else {
       playScanErrorBeep();
@@ -408,7 +409,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
     if (paymentMode === 'single') {
       if (selectedPaymentMethod === 'Cash' && cashAmountNum > 0 && cashAmountNum < cartFinalTotal) {
-        setCheckoutError(`Tendered amount ₦${cashAmountNum.toLocaleString()} is less than total ₦${cartFinalTotal.toLocaleString()}`);
+        setCheckoutError(`Tendered amount ${getCurrencySymbol()}${cashAmountNum.toLocaleString()} is less than total ${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}`);
         return;
       }
 
@@ -457,7 +458,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         const depNum = Math.max(0, Number(creditDeposit) || 0);
         if (depNum > cartFinalTotal + 0.01) {
           setCheckoutError(
-            `Deposit amount (₦${depNum.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${cartFinalTotal.toLocaleString()}). Enter ₦${cartFinalTotal.toLocaleString()} or less.`
+            `Deposit amount (${getCurrencySymbol()}${depNum.toLocaleString()}) exceeds the outstanding credit-sale balance (${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}). Enter ${getCurrencySymbol()}${cartFinalTotal.toLocaleString()} or less.`
           );
           return;
         }
@@ -529,7 +530,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     } else {
       // Split payment mode
       if (Math.abs(splitRemainingBalance) > 1) {
-        setCheckoutError(`Payment allocations do not match total order (₦${cartFinalTotal.toLocaleString()}). Remaining balance: ₦${splitRemainingBalance.toLocaleString()}`);
+        setCheckoutError(`Payment allocations do not match total order (${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}). Remaining balance: ${getCurrencySymbol()}${splitRemainingBalance.toLocaleString()}`);
         return;
       }
 
@@ -543,7 +544,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         splits.push({
           method: 'Cash',
           amount: splitCashNum,
-          notes: splitCashChangeDue > 0 ? `Tendered ₦${splitCashHanded.toLocaleString()}, Change ₦${splitCashChangeDue.toLocaleString()}` : undefined
+          notes: splitCashChangeDue > 0 ? `Tendered ${getCurrencySymbol()}${splitCashHanded.toLocaleString()}, Change ${getCurrencySymbol()}${splitCashChangeDue.toLocaleString()}` : undefined
         });
       }
       if (splitSecondNum > 0) {
@@ -685,7 +686,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       calculatedDiscountNaira = Math.round((cartSubtotal * num) / 100);
     } else {
       if (num > cartSubtotal) {
-        setDiscountError(`Discount amount cannot exceed cart subtotal (₦${cartSubtotal.toLocaleString()}).`);
+        setDiscountError(`Discount amount cannot exceed cart subtotal (${getCurrencySymbol()}${cartSubtotal.toLocaleString()}).`);
         return;
       }
       calculatedDiscountNaira = Math.round(num);
@@ -777,7 +778,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                 <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
                   isActive ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
                 }`}>
-                  {orderItemsCount} items • ₦{orderTotal.toLocaleString()}
+                  {orderItemsCount} items • {getCurrencySymbol()}{orderTotal.toLocaleString()}
                 </span>
                 {activeOrders.length > 1 && (
                   <button
@@ -1062,7 +1063,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   <div className="pt-2 border-t border-slate-200 text-xs space-y-2">
                     <div className="flex items-center justify-between text-slate-500 text-[11px]">
                       <span>Preferred Item: <strong className="text-slate-700">{selectedCustomer.preferred_product}</strong></span>
-                      <span>Total Spent: <strong className="text-slate-700">₦{selectedCustomer.total_spent.toLocaleString()}</strong></span>
+                      <span>Total Spent: <strong className="text-slate-700">{getCurrencySymbol()}{selectedCustomer.total_spent.toLocaleString()}</strong></span>
                     </div>
 
                     {/* Customer Agreed Discount Badge (if granted by Admin/Manager) */}
@@ -1076,7 +1077,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                           </div>
                         </div>
                         <span className="font-mono font-bold text-emerald-800">
-                          -₦{calculatedDiscounts.customerDiscount.toLocaleString()}
+                          -{getCurrencySymbol()}{calculatedDiscounts.customerDiscount.toLocaleString()}
                         </span>
                       </div>
                     ) : (
@@ -1125,7 +1126,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       </div>
                       <div>
                         <div className="font-bold text-amber-900 flex items-center space-x-1.5">
-                          <span>Discount Applied: -₦{customDiscount.toLocaleString()}</span>
+                          <span>Discount Applied: -{getCurrencySymbol()}{customDiscount.toLocaleString()}</span>
                           <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-200/60 text-amber-900 border border-amber-300">
                             Authorized
                           </span>
@@ -1243,7 +1244,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                         ? 'bg-purple-100 text-purple-800'
                                         : 'bg-emerald-100 text-emerald-800'
                                     }`}>
-                                      {rule.discount_type === 'PERCENT' ? `${rule.discount_value}% OFF` : `₦${rule.discount_value.toLocaleString()} OFF`}
+                                      {rule.discount_type === 'PERCENT' ? `${rule.discount_value}% OFF` : `${getCurrencySymbol()}${rule.discount_value.toLocaleString()} OFF`}
                                     </span>
                                   </div>
 
@@ -1271,7 +1272,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                   </span>
                                   {isQualified && (
                                     <span className="font-mono font-bold text-emerald-800">
-                                      Save ₦{calculatedDiscount.toLocaleString()}
+                                      Save {getCurrencySymbol()}{calculatedDiscount.toLocaleString()}
                                     </span>
                                   )}
                                 </div>
@@ -1304,7 +1305,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                     : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
                                 }`}
                               >
-                                Fixed Amount (₦)
+                                Fixed Amount ({getCurrencySymbol()})
                               </button>
                             </div>
 
@@ -1330,7 +1331,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               <div>
                                 <label className="text-[11px] font-semibold text-slate-600 block mb-0.5">
-                                  {discountType === 'percent' ? 'Discount Rate (%)' : 'Discount Amount (₦)'}
+                                  {discountType === 'percent' ? 'Discount Rate (%)' : `Discount Amount (${getCurrencySymbol()})`}
                                 </label>
                                 <input
                                   type="number"
@@ -1345,7 +1346,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                   Estimated Cut
                                 </label>
                                 <div className="px-2 py-1.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-xs text-slate-800">
-                                  -₦{(
+                                  -{getCurrencySymbol()}{(
                                     discountType === 'percent'
                                       ? Math.round((cartSubtotal * (parseFloat(discountValue) || 0)) / 100)
                                       : Math.round(parseFloat(discountValue) || 0)
@@ -1398,7 +1399,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                     <Sparkles className="w-3.5 h-3.5 text-purple-500" />
                     <span>Wholesale Bulk Discount (10% on 50kg+)</span>
                   </span>
-                  <span className="font-bold">-₦{calculatedDiscounts.wholesaleDiscount.toLocaleString()}</span>
+                  <span className="font-bold">-{getCurrencySymbol()}{calculatedDiscounts.wholesaleDiscount.toLocaleString()}</span>
                 </div>
               )}
 
@@ -1412,7 +1413,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                     <div className="min-w-0">
                       <span className="font-bold text-purple-950 block truncate text-[11px]">{qualifiedBulkRule.rule.name}</span>
                       <span className="text-[10px] text-purple-700 font-semibold block truncate">
-                        Qualified for ₦{qualifiedBulkRule.calculatedDiscount.toLocaleString()} bulk discount savings!
+                        Qualified for {getCurrencySymbol()}{qualifiedBulkRule.calculatedDiscount.toLocaleString()} bulk discount savings!
                       </span>
                     </div>
                   </div>
@@ -1430,27 +1431,27 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               <div className="space-y-1.5 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="flex justify-between">
                   <span>Subtotal</span>
-                  <span className="font-semibold text-slate-800">₦{cartSubtotal.toLocaleString()}</span>
+                  <span className="font-semibold text-slate-800">{getCurrencySymbol()}{cartSubtotal.toLocaleString()}</span>
                 </div>
 
                 {calculatedDiscounts.customerDiscount > 0 && (
                   <div className="flex justify-between text-emerald-600 font-semibold">
                     <span>Customer Agreed Discount ({selectedCustomer?.discount_percent}%)</span>
-                    <span>-₦{calculatedDiscounts.customerDiscount.toLocaleString()}</span>
+                    <span>-{getCurrencySymbol()}{calculatedDiscounts.customerDiscount.toLocaleString()}</span>
                   </div>
                 )}
 
                 {calculatedDiscounts.customDiscount > 0 && (
                   <div className="flex justify-between text-amber-600 font-semibold">
                     <span>Manager Discount</span>
-                    <span>-₦{calculatedDiscounts.customDiscount.toLocaleString()}</span>
+                    <span>-{getCurrencySymbol()}{calculatedDiscounts.customDiscount.toLocaleString()}</span>
                   </div>
                 )}
 
                 {calculatedDiscounts.totalDiscount > 0 && (
                   <div className="flex justify-between text-emerald-700 font-bold pt-1 border-t border-slate-200">
                     <span>Total Discount Savings</span>
-                    <span>-₦{calculatedDiscounts.totalDiscount.toLocaleString()}</span>
+                    <span>-{getCurrencySymbol()}{calculatedDiscounts.totalDiscount.toLocaleString()}</span>
                   </div>
                 )}
 
@@ -1460,7 +1461,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       <ShieldCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                       <span>Best Discount Policy Active</span>
                     </span>
-                    <span className="font-bold text-sky-700">Protected: ₦{Number(calculatedDiscounts.disallowedDiscount || 0).toLocaleString()}</span>
+                    <span className="font-bold text-sky-700">Protected: {getCurrencySymbol()}{Number(calculatedDiscounts.disallowedDiscount || 0).toLocaleString()}</span>
                   </div>
                 )}
 
@@ -1472,13 +1473,13 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       : cartMargin.projectedMarginPercent >= 5
                       ? 'bg-amber-50 text-amber-800 border-amber-200'
                       : 'bg-rose-50 text-rose-800 border-rose-200'
-                  }`} title={`Wholesale Acquisition Cost: ₦${cartMargin.totalCost.toLocaleString()} | Projected Gross Profit: ₦${cartMargin.projectedGrossProfit.toLocaleString()}`}>
+                  }`} title={`Wholesale Acquisition Cost: ${getCurrencySymbol()}${cartMargin.totalCost.toLocaleString()} | Projected Gross Profit: ${getCurrencySymbol()}${cartMargin.projectedGrossProfit.toLocaleString()}`}>
                     <span className="flex items-center space-x-1 font-semibold">
                       <Percent className="w-3.5 h-3.5 shrink-0" />
                       <span>Gross Profit / Margin:</span>
                     </span>
                     <span className="font-bold">
-                      ₦{cartMargin.projectedGrossProfit.toLocaleString()} ({cartMargin.projectedMarginPercent}%)
+                      {getCurrencySymbol()}{cartMargin.projectedGrossProfit.toLocaleString()} ({cartMargin.projectedMarginPercent}%)
                     </span>
                   </div>
                 )}
@@ -1489,14 +1490,14 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                       <span>Breaches Cost Floor</span>
                     </span>
-                    <span className="font-bold text-rose-700">-₦{Math.abs(Number(calculatedDiscounts.grossMarginRemaining) || 0).toLocaleString()} below cost</span>
+                    <span className="font-bold text-rose-700">-{getCurrencySymbol()}{Math.abs(Number(calculatedDiscounts.grossMarginRemaining) || 0).toLocaleString()} below cost</span>
                   </div>
                 )}
 
                 <div className="pt-2 border-t border-slate-200 flex justify-between items-baseline">
                   <span className="text-sm font-bold text-slate-900">Total Payable</span>
                   <span className="text-xl font-extrabold text-slate-950">
-                    ₦{cartFinalTotal.toLocaleString()}
+                    {getCurrencySymbol()}{cartFinalTotal.toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -1602,13 +1603,13 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                               <div className="bg-white p-2 rounded-lg border border-indigo-100">
                                 <span className="text-slate-500 block">Current Balance / Debt:</span>
                                 <span className={`font-mono font-bold ${(Number(selectedCustomer.balance) || 0) > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                                  ₦{(Number(selectedCustomer.balance) || 0).toLocaleString()}
+                                  {getCurrencySymbol()}{(Number(selectedCustomer.balance) || 0).toLocaleString()}
                                 </span>
                               </div>
                               <div className="bg-white p-2 rounded-lg border border-indigo-100">
                                 <span className="text-slate-500 block">Total Debt After Sale:</span>
                                 <span className="font-mono font-bold text-indigo-900">
-                                  ₦{((Number(selectedCustomer.balance) || 0) + Math.max(0, cartFinalTotal - (Number(creditDeposit) || 0))).toLocaleString()}
+                                  {getCurrencySymbol()}{((Number(selectedCustomer.balance) || 0) + Math.max(0, cartFinalTotal - (Number(creditDeposit) || 0))).toLocaleString()}
                                 </span>
                               </div>
                             </div>
@@ -1616,7 +1617,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               <div>
                                 <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
-                                  Down Payment / Deposit (₦)
+                                  Down Payment / Deposit ({getCurrencySymbol()})
                                 </label>
                                 <input
                                   type="number"
@@ -1633,7 +1634,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                                 />
                                 {(Number(creditDeposit) || 0) > cartFinalTotal && (
                                   <p className="mt-1 text-[10px] font-bold text-rose-600">
-                                    Deposit (₦{(Number(creditDeposit) || 0).toLocaleString()}) exceeds credit-sale total (₦{cartFinalTotal.toLocaleString()}).
+                                    Deposit ({getCurrencySymbol()}{(Number(creditDeposit) || 0).toLocaleString()}) exceeds credit-sale total ({getCurrencySymbol()}{cartFinalTotal.toLocaleString()}).
                                   </p>
                                 )}
                               </div>
@@ -1784,7 +1785,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                             <div className="p-2 bg-white rounded-lg border border-indigo-100 flex justify-between items-center text-xs">
                               <span className="text-slate-600 font-medium">Debt Incurred Today:</span>
                               <span className="font-mono font-black text-rose-600 text-sm">
-                                ₦{Math.max(0, cartFinalTotal - (Number(creditDeposit) || 0)).toLocaleString()}
+                                {getCurrencySymbol()}{Math.max(0, cartFinalTotal - (Number(creditDeposit) || 0)).toLocaleString()}
                               </span>
                             </div>
                           </div>
@@ -1798,12 +1799,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-amber-900">Cash Tendered by Customer:</span>
                           <div className="relative">
-                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">₦</span>
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">{getCurrencySymbol()}</span>
                             <input
                               type="number"
                               value={cashTendered}
                               onChange={(e) => setCashTendered(e.target.value)}
-                              placeholder={`Exact ₦${cartFinalTotal.toLocaleString()}`}
+                              placeholder={`Exact ${getCurrencySymbol()}${cartFinalTotal.toLocaleString()}`}
                               className="w-36 pl-6 pr-2 py-1.5 bg-white border border-amber-300 rounded-lg text-right font-mono font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
                             />
                           </div>
@@ -1818,7 +1819,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                               onClick={() => setCashTendered(amt.toString())}
                               className="px-2 py-0.5 bg-amber-100/70 hover:bg-amber-200 text-amber-900 rounded font-mono text-[10px]"
                             >
-                              ₦{amt.toLocaleString()}
+                              {getCurrencySymbol()}{amt.toLocaleString()}
                             </button>
                           ))}
                         </div>
@@ -1826,7 +1827,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                         {changeDueSingle > 0 && (
                           <div className="flex justify-between font-bold text-amber-950 text-xs pt-1.5 border-t border-amber-200">
                             <span>Change Due to Customer:</span>
-                            <span className="text-emerald-700 font-mono text-sm">₦{changeDueSingle.toLocaleString()}</span>
+                            <span className="text-emerald-700 font-mono text-sm">{getCurrencySymbol()}{changeDueSingle.toLocaleString()}</span>
                           </div>
                         )}
 
@@ -2008,7 +2009,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                         <span>Split-Payment Allocation</span>
                       </div>
                       <span className="font-mono font-bold text-xs text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
-                        Total: ₦{cartFinalTotal.toLocaleString()}
+                        Total: {getCurrencySymbol()}{cartFinalTotal.toLocaleString()}
                       </span>
                     </div>
 
@@ -2020,7 +2021,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                           <span>1. Cash Amount Specified:</span>
                         </span>
                         <div className="relative">
-                          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">₦</span>
+                          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">{getCurrencySymbol()}</span>
                           <input
                             type="number"
                             value={splitCashAmount}
@@ -2040,7 +2041,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                             onClick={() => handleSetCashShare(0.5)}
                             className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-[10px]"
                           >
-                            50% (₦{Math.round(cartFinalTotal * 0.5).toLocaleString()})
+                            50% ({getCurrencySymbol()}{Math.round(cartFinalTotal * 0.5).toLocaleString()})
                           </button>
                           <button
                             type="button"
@@ -2069,12 +2070,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       {/* Optional Cash Notes Handed (Change Calculator) */}
                       {splitCashNum > 0 && (
                         <div className="pt-2 border-t border-dashed border-slate-200 flex items-center justify-between text-[11px]">
-                          <span className="text-slate-600">Physical Notes Received (₦):</span>
+                          <span className="text-slate-600">Physical Notes Received ({getCurrencySymbol()}):</span>
                           <input
                             type="number"
                             value={splitCashTendered}
                             onChange={(e) => setSplitCashTendered(e.target.value)}
-                            placeholder={`e.g. ₦${splitCashNum.toLocaleString()}`}
+                            placeholder={`e.g. ${getCurrencySymbol()}${splitCashNum.toLocaleString()}`}
                             className="w-32 px-2 py-0.5 bg-slate-50 border border-slate-200 rounded text-right font-mono text-xs focus:outline-none"
                           />
                         </div>
@@ -2082,7 +2083,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       {splitCashChangeDue > 0 && (
                         <div className="flex justify-between text-xs font-bold text-amber-900 bg-amber-50 p-1.5 rounded">
                           <span>Cash Change to Return:</span>
-                          <span className="font-mono text-emerald-700">₦{splitCashChangeDue.toLocaleString()}</span>
+                          <span className="font-mono text-emerald-700">{getCurrencySymbol()}{splitCashChangeDue.toLocaleString()}</span>
                         </div>
                       )}
                     </div>
@@ -2095,7 +2096,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                           <span>2. Route Balance:</span>
                         </span>
                         <span className="font-mono font-bold text-xs text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                          ₦{splitSecondNum.toLocaleString()}
+                          {getCurrencySymbol()}{splitSecondNum.toLocaleString()}
                         </span>
                       </div>
 
@@ -2199,10 +2200,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                           <div className="font-bold">
                             {Math.abs(splitRemainingBalance) === 0 
                               ? 'Split Fully Balanced (100% Allocated)' 
-                              : `Unallocated Balance: ₦${splitRemainingBalance.toLocaleString()}`}
+                              : `Unallocated Balance: ${getCurrencySymbol()}${splitRemainingBalance.toLocaleString()}`}
                           </div>
                           <div className="text-[10px] text-slate-500">
-                            Cash: ₦{splitCashNum.toLocaleString()} + {splitSecondMethod}: ₦{splitSecondNum.toLocaleString()}
+                            Cash: {getCurrencySymbol()}{splitCashNum.toLocaleString()} + {splitSecondMethod}: {getCurrencySymbol()}{splitSecondNum.toLocaleString()}
                           </div>
                         </div>
                       </div>

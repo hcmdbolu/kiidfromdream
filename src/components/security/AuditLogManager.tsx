@@ -33,6 +33,7 @@ import {
   Ban
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Primary top-level filter separating high-risk critical events from routine logs. */
 export type EventLevelFilter = 'ALL' | 'CRITICAL' | 'INFORMATIONAL';
 /** Secondary focus presets available when inspecting Critical audit events. */
@@ -444,7 +445,7 @@ export const AuditLogManager: React.FC = () => {
           </div>
           <p className="text-[11px] text-slate-500 mt-1">
             {patternMetrics.totalAbortedVoidAmount > 0 
-              ? `₦${patternMetrics.totalAbortedVoidAmount.toLocaleString()} aborted value tracked`
+              ? `{getCurrencySymbol()}${patternMetrics.totalAbortedVoidAmount.toLocaleString()} aborted value tracked`
               : 'Aborted counter baskets & refund logs'}
           </p>
         </div>

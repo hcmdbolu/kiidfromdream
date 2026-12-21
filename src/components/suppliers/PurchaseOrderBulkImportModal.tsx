@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { parseCSV } from '../customers/CustomerBulkImportModal';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling modal visibility, dismissal, and optional post-import callback. */
 interface PurchaseOrderBulkImportModalProps {
   isOpen: boolean;
@@ -64,7 +65,7 @@ const TARGET_FIELDS: POTargetField[] = [
   { key: 'item_name', label: 'Item Name / SKU', required: true, description: 'Line item product name or SKU serial number' },
   { key: 'quantity_ordered', label: 'Quantity Ordered', required: true, description: 'Total units ordered from supplier' },
   { key: 'quantity_received', label: 'Quantity Received', required: false, description: 'Delivered units (defaults to quantity ordered if status is RECEIVED)' },
-  { key: 'unit_cost', label: 'Wholesale Unit Cost (₦)', required: false, description: 'Cost price per unit paid to vendor' },
+  { key: 'unit_cost', label: `Wholesale Unit Cost (${getCurrencySymbol()})`, required: false, description: 'Cost price per unit paid to vendor' },
   { key: 'status', label: 'PO Status', required: false, description: 'RECEIVED, PENDING, PARTIALLY_RECEIVED, or CANCELLED' },
   { key: 'notes', label: 'Notes / Delivery Reference', required: false, description: 'Waybill number, driver notes, or legacy audit memo' },
 ];
@@ -605,7 +606,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
                 <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-200">
                   <span className="text-[10px] text-indigo-800 font-bold uppercase block">Total Purchasing Cost</span>
                   <span className="text-lg font-black text-indigo-950 font-mono">
-                    ₦{totalCostAllOrders.toLocaleString()}
+                    {getCurrencySymbol()}{totalCostAllOrders.toLocaleString()}
                   </span>
                 </div>
                 <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
@@ -681,7 +682,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
                               </div>
                             </td>
                             <td className="py-2 px-2.5 text-right font-bold text-slate-900">
-                              ₦{poCost.toLocaleString()}
+                              {getCurrencySymbol()}{poCost.toLocaleString()}
                             </td>
                             <td className="py-2 px-2.5 font-sans">
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${po.status === 'RECEIVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
@@ -735,7 +736,7 @@ export const PurchaseOrderBulkImportModal: React.FC<PurchaseOrderBulkImportModal
               <div>
                 <h3 className="text-lg font-black text-slate-900">Historical Purchase Orders Migrated!</h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                  Successfully imported <strong>{importSummary.count}</strong> purchase orders ({importSummary.itemCount} line items) totaling <strong>₦{importSummary.totalCost.toLocaleString()}</strong> into your central SQLite database.
+                  Successfully imported <strong>{importSummary.count}</strong> purchase orders ({importSummary.itemCount} line items) totaling <strong>{getCurrencySymbol()}{importSummary.totalCost.toLocaleString()}</strong> into your central SQLite database.
                 </p>
               </div>
 

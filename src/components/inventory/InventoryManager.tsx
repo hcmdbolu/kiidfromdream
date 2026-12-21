@@ -43,6 +43,7 @@ import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
 import { ActionMenu, ActionMenuItem } from '../common/ActionMenu';
 
+import { getCurrencySymbol } from '../../utils/currency';
 // Default retail categories offered alongside database-defined categories
 const RETAIL_CATEGORIES: ProductCategory[] = [
   'General',
@@ -537,12 +538,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
           </p>
         </div>
 
-        {/* Clean Grouped Action Toolbar */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
+        {/* Clean Grouped Action Toolbar — Centered & Prominently Visible */}
+        <div className="flex flex-wrap items-center justify-center gap-3 shrink-0 no-print bg-white/95 px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-xs mx-auto xl:mx-0">
           <ActionMenu
             label="Reports & Print"
             icon={<Printer className="w-4 h-4" />}
             variant="dark"
+            align="center"
             items={inventoryReportItems}
           />
 
@@ -756,12 +758,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
 
                       {/* Wholesale Cost */}
                       <td className="py-3 px-4 whitespace-nowrap font-mono">
-                        ₦{product.item_cost.toLocaleString()}
+                        {getCurrencySymbol()}{product.item_cost.toLocaleString()}
                       </td>
 
                       {/* Selling Price */}
                       <td className="py-3 px-4 whitespace-nowrap font-bold text-slate-900 font-mono">
-                        ₦{product.selling_price.toLocaleString()}
+                        {getCurrencySymbol()}{product.selling_price.toLocaleString()}
                       </td>
 
                       {/* Margin % */}
@@ -952,7 +954,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                 {/* Wholesale Cost (₦) */}
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Wholesale Item Cost (₦) *
+                    Wholesale Item Cost ({getCurrencySymbol()}) *
                   </label>
                   <input
                     type="number"
@@ -968,7 +970,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                 {/* Selling Price (₦) */}
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Selling Price (₦) *
+                    Selling Price ({getCurrencySymbol()}) *
                   </label>
                   <input
                     type="number"
@@ -1067,7 +1069,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                         {/* Bulk Selling Price */}
                         <div>
                           <label className="block text-xs font-bold text-purple-900 mb-1">
-                            Bulk Selling Price (₦ per {formData.bulk_unit}) *
+                            Bulk Selling Price ({getCurrencySymbol()} per {formData.bulk_unit}) *
                           </label>
                           <input
                             type="number"
@@ -1083,7 +1085,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                         {/* Bulk Cost Price */}
                         <div>
                           <label className="block text-xs font-bold text-purple-900 mb-1">
-                            Bulk Item Cost (₦ per {formData.bulk_unit})
+                            Bulk Item Cost ({getCurrencySymbol()} per {formData.bulk_unit})
                           </label>
                           <input
                             type="number"
@@ -1342,8 +1344,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
               </div>
               <div className="text-right font-mono text-[11px] space-y-0.5">
                 <div>Total Units: <strong>{Math.round(totalUnits * 1000) / 1000}</strong></div>
-                <div>Cost Balance: <strong>₦{Math.round(totalCostVal).toLocaleString()}</strong></div>
-                <div>Retail Value: <strong>₦{Math.round(totalRetailVal).toLocaleString()}</strong></div>
+                <div>Cost Balance: <strong>{getCurrencySymbol()}{Math.round(totalCostVal).toLocaleString()}</strong></div>
+                <div>Retail Value: <strong>{getCurrencySymbol()}{Math.round(totalRetailVal).toLocaleString()}</strong></div>
               </div>
             </div>
 
@@ -1374,10 +1376,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                       <td className="py-1 px-2">{p.product_category}</td>
                       <td className="py-1 px-2 text-right font-mono font-bold">{qty.toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>
                       <td className="py-1 px-2">{p.product_measure_unit}</td>
-                      <td className="py-1 px-2 text-right font-mono">₦{(Number(p.item_cost) || 0).toLocaleString()}</td>
-                      <td className="py-1 px-2 text-right font-mono">₦{(Number(p.selling_price) || 0).toLocaleString()}</td>
-                      <td className="py-1 px-2 text-right font-mono">₦{costBal.toLocaleString()}</td>
-                      <td className="py-1 px-2 text-right font-mono font-bold">₦{retailBal.toLocaleString()}</td>
+                      <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(p.item_cost) || 0).toLocaleString()}</td>
+                      <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(p.selling_price) || 0).toLocaleString()}</td>
+                      <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{costBal.toLocaleString()}</td>
+                      <td className="py-1 px-2 text-right font-mono font-bold">{getCurrencySymbol()}{retailBal.toLocaleString()}</td>
                       <td className="py-1 px-2">{p.status}</td>
                     </tr>
                   );
@@ -1411,7 +1413,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
               </div>
               <div className="text-right font-mono text-[11px] space-y-0.5">
                 <div>Expired Units: <strong>{Math.round(expiredUnits * 1000) / 1000}</strong></div>
-                <div>Estimated Cost Loss: <strong className="text-rose-700">₦{Math.round(expiredLoss).toLocaleString()}</strong></div>
+                <div>Estimated Cost Loss: <strong className="text-rose-700">{getCurrencySymbol()}{Math.round(expiredLoss).toLocaleString()}</strong></div>
               </div>
             </div>
 
@@ -1450,8 +1452,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                         <td className="py-1 px-2">{p.product_category}</td>
                         <td className="py-1 px-2 text-right font-mono font-bold">{qty.toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>
                         <td className="py-1 px-2">{p.product_measure_unit}</td>
-                        <td className="py-1 px-2 text-right font-mono">₦{(Number(p.item_cost) || 0).toLocaleString()}</td>
-                        <td className="py-1 px-2 text-right font-mono font-bold text-rose-700">₦{costLoss.toLocaleString()}</td>
+                        <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(p.item_cost) || 0).toLocaleString()}</td>
+                        <td className="py-1 px-2 text-right font-mono font-bold text-rose-700">{getCurrencySymbol()}{costLoss.toLocaleString()}</td>
                         <td className="py-1 px-2 font-mono">{p.expiry_date}</td>
                         <td className="py-1 px-2 text-right font-mono">{daysExpired}d</td>
                         <td className="py-1 px-2">{sup ? sup.supplier_name : p.supplier_id}</td>
@@ -1499,7 +1501,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                 <td className="py-1.5 px-2">{p.product_category}</td>
                 <td className="py-1.5 px-2">{p.product_measure_unit}</td>
                 <td className="py-1.5 px-2 text-right font-mono font-bold">{Math.round((Number(p.quantity) || 0) * 1000) / 1000}</td>
-                <td className="py-1.5 px-2 text-right font-mono">₦{(Number(p.item_cost) || 0).toLocaleString()}</td>
+                <td className="py-1.5 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(p.item_cost) || 0).toLocaleString()}</td>
                 <td className="py-1.5 px-2 border-l border-r border-slate-300" />
                 <td className="py-1.5 px-2 border-r border-slate-300" />
                 <td className="py-1.5 px-2" />

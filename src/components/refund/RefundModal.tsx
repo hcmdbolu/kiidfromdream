@@ -31,6 +31,7 @@ import {
   Split
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling the initial transaction context and modal dismissal. */
 interface RefundModalProps {
   initialTransaction: SaleTransaction | null;
@@ -69,7 +70,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [completedRefundRecord, setCompletedRefundRecord] = useState<RefundRecord | null>(null);
-  const [disbursementChannel, setDisbursementChannel] = useState<'ORIGINAL_CHANNEL' | 'STORE_VOUCHER' | 'BANK_REVERSAL' | 'CASH_OVERRIDE'>('ORIGINAL_CHANNEL');
+  const [disbursementChannel, setDisbursementChannel] = useState<'ORIGINAL_CHANNEL' | 'BANK_REVERSAL' | 'CASH_OVERRIDE'>('ORIGINAL_CHANNEL');
   const [disbursementReference, setDisbursementReference] = useState<string>('');
 
   // Check whether the currently logged-in operator holds direct refund approval privileges
@@ -115,12 +116,8 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
       setError(null);
       setSuccess(null);
 
-      // Default disbursement channel: Cash -> Cash; Non-cash (POS/Bank) -> Store Voucher
-      if (currentTx.payment_method === 'Cash') {
-        setDisbursementChannel('ORIGINAL_CHANNEL');
-      } else {
-        setDisbursementChannel('STORE_VOUCHER');
-      }
+      // Automatic Complete Reversal: always default to the original payment channel (Cash, POS, Bank Transfer, or Credit Reversal)
+      setDisbursementChannel('ORIGINAL_CHANNEL');
       setDisbursementReference('');
     }
   }, [selectedTxId, currentTx, getRefundableItemsForTransaction]);
@@ -302,7 +299,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
   const paymentDetails = useMemo(() => {
     if (!currentTx) return null;
     if (currentTx.payment_splits && currentTx.payment_splits.length > 0) {
-      const splitDescriptions = currentTx.payment_splits.map(s => `${s.method}: ₦${s.amount.toLocaleString()}`).join(', ');
+      const splitDescriptions = currentTx.payment_splits.map(s => `${s.method}: ${getCurrencySymbol()}${s.amount.toLocaleString()}`).join(', ');
       return {
         type: 'Split',
         label: `Split Payment (${splitDescriptions}) - Proportionately Debited`,
@@ -437,7 +434,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                 }
                 return matched.map(s => (
                   <option key={s.transaction_id} value={s.transaction_id}>
-                    {s.transaction_id} • ₦{s.final_amount.toLocaleString()} ({s.payment_method}) • {s.date_time} {s.status === 'REFUNDED' ? '[ALREADY REFUNDED]' : s.status === 'PARTIALLY_REFUNDED' ? '[PARTIAL REFUND]' : ''}
+                    {s.transaction_id} • {getCurrencySymbol()}{s.final_amount.toLocaleString()} ({s.payment_method}) • {s.date_time} {s.status === 'REFUNDED' ? '[ALREADY REFUNDED]' : s.status === 'PARTIALLY_REFUNDED' ? '[PARTIAL REFUND]' : ''}
                   </option>
                 ));
               })()}
@@ -469,18 +466,18 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
                   <div>
                     <span className="text-slate-400 block text-[10px] uppercase font-bold">Original Net Total</span>
-                    <span className="font-bold font-mono text-slate-900 text-xs">₦{currentTx.final_amount.toLocaleString()}</span>
+                    <span className="font-bold font-mono text-slate-900 text-xs">{getCurrencySymbol()}{currentTx.final_amount.toLocaleString()}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px] uppercase font-bold">Already Refunded</span>
                     <span className={`font-bold font-mono text-xs ${refundSummary.alreadyRefundedTotal > 0 ? 'text-rose-600' : 'text-slate-500'}`}>
-                      ₦{refundSummary.alreadyRefundedTotal.toLocaleString()}
+                      {getCurrencySymbol()}{refundSummary.alreadyRefundedTotal.toLocaleString()}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px] uppercase font-bold">Max Returnable Balance</span>
                     <span className="font-bold font-mono text-emerald-700 text-xs">
-                      ₦{refundSummary.remainingRefundableTotal.toLocaleString()}
+                      {getCurrencySymbol()}{refundSummary.remainingRefundableTotal.toLocaleString()}
                     </span>
                   </div>
                   <div>
@@ -510,19 +507,19 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
-                        onClick={() => setDisbursementChannel('STORE_VOUCHER')}
+                        onClick={() => setDisbursementChannel('ORIGINAL_CHANNEL')}
                         className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
-                          disbursementChannel === 'STORE_VOUCHER'
-                            ? 'bg-blue-50/80 border-blue-500 shadow-xs ring-1 ring-blue-500'
+                          disbursementChannel === 'ORIGINAL_CHANNEL'
+                            ? 'bg-emerald-50/80 border-emerald-500 shadow-xs ring-1 ring-emerald-500'
                             : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-600'
                         }`}
                       >
                         <div className="flex items-center justify-between mb-1">
-                          <span className="text-xs font-bold text-slate-900">Store Voucher</span>
-                          <span className="text-[9px] bg-blue-100 text-blue-800 font-bold px-1.5 py-0.5 rounded">Recommended</span>
+                          <span className="text-xs font-bold text-slate-900">Original Channel</span>
+                          <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded">Automatic</span>
                         </div>
                         <p className="text-[10px] text-slate-500 leading-tight">
-                          Issue printable voucher. Zero drawer float impact.
+                          Auto-reverse on {currentTx.payment_method} &amp; update ledger.
                         </p>
                       </button>
 
@@ -585,6 +582,14 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                     )}
                   </div>
                 )}
+              </div>
+
+              {/* Automatic Complete Reversal Policy Notice */}
+              <div className="rounded-xl bg-emerald-50/80 border border-emerald-200 px-3.5 py-2.5 text-[11px] text-emerald-900 flex items-start gap-2">
+                <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Automatic Complete Reversal:</strong> Confirming this refund automatically restocks returned quantities, reverses net sales and customer credit debt, updates the selected Cash/POS/Bank ledger, and preserves the original receipt with a linked audit record.
+                </span>
               </div>
 
               {/* One-Click Action Banner: Full Refund vs Custom Item Selection */}
@@ -657,7 +662,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                             <td className="py-2.5 px-3">
                               <div className="font-bold text-slate-900">{item.item_name}</div>
                               <div className="text-[10px] text-slate-400 font-mono">
-                                {item.item_sn} • ₦{item.unit_price.toLocaleString()}/{item.unit}
+                                {item.item_sn} • {getCurrencySymbol()}{item.unit_price.toLocaleString()}/{item.unit}
                               </div>
                             </td>
 
@@ -699,7 +704,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                             </td>
 
                             <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
-                              ₦{lineRefund.toLocaleString()}
+                              {getCurrencySymbol()}{lineRefund.toLocaleString()}
                             </td>
                           </tr>
                         );
@@ -760,7 +765,7 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
                   <div>
                     <span className="text-slate-500 text-[10px] block uppercase font-bold">Total Customer Refund Due:</span>
                     <span className="text-xl font-black font-mono text-rose-700">
-                      ₦{calculatedTotalRefundAmount.toLocaleString()}
+                      {getCurrencySymbol()}{calculatedTotalRefundAmount.toLocaleString()}
                     </span>
                     <p className="text-[10px] text-slate-500 mt-0.5">
                       Exact net amount returned to customer.
@@ -861,8 +866,8 @@ export const RefundModal: React.FC<RefundModalProps> = ({ initialTransaction, on
             >
               <span>
                 {isFullRefundSelected 
-                  ? `Confirm Full Refund (₦${calculatedTotalRefundAmount.toLocaleString()})`
-                  : `Confirm Refund (₦${calculatedTotalRefundAmount.toLocaleString()})`
+                  ? `Confirm Full Refund (${getCurrencySymbol()}${calculatedTotalRefundAmount.toLocaleString()})`
+                  : `Confirm Refund (${getCurrencySymbol()}${calculatedTotalRefundAmount.toLocaleString()})`
                 }
               </span>
               <ArrowRight className="w-4 h-4" />

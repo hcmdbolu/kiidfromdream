@@ -1593,10 +1593,50 @@ app.post('/api/products', requireRole('Manager', 'Admin', 'Super Admin'), (req: 
       // Stock is owned by the server (sales, refunds, receiving, counts). Edits that do not
       // explicitly modify stock must never overwrite live stock with a stale client copy.
       const existingProd = db.products.find(p => p.item_sn === product.item_sn);
+      const prevQty = existingProd ? (Number(existingProd.quantity) || 0) : 0;
       if (existingProd && (preserveServerQuantity || product.quantity === undefined || product.quantity === null)) {
         product.quantity = existingProd.quantity;
       }
+      const nextQty = Number(product.quantity) || 0;
       sqliteDb.upsertProduct(product);
+      const qtyDelta = Math.round((nextQty - prevQty) * 1000) / 1000;
+      if (!existingProd && nextQty > 0) {
+        sqliteDb.addStockMovement({
+          timestamp: new Date().toISOString(),
+          item_sn: product.item_sn,
+          item_name: product.item_name || product.item_sn,
+          movement_type: 'INITIAL_STOCK',
+          reference_id: `INIT-${product.item_sn}`,
+          opening_balance: 0,
+          additions: nextQty,
+          stock_sold: 0,
+          other_deductions: 0,
+          returns_added: 0,
+          closing_balance: nextQty,
+          unit: product.product_measure_unit || 'units',
+          staff_id: (req as any).staff?.staff_id || '',
+          staff_name: (req as any).staff?.staff_name || '',
+          notes: 'Initial opening stock on product creation',
+        });
+      } else if (existingProd && Math.abs(qtyDelta) > 0.0001) {
+        sqliteDb.addStockMovement({
+          timestamp: new Date().toISOString(),
+          item_sn: product.item_sn,
+          item_name: product.item_name || existingProd.item_name || product.item_sn,
+          movement_type: 'MANUAL_ADJUSTMENT',
+          reference_id: `ADJ-${Date.now()}`,
+          opening_balance: prevQty,
+          additions: qtyDelta > 0 ? qtyDelta : 0,
+          stock_sold: 0,
+          other_deductions: qtyDelta < 0 ? Math.abs(qtyDelta) : 0,
+          returns_added: 0,
+          closing_balance: nextQty,
+          unit: product.product_measure_unit || existingProd.product_measure_unit || 'units',
+          staff_id: (req as any).staff?.staff_id || '',
+          staff_name: (req as any).staff?.staff_name || '',
+          notes: 'Manual inventory quantity update',
+        });
+      }
       const idx = db.products.findIndex(p => p.item_sn === product.item_sn);
       if (idx !== -1) {
         db.products[idx] = { ...db.products[idx], ...product };
@@ -1631,10 +1671,32 @@ app.post('/api/products/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (
     for (const prod of newProducts) {
       if (!prod || !prod.item_sn) continue;
       const idx = db.products.findIndex(p => p.item_sn === prod.item_sn);
+      const prevQty = idx !== -1 ? (Number(db.products[idx].quantity) || 0) : 0;
       if (idx !== -1 && (prod.quantity === undefined || prod.quantity === null)) {
         prod.quantity = db.products[idx].quantity;
       }
+      const nextQty = Number(prod.quantity) || 0;
       sqliteDb.upsertProduct(prod);
+      const bulkDelta = Math.round((nextQty - prevQty) * 1000) / 1000;
+      if (Math.abs(bulkDelta) > 0.0001) {
+        sqliteDb.addStockMovement({
+          timestamp: new Date().toISOString(),
+          item_sn: prod.item_sn,
+          item_name: prod.item_name || prod.item_sn,
+          movement_type: 'BULK_IMPORT',
+          reference_id: `IMPORT-${Date.now()}`,
+          opening_balance: prevQty,
+          additions: bulkDelta > 0 ? bulkDelta : 0,
+          stock_sold: 0,
+          other_deductions: bulkDelta < 0 ? Math.abs(bulkDelta) : 0,
+          returns_added: 0,
+          closing_balance: nextQty,
+          unit: prod.product_measure_unit || 'units',
+          staff_id: (req as any).staff?.staff_id || '',
+          staff_name: (req as any).staff?.staff_name || '',
+          notes: 'Bulk catalog import stock update',
+        });
+      }
       if (idx !== -1) {
         db.products[idx] = { ...db.products[idx], ...prod };
       } else {
@@ -1659,6 +1721,24 @@ app.post('/api/products/bulk', requireRole('Manager', 'Admin', 'Super Admin'), (
 
 // 10a. Cycle Counts Query (supports optional date-range, varianceType, and search filters)
 // Returns filtered stocktake history from SQLite, or the full table when no filter parameters are supplied
+app.get('/api/stock-movements', (req: Request, res: Response) => {
+  try {
+    const itemSn = typeof req.query.item_sn === 'string' && req.query.item_sn.trim() ? req.query.item_sn.trim() : undefined;
+    const startDate = typeof req.query.startDate === 'string' && req.query.startDate.trim() ? req.query.startDate.trim() : undefined;
+    const endDate = typeof req.query.endDate === 'string' && req.query.endDate.trim() ? req.query.endDate.trim() : undefined;
+    const movements = sqliteDb.getStockMovements({ itemSn, startDate, endDate });
+    res.json({
+      success: true,
+      movements,
+      count: movements.length,
+      version: db.version,
+    });
+  } catch (err: any) {
+    console.error('Error in GET /api/stock-movements:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.get('/api/cycle-counts', (req: Request, res: Response) => {
   try {
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;

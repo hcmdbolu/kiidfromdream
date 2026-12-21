@@ -30,6 +30,7 @@ import {
   Sparkles
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling visibility and dismissal of the barcode diagnostic modal. */
 interface BarcodeDiagnosticModalProps {
   isOpen: boolean;
@@ -317,7 +318,7 @@ export const BarcodeDiagnosticModal: React.FC<BarcodeDiagnosticModalProps> = ({ 
 
                   <div className="text-right">
                     <div className="text-sm font-mono font-black text-emerald-900">
-                      ₦{currentResult.matchedProduct.selling_price.toLocaleString()}
+                      {getCurrencySymbol()}{currentResult.matchedProduct.selling_price.toLocaleString()}
                     </div>
                     <div className="text-[10px] font-semibold text-emerald-700">
                       In Stock: {currentResult.matchedProduct.quantity} {currentResult.matchedProduct.product_measure_unit}

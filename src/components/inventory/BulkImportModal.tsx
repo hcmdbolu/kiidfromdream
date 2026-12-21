@@ -32,6 +32,7 @@ import {
   CheckCheck
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props accepted by the BulkImportModal component. */
 interface BulkImportModalProps {
   isOpen: boolean;
@@ -52,10 +53,10 @@ export interface TargetField {
 const TARGET_FIELDS: TargetField[] = [
   { key: 'item_name', label: 'Product Name', required: true, description: 'Product title (e.g., Basmati Rice 5kg, Milk 1L)' },
   { key: 'product_category', label: 'Category', required: true, description: 'General, Groceries, Beverages, Food & Snacks, Perishables, Frozen Goods, etc.' },
-  { key: 'selling_price', label: 'Unit Price (Selling)', required: true, description: 'Retail counter selling price in ₦ per unit' },
+  { key: 'selling_price', label: 'Unit Price (Selling)', required: true, description: `Retail counter selling price in ${getCurrencySymbol()} per unit` },
   { key: 'quantity', label: 'Initial Stock (Float / Decimal)', required: true, description: 'Current available stock — supports float numbers (e.g., 60.5 kg, 45.75 kg, 120 pieces)' },
   { key: 'product_measure_unit', label: 'Measurement Type', required: true, description: 'Unit of measure: PCS, PIECES, KG, PACK, BOX, CARTON, BOTTLE, CAN, BAG, LITERS, or TONS' },
-  { key: 'item_cost', label: 'Wholesale Cost', required: false, description: 'Acquisition / landing cost in ₦ (defaults to 70% of price)' },
+  { key: 'item_cost', label: 'Wholesale Cost', required: false, description: `Acquisition / landing cost in ${getCurrencySymbol()} (defaults to 70% of price)` },
   { key: 'reorder_level', label: 'Reorder Level', required: false, description: 'Low stock threshold — supports float decimals (e.g. 15.5 kg, 20 pieces)' },
   { key: 'expiry_date', label: 'Expiry Date', required: false, description: 'Date format YYYY-MM-DD (defaults to 30 days ahead)' },
   { key: 'supplier_id', label: 'Supplier ID', required: false, description: 'Vendor code e.g. SUP-00001 (defaults to primary supplier)' },
@@ -437,7 +438,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
       // 2. Validate Selling Price
       const sellingPrice = parseNumeric(rawValues.price, 0);
       if (sellingPrice <= 0) {
-        errors.push('Unit Price must be greater than ₦0');
+        errors.push(`Unit Price must be greater than ${getCurrencySymbol()}0`);
       }
 
       // 3. Validate Initial Stock (Supports float numbers e.g. 60.5 kg, 45.75 kg)
@@ -966,7 +967,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <div className="text-[11px] font-medium text-slate-500">Total Stock Value</div>
                   <div className="text-lg font-bold text-slate-900 font-mono mt-0.5">
-                    ₦{totalStockValue.toLocaleString()}
+                    {getCurrencySymbol()}{totalStockValue.toLocaleString()}
                   </div>
                 </div>
               </div>
@@ -1042,7 +1043,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
                           </td>
 
                           <td className="py-2.5 px-3 font-mono font-bold text-slate-800">
-                            ₦{p.item.selling_price.toLocaleString()}
+                            {getCurrencySymbol()}{p.item.selling_price.toLocaleString()}
                           </td>
 
                           <td className="py-2.5 px-3 font-mono font-bold text-slate-800">
@@ -1054,7 +1055,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
                           </td>
 
                           <td className="py-2.5 px-3 font-mono text-slate-500">
-                            ₦{p.item.item_cost.toLocaleString()}
+                            {getCurrencySymbol()}{p.item.item_cost.toLocaleString()}
                           </td>
 
                           <td className="py-2.5 px-3 font-mono text-slate-500 text-[11px]">

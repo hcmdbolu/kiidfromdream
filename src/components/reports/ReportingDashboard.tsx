@@ -58,6 +58,9 @@ import {
   Activity
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
+import { ProductStockAccountReport } from './ProductStockAccountReport';
+import { DiscountRefundReturnReport } from './DiscountRefundReturnReport';
 /** Props accepted by the ReportingDashboard component. */
 interface ReportingDashboardProps {
   /** Optional callback triggered from low-stock alerts to open a quick reorder PO for a supplier and SKU. */
@@ -100,6 +103,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
   };
+
+  // Active reporting view tab: Executive P&L (default), Discount/Refund/Return Ledger, or Product Stock Account Ledger
+  const [activeReportView, setActiveReportView] = useState<'EXECUTIVE' | 'DISCOUNT_REFUND_RETURN' | 'PRODUCT_STOCK_ACCOUNT'>('EXECUTIVE');
 
   // Active reporting period filter state (defaults to Today; custom range defaults to month-to-date)
   const [dateRange, setDateRange] = useState<ReportDateRange>('today');
@@ -1952,8 +1958,57 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   return (
     <div className="max-w-7xl mx-auto px-5 sm:px-6 lg:px-8 py-6 space-y-6">
       
+      {/* Top Report Module Switcher (Always Visible & Centered on Screen) */}
+      <div className="no-print flex flex-wrap items-center justify-center sm:justify-start gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setActiveReportView('EXECUTIVE')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeReportView === 'EXECUTIVE'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          Executive Report &amp; Profit or Loss
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveReportView('DISCOUNT_REFUND_RETURN')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeReportView === 'DISCOUNT_REFUND_RETURN'
+              ? 'bg-amber-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          Discounts, Refunds &amp; Returns Report
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveReportView('PRODUCT_STOCK_ACCOUNT')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeReportView === 'PRODUCT_STOCK_ACCOUNT'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          Product Stock Account (Daily Ledger)
+        </button>
+      </div>
+
+      {activeReportView === 'DISCOUNT_REFUND_RETURN' && (
+        <div id="printable-discount-refund-return-wrapper">
+          <DiscountRefundReturnReport />
+        </div>
+      )}
+
+      {activeReportView === 'PRODUCT_STOCK_ACCOUNT' && (
+        <div id="printable-product-stock-account-wrapper">
+          <ProductStockAccountReport />
+        </div>
+      )}
+
       {/* Interactive Screen Dashboard (excluded from print output via .no-print) */}
-      <div className="no-print space-y-6">
+      <div className={`no-print space-y-6 ${activeReportView !== 'EXECUTIVE' ? 'hidden' : ''}`}>
       {/* Row 1: Executive Header, Active Period Badge, Live DB Sync Status & Export/Print Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="min-w-0">
@@ -2161,10 +2216,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between text-slate-500 text-xs sm:text-sm">
             <span className="font-bold text-slate-700">Retail Gross Sales</span>
-            <DollarSign className="w-5 h-5 text-emerald-600 shrink-0" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-slate-950 font-mono whitespace-nowrap tracking-tight">
-            ₦{retailGrossSales.toLocaleString()}
+            {getCurrencySymbol()}{retailGrossSales.toLocaleString()}
           </div>
           <div className="text-xs text-slate-500 font-medium">
             <span>{relevantSales.length} Total Transaction(s)</span>
@@ -2178,7 +2232,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <Tag className="w-5 h-5 text-amber-600 shrink-0" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-amber-800 font-mono whitespace-nowrap tracking-tight">
-            ₦{totalDiscountsGiven.toLocaleString()}
+            {getCurrencySymbol()}{totalDiscountsGiven.toLocaleString()}
           </div>
           <div className="text-xs text-amber-700 font-medium">
             <span>{discountPercentageOfSales}% of Retail • {discountedSalesCount} Order(s)</span>
@@ -2192,7 +2246,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <RotateCcw className="w-5 h-5 text-rose-500 shrink-0" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-rose-600 font-mono whitespace-nowrap tracking-tight">
-            ₦{totalRefundAmount.toLocaleString()}
+            {getCurrencySymbol()}{totalRefundAmount.toLocaleString()}
           </div>
           <div className="text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>{totalRefundCount} Event(s)</span>
@@ -2207,12 +2261,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <TrendingUp className="w-5 h-5 text-blue-600 shrink-0" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-blue-900 font-mono whitespace-nowrap tracking-tight">
-            ₦{netRevenue.toLocaleString()}
+            {getCurrencySymbol()}{netRevenue.toLocaleString()}
           </div>
           <div className="text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Accrual Billed</span>
             <span className="text-emerald-700 font-semibold font-mono" title="Actual collected cash inflow">
-              ₦{paymentReconciliation.totalReconciled.toLocaleString()} collected
+              {getCurrencySymbol()}{paymentReconciliation.totalReconciled.toLocaleString()} collected
             </span>
           </div>
         </div>
@@ -2224,11 +2278,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <ShieldCheck className={`w-5 h-5 shrink-0 ${grossProfit < 0 ? 'text-rose-600' : 'text-emerald-600'}`} />
           </div>
           <div className={`text-2xl sm:text-3xl font-black font-mono whitespace-nowrap tracking-tight ${grossProfit < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-            ₦{grossProfit.toLocaleString()}
+            {getCurrencySymbol()}{grossProfit.toLocaleString()}
           </div>
           <div className={`text-xs font-semibold flex items-center justify-between gap-2 ${grossProfit < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
             <span>{profitMargin}% Net Margin</span>
-            <span className="text-slate-500 text-[11px] font-normal font-mono">COGS ₦{netCogs.toLocaleString()}</span>
+            <span className="text-slate-500 text-[11px] font-normal font-mono">COGS {getCurrencySymbol()}{netCogs.toLocaleString()}</span>
           </div>
         </div>
 
@@ -2239,14 +2293,14 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <Clock className="w-5 h-5 text-indigo-600 shrink-0" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-indigo-950 font-mono whitespace-nowrap tracking-tight">
-            ₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}
+            {getCurrencySymbol()}{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}
           </div>
           <div className="text-xs text-indigo-800 flex items-center justify-between gap-2 font-medium">
             <span>{creditDebtSummary.activeDebtorCount} Active Debtor(s)</span>
             {creditDebtSummary.periodNewDebtIncurred > 0 ? (
-              <span className="text-amber-800 font-mono text-[11px] font-bold">+₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} new</span>
+              <span className="text-amber-800 font-mono text-[11px] font-bold">+{getCurrencySymbol()}{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} new</span>
             ) : (
-              <span className="text-slate-400 font-mono text-[11px]">₦0 new</span>
+              <span className="text-slate-400 font-mono text-[11px]">{getCurrencySymbol()}0 new</span>
             )}
           </div>
         </div>
@@ -2268,13 +2322,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                 </span>
               </div>
               <p className="text-xs text-amber-200/80 mt-0.5">
-                Total discounts of <strong>₦{totalDiscountsGiven.toLocaleString()}</strong> authorized across <strong>{discountedSalesCount}</strong> orders. All discounts are tracked against wholesale cost floors and manager authorizations.
+                Total discounts of <strong>{getCurrencySymbol()}{totalDiscountsGiven.toLocaleString()}</strong> authorized across <strong>{discountedSalesCount}</strong> orders. All discounts are tracked against wholesale cost floors and manager authorizations.
               </p>
             </div>
           </div>
           <div className="text-right shrink-0">
             <span className="text-[11px] text-amber-300/80 block">Discounts Allowed</span>
-            <span className="font-mono text-lg font-bold text-amber-400">₦{totalDiscountsGiven.toLocaleString()}</span>
+            <span className="font-mono text-lg font-bold text-amber-400">{getCurrencySymbol()}{totalDiscountsGiven.toLocaleString()}</span>
           </div>
         </div>
       )}
@@ -2294,7 +2348,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                 </span>
               </div>
               <p className="text-xs text-rose-200/80 mt-0.5">
-                Total refunded sum of <strong>₦{totalRefundAmount.toLocaleString()}</strong> has been automatically deducted from Gross Sales, drawer balances, and payment channels with <strong>{returnedQuantity}</strong> units restocked with precision.
+                Total refunded sum of <strong>{getCurrencySymbol()}{totalRefundAmount.toLocaleString()}</strong> has been automatically deducted from Gross Sales, drawer balances, and payment channels with <strong>{returnedQuantity}</strong> units restocked with precision.
               </p>
             </div>
           </div>
@@ -2303,7 +2357,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <div className="text-right">
               <span className="text-[10px] text-rose-300 uppercase tracking-wider block">Net Sales Deduction</span>
               <span className="text-sm font-bold font-mono text-rose-400">
-                -₦{totalRefundAmount.toLocaleString()}
+                -{getCurrencySymbol()}{totalRefundAmount.toLocaleString()}
               </span>
             </div>
             <div className="h-8 w-px bg-rose-800/60" />
@@ -2341,7 +2395,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           <div className="text-right">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Voided Potential</span>
             <span className="text-sm font-bold font-mono text-rose-400">
-              ₦{relevantVoidedOrders.reduce((sum, v) => sum + (Number(v.total_amount) || 0), 0).toLocaleString()}
+              {getCurrencySymbol()}{relevantVoidedOrders.reduce((sum, v) => sum + (Number(v.total_amount) || 0), 0).toLocaleString()}
             </span>
           </div>
           <div className="h-8 w-px bg-slate-800" />
@@ -2411,15 +2465,15 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <div className="space-y-0.5 font-mono">
                     <div className="flex justify-between gap-4 text-blue-300">
                       <span>Net Sales:</span>
-                      <strong>₦{trendData[hoveredTrendIndex].revenue.toLocaleString()}</strong>
+                      <strong>{getCurrencySymbol()}{trendData[hoveredTrendIndex].revenue.toLocaleString()}</strong>
                     </div>
                     <div className="flex justify-between gap-4 text-slate-400">
                       <span>Historical COGS:</span>
-                      <span>₦{trendData[hoveredTrendIndex].cogs.toLocaleString()}</span>
+                      <span>{getCurrencySymbol()}{trendData[hoveredTrendIndex].cogs.toLocaleString()}</span>
                     </div>
                     <div className="flex justify-between gap-4 text-emerald-400 font-bold">
                       <span>Gross Profit:</span>
-                      <strong>₦{trendData[hoveredTrendIndex].profit.toLocaleString()} ({trendData[hoveredTrendIndex].margin}%)</strong>
+                      <strong>{getCurrencySymbol()}{trendData[hoveredTrendIndex].profit.toLocaleString()} ({trendData[hoveredTrendIndex].margin}%)</strong>
                     </div>
                   </div>
                 </div>
@@ -2448,7 +2502,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       <g key={idx}>
                         <line x1="60" y1={y} x2="730" y2={y} stroke="#f1f5f9" strokeWidth="1" strokeDasharray={pct === 0 ? 'none' : '3 3'} />
                         <text x="50" y={y + 3} textAnchor="end" fill="#94a3b8">
-                          ₦{val >= 1000000 ? `${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `${Math.round(val / 1000)}k` : val}
+                          {getCurrencySymbol()}{val >= 1000000 ? `${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `${Math.round(val / 1000)}k` : val}
                         </text>
                       </g>
                     );
@@ -2535,15 +2589,15 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-xs">
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-500 text-[10px] block">TOTAL NET SALES:</span>
-                  <span className="font-bold font-mono text-blue-900 text-sm">₦{netRevenue.toLocaleString()}</span>
+                  <span className="font-bold font-mono text-blue-900 text-sm">{getCurrencySymbol()}{netRevenue.toLocaleString()}</span>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-500 text-[10px] block">INVENTORY COGS:</span>
-                  <span className="font-bold font-mono text-slate-800 text-sm">₦{netCogs.toLocaleString()}</span>
+                  <span className="font-bold font-mono text-slate-800 text-sm">{getCurrencySymbol()}{netCogs.toLocaleString()}</span>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-500 text-[10px] block">REALIZED GROSS PROFIT:</span>
-                  <span className="font-bold font-mono text-emerald-700 text-sm">₦{grossProfit.toLocaleString()}</span>
+                  <span className="font-bold font-mono text-emerald-700 text-sm">{getCurrencySymbol()}{grossProfit.toLocaleString()}</span>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-500 text-[10px] block">NET CONVERSION MARGIN:</span>
@@ -2618,7 +2672,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                                 {hovered?.category}
                               </span>
                               <span className="text-sm font-black font-mono text-slate-900 block">
-                                ₦{hovered?.profit.toLocaleString()}
+                                {getCurrencySymbol()}{hovered?.profit.toLocaleString()}
                               </span>
                               <span className="text-[10px] text-emerald-700 font-bold block">
                                 {hovered?.share}% of Profit
@@ -2632,7 +2686,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                             Total Profit
                           </span>
                           <span className="text-sm font-black font-mono text-emerald-700 block">
-                            ₦{grossProfit.toLocaleString()}
+                            {getCurrencySymbol()}{grossProfit.toLocaleString()}
                           </span>
                           <span className="text-[10px] text-slate-500 block">
                             {categoryProfitData.length} Categories
@@ -2658,7 +2712,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           <span className="font-bold text-slate-900 truncate max-w-[120px]">{cat.category}</span>
                         </div>
                         <div className="text-right">
-                          <span className="font-mono font-bold text-slate-900 block">₦{cat.profit.toLocaleString()}</span>
+                          <span className="font-mono font-bold text-slate-900 block">{getCurrencySymbol()}{cat.profit.toLocaleString()}</span>
                           <span className="text-[10px] text-slate-500">{cat.share}% share • {cat.margin}% margin</span>
                         </div>
                       </div>
@@ -2704,7 +2758,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                         <span className={`font-mono font-bold text-sm ${
                           isTotal ? 'text-emerald-700' : isDeduction ? 'text-rose-600' : 'text-slate-900'
                         }`}>
-                          {isDeduction ? `-₦${item.amount.toLocaleString()}` : `₦${item.amount.toLocaleString()}`}
+                          {isDeduction ? `-${getCurrencySymbol()}${item.amount.toLocaleString()}` : `${getCurrencySymbol()}${item.amount.toLocaleString()}`}
                         </span>
                       </div>
                     </div>
@@ -2805,7 +2859,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     Showing <strong>{filteredPaymentCollectionRows.length}</strong> recorded transaction(s) in <strong>{paymentReportTab}</strong> ({dateRangeLabel})
                   </span>
                   <span className="font-mono font-black text-blue-950 text-sm">
-                    Total Collected: ₦{Math.round(totalCollected).toLocaleString()}
+                    Total Collected: {getCurrencySymbol()}{Math.round(totalCollected).toLocaleString()}
                   </span>
                 </div>
 
@@ -2817,7 +2871,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                         <th className="py-2.5 px-4">Customer / Source</th>
                         <th className="py-2.5 px-4">Payment Channel</th>
                         <th className="py-2.5 px-4">Reference No.</th>
-                        <th className="py-2.5 px-4 text-right">Amount Received (₦)</th>
+                        <th className="py-2.5 px-4 text-right">Amount Received ({getCurrencySymbol()})</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -2847,7 +2901,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                               <span className="ml-1.5 text-[10px] text-slate-500">{row.account_label}</span>
                             </td>
                             <td className="py-2 px-4 font-mono text-[11px] text-slate-600">{row.reference}</td>
-                            <td className="py-2 px-4 text-right font-mono font-bold text-slate-950">₦{Math.round(row.amount).toLocaleString()}</td>
+                            <td className="py-2 px-4 text-right font-mono font-bold text-slate-950">{getCurrencySymbol()}{Math.round(row.amount).toLocaleString()}</td>
                           </tr>
                         ))
                       )}
@@ -2859,7 +2913,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                             PERIOD TOTAL ({filteredPaymentCollectionRows.length} Transactions)
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono text-sm text-emerald-300">
-                            ₦{Math.round(totalCollected).toLocaleString()}
+                            {getCurrencySymbol()}{Math.round(totalCollected).toLocaleString()}
                           </td>
                         </tr>
                       </tfoot>
@@ -2931,10 +2985,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     <tr>
                       <th className="py-2.5 px-4">Product</th>
                       <th className="py-2.5 px-4 text-center">Qty. Sold</th>
-                      <th className="py-2.5 px-4 text-right">Unit Price (₦)</th>
-                      <th className="py-2.5 px-4 text-right">Gross Sales (₦)</th>
-                      <th className="py-2.5 px-4 text-right">Discount (₦)</th>
-                      <th className="py-2.5 px-4 text-right">Net Sales (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Unit Price ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right">Gross Sales ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right">Discount ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right">Net Sales ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-center">Period</th>
                     </tr>
                   </thead>
@@ -2955,12 +3009,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-800">
                             {r.qtySold.toLocaleString(undefined, { maximumFractionDigits: 3 })} <span className="text-[10px] font-normal text-slate-400">{r.unit}</span>
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-slate-700">₦{r.unitPrice.toLocaleString()}</td>
-                          <td className="py-2.5 px-4 text-right font-mono text-slate-800">₦{r.grossSales.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-slate-700">{getCurrencySymbol()}{r.unitPrice.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-slate-800">{getCurrencySymbol()}{r.grossSales.toLocaleString()}</td>
                           <td className="py-2.5 px-4 text-right font-mono text-amber-700">
-                            {r.discountTotal > 0 ? `-₦${r.discountTotal.toLocaleString()}` : '₦0'}
+                            {r.discountTotal > 0 ? `-${getCurrencySymbol()}${r.discountTotal.toLocaleString()}` : `${getCurrencySymbol()}0`}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono font-black text-slate-950">₦{r.netSales.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-black text-slate-950">{getCurrencySymbol()}{r.netSales.toLocaleString()}</td>
                           <td className="py-2.5 px-4 text-center text-[11px] text-slate-500 whitespace-nowrap">{r.period}</td>
                         </tr>
                       ))
@@ -2972,9 +3026,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                         <td className="py-2.5 px-4">TOTALS ({visibleRows.length} Product{visibleRows.length === 1 ? '' : 's'})</td>
                         <td className="py-2.5 px-4 text-center font-mono">{sumQty.toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>
                         <td className="py-2.5 px-4 text-right text-slate-400">—</td>
-                        <td className="py-2.5 px-4 text-right font-mono">₦{sumGross.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 text-right font-mono text-amber-300">-₦{sumDisc.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 text-right font-mono text-emerald-300">₦{sumNet.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono">{getCurrencySymbol()}{sumGross.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-amber-300">-{getCurrencySymbol()}{sumDisc.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-emerald-300">{getCurrencySymbol()}{sumNet.toLocaleString()}</td>
                         <td className="py-2.5 px-4 text-center text-[10px] text-slate-300">{dateRangeLabel}</td>
                       </tr>
                     </tfoot>
@@ -3102,9 +3156,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       <th className="py-2.5 px-4">Category</th>
                       <th className="py-2.5 px-4 text-center">Volume Sold</th>
                       <th className="py-2.5 px-4 text-center">Volume Available</th>
-                      <th className="py-2.5 px-4 text-right">Net Sales (₦)</th>
-                      <th className="py-2.5 px-4 text-right">Historical COGS (₦)</th>
-                      <th className="py-2.5 px-4 text-right">Gross Profit (₦)</th>
+                      <th className="py-2.5 px-4 text-right">Net Sales ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right">Historical COGS ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right">Gross Profit ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-center">Margin %</th>
                       <th className="py-2.5 px-4 text-center">Profitability Health Status</th>
                     </tr>
@@ -3126,18 +3180,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           {p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} <span className="text-[10px] font-normal text-indigo-400">{p.unit}</span>
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
-                          ₦{p.revenue.toLocaleString()}
+                          {getCurrencySymbol()}{p.revenue.toLocaleString()}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono text-slate-600">
-                          <div>₦{p.cogs.toLocaleString()}</div>
+                          <div>{getCurrencySymbol()}{p.cogs.toLocaleString()}</div>
                           {p.avgUnitCost > 0 && (
                             <span className="block text-[10px] text-slate-400">
-                              @ ₦{p.avgUnitCost.toLocaleString()}/{p.unit}
+                              @ {getCurrencySymbol()}{p.avgUnitCost.toLocaleString()}/{p.unit}
                             </span>
                           )}
                         </td>
                         <td className={`py-2.5 px-4 text-right font-mono font-black ${p.profit < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                          ₦{p.profit.toLocaleString()}
+                          {getCurrencySymbol()}{p.profit.toLocaleString()}
                         </td>
                         <td className="py-2.5 px-4 text-center">
                           <span className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
@@ -3187,13 +3241,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           {totalVolAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail
                         </td>
                         <td className="py-3 px-4 text-right font-black text-white">
-                          ₦{totalNetSalesVal.toLocaleString()}
+                          {getCurrencySymbol()}{totalNetSalesVal.toLocaleString()}
                         </td>
                         <td className="py-3 px-4 text-right font-bold text-slate-300">
-                          ₦{totalCogsVal.toLocaleString()}
+                          {getCurrencySymbol()}{totalCogsVal.toLocaleString()}
                         </td>
                         <td className="py-3 px-4 text-right font-black text-emerald-400">
-                          ₦{totalProfitVal.toLocaleString()}
+                          {getCurrencySymbol()}{totalProfitVal.toLocaleString()}
                         </td>
                         <td className="py-3 px-4 text-center font-black text-emerald-300">
                           {overallMarginPct}%
@@ -3246,7 +3300,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                         </div>
                       </div>
                       <div className="text-right font-mono font-bold text-slate-900">
-                        ₦{prod.revenue.toLocaleString()}
+                        {getCurrencySymbol()}{prod.revenue.toLocaleString()}
                       </div>
                     </div>
 
@@ -3276,7 +3330,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               <Users className="w-4 h-4 text-emerald-600" />
               <span>Cashier Performance Leaderboard</span>
             </h3>
-            <span className="text-[11px] text-slate-400">Target: ₦100,000 / day</span>
+            <span className="text-[11px] text-slate-400">Target: {getCurrencySymbol()}100,000 / day</span>
           </div>
 
           <div className="space-y-3">
@@ -3305,13 +3359,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
                   <div className="text-right">
                     <div className="font-mono font-bold text-slate-900 text-sm">
-                      ₦{staff.revenue.toLocaleString()}
+                      {getCurrencySymbol()}{staff.revenue.toLocaleString()}
                     </div>
                     <div className="text-[10px] text-slate-500">
                       {staff.orders} sales
                       {staff.totalDiscounts > 0 && (
                         <span className="text-amber-700 font-semibold ml-1">
-                          • ₦{staff.totalDiscounts.toLocaleString()} disc ({staff.discountOrdersCount})
+                          • {getCurrencySymbol()}{staff.totalDiscounts.toLocaleString()} disc ({staff.discountOrdersCount})
                         </span>
                       )}
                     </div>
@@ -3423,7 +3477,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <span>Cash Collections</span>
                 </div>
                 <span className="font-mono font-bold text-emerald-900 text-sm">
-                  ₦{paymentReconciliation.cash.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.cash.amount.toLocaleString()}
                 </span>
               </div>
               <div className="w-full bg-emerald-200/60 h-2 rounded-full overflow-hidden">
@@ -3434,7 +3488,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </div>
               <div className="flex justify-between text-[11px] text-emerald-800">
                 <span>{paymentReconciliation.cash.count} Cash payments ({paymentReconciliation.cash.percentage}% share)</span>
-                <span>Avg: ₦{paymentReconciliation.cash.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.cash.avgTicket.toLocaleString()}</span>
               </div>
             </div>
 
@@ -3446,7 +3500,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <span>Bank Transfers</span>
                 </div>
                 <span className="font-mono font-bold text-blue-900 text-sm">
-                  ₦{paymentReconciliation.transfer.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.transfer.amount.toLocaleString()}
                 </span>
               </div>
               <div className="w-full bg-blue-200/60 h-2 rounded-full overflow-hidden">
@@ -3457,7 +3511,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </div>
               <div className="flex justify-between text-[11px] text-blue-800">
                 <span>{paymentReconciliation.transfer.count} Direct transfers ({paymentReconciliation.transfer.percentage}% share)</span>
-                <span>Avg: ₦{paymentReconciliation.transfer.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.transfer.avgTicket.toLocaleString()}</span>
               </div>
             </div>
 
@@ -3469,7 +3523,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <span>POS Terminal / Card</span>
                 </div>
                 <span className="font-mono font-bold text-purple-900 text-sm">
-                  ₦{paymentReconciliation.pos.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.pos.amount.toLocaleString()}
                 </span>
               </div>
               <div className="w-full bg-purple-200/60 h-2 rounded-full overflow-hidden">
@@ -3480,7 +3534,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </div>
               <div className="flex justify-between text-[11px] text-purple-800">
                 <span>{paymentReconciliation.pos.count} POS Card settlements ({paymentReconciliation.pos.percentage}% share)</span>
-                <span>Avg: ₦{paymentReconciliation.pos.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.pos.avgTicket.toLocaleString()}</span>
               </div>
             </div>
 
@@ -3492,7 +3546,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <span>Credit / Debt Sales</span>
                 </div>
                 <span className="font-mono font-bold text-indigo-900 text-sm">
-                  ₦{creditDebtSummary.periodGrossCreditInvoiced.toLocaleString()}
+                  {getCurrencySymbol()}{creditDebtSummary.periodGrossCreditInvoiced.toLocaleString()}
                 </span>
               </div>
               <div className="w-full bg-indigo-200/60 h-2 rounded-full overflow-hidden flex">
@@ -3509,11 +3563,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </div>
               <div className="flex justify-between text-[11px] text-indigo-900 flex-wrap gap-1">
                 <span>
-                  {creditDebtSummary.periodCreditSalesCount} Credit orders (₦{creditDebtSummary.periodCreditDownPayments.toLocaleString()} deposit
-                  {creditDebtSummary.periodCreditRefunds > 0 ? ` • -₦${creditDebtSummary.periodCreditRefunds.toLocaleString()} returned` : ''})
+                  {creditDebtSummary.periodCreditSalesCount} Credit orders ({getCurrencySymbol()}{creditDebtSummary.periodCreditDownPayments.toLocaleString()} deposit
+                  {creditDebtSummary.periodCreditRefunds > 0 ? ` • -${getCurrencySymbol()}${creditDebtSummary.periodCreditRefunds.toLocaleString()} returned` : ''})
                 </span>
                 <span className={`font-semibold ${creditDebtSummary.periodNewDebtIncurred > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                  ₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} unpaid debt
+                  {getCurrencySymbol()}{creditDebtSummary.periodNewDebtIncurred.toLocaleString()} unpaid debt
                 </span>
               </div>
             </div>
@@ -3525,7 +3579,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <Split className="w-3.5 h-3.5 text-slate-600" />
                   <span>Split-Tender Orders: <strong>{paymentReconciliation.splitTransactions.count} transactions</strong></span>
                 </span>
-                <span className="font-mono font-semibold">₦{paymentReconciliation.splitTransactions.totalAmount.toLocaleString()} routed</span>
+                <span className="font-mono font-semibold">{getCurrencySymbol()}{paymentReconciliation.splitTransactions.totalAmount.toLocaleString()} routed</span>
               </div>
             )}
           </div>
@@ -3551,7 +3605,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
           <div className="flex items-center space-x-2">
             <span className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold font-mono">
-              Total Reconciled: ₦{paymentReconciliation.totalReconciled.toLocaleString()}
+              Total Reconciled: {getCurrencySymbol()}{paymentReconciliation.totalReconciled.toLocaleString()}
             </span>
           </div>
         </div>
@@ -3571,18 +3625,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </span>
             </div>
             <div className="text-2xl font-black font-mono text-emerald-950">
-              ₦{paymentReconciliation.cash.amount.toLocaleString()}
+              {getCurrencySymbol()}{paymentReconciliation.cash.amount.toLocaleString()}
             </div>
             <div className="text-[11px] text-emerald-700 flex justify-between pt-1 border-t border-emerald-200/60">
               <span>{paymentReconciliation.cash.count} Cash Payments</span>
               {paymentReconciliation.cash.refunds > 0 ? (
-                <span className="text-rose-700 font-bold">-₦{paymentReconciliation.cash.refunds.toLocaleString()} refunded</span>
+                <span className="text-rose-700 font-bold">-{getCurrencySymbol()}{paymentReconciliation.cash.refunds.toLocaleString()} refunded</span>
               ) : (
-                <span>Avg: ₦{paymentReconciliation.cash.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.cash.avgTicket.toLocaleString()}</span>
               )}
             </div>
             <div className="text-[10px] text-slate-500 italic">
-              Gross: ₦{paymentReconciliation.cash.gross.toLocaleString()}. Deducted from active cashier drawer floats.
+              Gross: {getCurrencySymbol()}{paymentReconciliation.cash.gross.toLocaleString()}. Deducted from active cashier drawer floats.
             </div>
           </div>
 
@@ -3598,18 +3652,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </span>
             </div>
             <div className="text-2xl font-black font-mono text-blue-950">
-              ₦{paymentReconciliation.transfer.amount.toLocaleString()}
+              {getCurrencySymbol()}{paymentReconciliation.transfer.amount.toLocaleString()}
             </div>
             <div className="text-[11px] text-blue-700 flex justify-between pt-1 border-t border-blue-200/60">
               <span>{paymentReconciliation.transfer.count} Inbound Transfers</span>
               {paymentReconciliation.transfer.refunds > 0 ? (
-                <span className="text-rose-700 font-bold">-₦{paymentReconciliation.transfer.refunds.toLocaleString()} refunded</span>
+                <span className="text-rose-700 font-bold">-{getCurrencySymbol()}{paymentReconciliation.transfer.refunds.toLocaleString()} refunded</span>
               ) : (
-                <span>Avg: ₦{paymentReconciliation.transfer.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.transfer.avgTicket.toLocaleString()}</span>
               )}
             </div>
             <div className="text-[10px] text-slate-500 italic">
-              Gross: ₦{paymentReconciliation.transfer.gross.toLocaleString()}. Deducted against assigned commercial accounts.
+              Gross: {getCurrencySymbol()}{paymentReconciliation.transfer.gross.toLocaleString()}. Deducted against assigned commercial accounts.
             </div>
           </div>
 
@@ -3625,18 +3679,18 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </span>
             </div>
             <div className="text-2xl font-black font-mono text-purple-950">
-              ₦{paymentReconciliation.pos.amount.toLocaleString()}
+              {getCurrencySymbol()}{paymentReconciliation.pos.amount.toLocaleString()}
             </div>
             <div className="text-[11px] text-purple-700 flex justify-between pt-1 border-t border-purple-200/60">
               <span>{paymentReconciliation.pos.count} Settlements</span>
               {paymentReconciliation.pos.refunds > 0 ? (
-                <span className="text-rose-700 font-bold">-₦{paymentReconciliation.pos.refunds.toLocaleString()} refunded</span>
+                <span className="text-rose-700 font-bold">-{getCurrencySymbol()}{paymentReconciliation.pos.refunds.toLocaleString()} refunded</span>
               ) : (
-                <span>Avg: ₦{paymentReconciliation.pos.avgTicket.toLocaleString()}</span>
+                <span>Avg: {getCurrencySymbol()}{paymentReconciliation.pos.avgTicket.toLocaleString()}</span>
               )}
             </div>
             <div className="text-[10px] text-slate-500 italic">
-              Gross: ₦{paymentReconciliation.pos.gross.toLocaleString()}. Reconciled against merchant batch settlement.
+              Gross: {getCurrencySymbol()}{paymentReconciliation.pos.gross.toLocaleString()}. Reconciled against merchant batch settlement.
             </div>
           </div>
 
@@ -3652,7 +3706,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </span>
             </div>
             <div className="text-2xl font-black font-mono text-amber-950">
-              ₦{paymentReconciliation.totalRefunds.toLocaleString()}
+              {getCurrencySymbol()}{paymentReconciliation.totalRefunds.toLocaleString()}
             </div>
             <div className="text-[11px] text-amber-800 flex justify-between pt-1 border-t border-amber-200/60">
               <span>{totalRefundCount} Refunds Processed</span>
@@ -3675,14 +3729,14 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </span>
             </div>
             <div className="text-2xl font-black font-mono text-indigo-950">
-              ₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}
+              {getCurrencySymbol()}{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}
             </div>
             <div className="text-[11px] text-indigo-700 flex justify-between pt-1 border-t border-indigo-200/60">
               <span>New Debt Incurred</span>
-              <span className="text-emerald-700 font-bold">₦{creditDebtSummary.periodDebtSettlements.toLocaleString()} recovered</span>
+              <span className="text-emerald-700 font-bold">{getCurrencySymbol()}{creditDebtSummary.periodDebtSettlements.toLocaleString()} recovered</span>
             </div>
             <div className="text-[10px] text-slate-500 italic">
-              Live portfolio: ₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()} due across {creditDebtSummary.activeDebtorCount} debtors.
+              Live portfolio: {getCurrencySymbol()}{creditDebtSummary.totalOutstandingReceivables.toLocaleString()} due across {creditDebtSummary.activeDebtorCount} debtors.
             </div>
           </div>
 
@@ -3695,9 +3749,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               <tr>
                 <th className="py-3 px-4">Payment Mode / Channel</th>
                 <th className="py-3 px-4 text-center">Txn Count</th>
-                <th className="py-3 px-4 text-right">Gross Collected (₦)</th>
-                <th className="py-3 px-4 text-right">Refunds Deducted (₦)</th>
-                <th className="py-3 px-4 text-right">Net Reconciled (₦)</th>
+                <th className="py-3 px-4 text-right">Gross Collected ({getCurrencySymbol()})</th>
+                <th className="py-3 px-4 text-right">Refunds Deducted ({getCurrencySymbol()})</th>
+                <th className="py-3 px-4 text-right">Net Reconciled ({getCurrencySymbol()})</th>
                 <th className="py-3 px-4 text-center">Share</th>
                 <th className="py-3 px-4">Reconciliation & Management Verification Action</th>
               </tr>
@@ -3713,13 +3767,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   {paymentReconciliation.cash.count}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-medium text-slate-800">
-                  ₦{paymentReconciliation.cash.gross.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.cash.gross.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-bold text-rose-600">
-                  {paymentReconciliation.cash.refunds > 0 ? `-₦${paymentReconciliation.cash.refunds.toLocaleString()}` : '₦0'}
+                  {paymentReconciliation.cash.refunds > 0 ? `-${getCurrencySymbol()}${paymentReconciliation.cash.refunds.toLocaleString()}` : `${getCurrencySymbol()}0`}
                 </td>
                 <td className="py-3 px-4 text-right font-black font-mono text-emerald-700 text-sm">
-                  ₦{paymentReconciliation.cash.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.cash.amount.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-center font-bold text-slate-800">
                   {paymentReconciliation.cash.percentage}%
@@ -3739,13 +3793,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   {paymentReconciliation.transfer.count}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-medium text-slate-800">
-                  ₦{paymentReconciliation.transfer.gross.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.transfer.gross.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-bold text-rose-600">
-                  {paymentReconciliation.transfer.refunds > 0 ? `-₦${paymentReconciliation.transfer.refunds.toLocaleString()}` : '₦0'}
+                  {paymentReconciliation.transfer.refunds > 0 ? `-${getCurrencySymbol()}${paymentReconciliation.transfer.refunds.toLocaleString()}` : `${getCurrencySymbol()}0`}
                 </td>
                 <td className="py-3 px-4 text-right font-black font-mono text-blue-700 text-sm">
-                  ₦{paymentReconciliation.transfer.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.transfer.amount.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-center font-bold text-slate-800">
                   {paymentReconciliation.transfer.percentage}%
@@ -3765,13 +3819,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   {paymentReconciliation.pos.count}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-medium text-slate-800">
-                  ₦{paymentReconciliation.pos.gross.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.pos.gross.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-right font-mono font-bold text-rose-600">
-                  {paymentReconciliation.pos.refunds > 0 ? `-₦${paymentReconciliation.pos.refunds.toLocaleString()}` : '₦0'}
+                  {paymentReconciliation.pos.refunds > 0 ? `-${getCurrencySymbol()}${paymentReconciliation.pos.refunds.toLocaleString()}` : `${getCurrencySymbol()}0`}
                 </td>
                 <td className="py-3 px-4 text-right font-black font-mono text-purple-700 text-sm">
-                  ₦{paymentReconciliation.pos.amount.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.pos.amount.toLocaleString()}
                 </td>
                 <td className="py-3 px-4 text-center font-bold text-slate-800">
                   {paymentReconciliation.pos.percentage}%
@@ -3792,13 +3846,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     {paymentReconciliation.creditReceivables.count}
                   </td>
                   <td className="py-3 px-4 text-right font-mono font-medium text-slate-800">
-                    ₦{paymentReconciliation.creditReceivables.gross.toLocaleString()}
+                    {getCurrencySymbol()}{paymentReconciliation.creditReceivables.gross.toLocaleString()}
                   </td>
                   <td className="py-3 px-4 text-right font-mono font-bold text-rose-600">
-                    {paymentReconciliation.creditReceivables.refunds > 0 ? `-₦${paymentReconciliation.creditReceivables.refunds.toLocaleString()}` : '₦0'}
+                    {paymentReconciliation.creditReceivables.refunds > 0 ? `-${getCurrencySymbol()}${paymentReconciliation.creditReceivables.refunds.toLocaleString()}` : `${getCurrencySymbol()}0`}
                   </td>
                   <td className="py-3 px-4 text-right font-black font-mono text-indigo-700 text-sm">
-                    ₦{paymentReconciliation.creditReceivables.amount.toLocaleString()}
+                    {getCurrencySymbol()}{paymentReconciliation.creditReceivables.amount.toLocaleString()}
                   </td>
                   <td className="py-3 px-4 text-center font-bold text-slate-500">
                     N/A
@@ -3818,13 +3872,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   {paymentReconciliation.cash.count + paymentReconciliation.transfer.count + paymentReconciliation.pos.count} txns
                 </td>
                 <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
-                  ₦{paymentReconciliation.totalGross.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.totalGross.toLocaleString()}
                 </td>
                 <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-600">
-                  {paymentReconciliation.totalRefunds > 0 ? `-₦${paymentReconciliation.totalRefunds.toLocaleString()}` : '₦0'}
+                  {paymentReconciliation.totalRefunds > 0 ? `-${getCurrencySymbol()}${paymentReconciliation.totalRefunds.toLocaleString()}` : `${getCurrencySymbol()}0`}
                 </td>
                 <td className="py-3.5 px-4 text-right font-mono font-black text-emerald-800 text-base">
-                  ₦{paymentReconciliation.totalReconciled.toLocaleString()}
+                  {getCurrencySymbol()}{paymentReconciliation.totalReconciled.toLocaleString()}
                 </td>
                 <td className="py-3.5 px-4 text-center font-extrabold text-emerald-700">
                   100%
@@ -3841,23 +3895,23 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
           <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
             <span className="text-[10px] text-slate-500 font-bold uppercase block">1. Direct Counter Sales</span>
-            <span className="text-sm font-mono font-bold text-slate-900">₦{paymentReconciliation.directSalesCollections.toLocaleString()}</span>
+            <span className="text-sm font-mono font-bold text-slate-900">{getCurrencySymbol()}{paymentReconciliation.directSalesCollections.toLocaleString()}</span>
           </div>
           <div className="p-2.5 bg-blue-50/60 rounded-xl border border-blue-200">
             <span className="text-[10px] text-blue-800 font-bold uppercase block">2. Credit Down Payments</span>
-            <span className="text-sm font-mono font-bold text-blue-900">₦{paymentReconciliation.creditDownPaymentsCollected.toLocaleString()}</span>
+            <span className="text-sm font-mono font-bold text-blue-900">{getCurrencySymbol()}{paymentReconciliation.creditDownPaymentsCollected.toLocaleString()}</span>
           </div>
           <div className="p-2.5 bg-emerald-50/60 rounded-xl border border-emerald-200">
             <span className="text-[10px] text-emerald-800 font-bold uppercase block">3. Past Debt Recoveries</span>
-            <span className="text-sm font-mono font-bold text-emerald-900">₦{paymentReconciliation.debtRecoveriesCollected.toLocaleString()}</span>
+            <span className="text-sm font-mono font-bold text-emerald-900">{getCurrencySymbol()}{paymentReconciliation.debtRecoveriesCollected.toLocaleString()}</span>
           </div>
           <div className="p-2.5 bg-amber-50/60 rounded-xl border border-amber-200">
             <span className="text-[10px] text-amber-800 font-bold uppercase block">4. New Debt Incurred</span>
-            <span className="text-sm font-mono font-bold text-amber-950">₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}</span>
+            <span className="text-sm font-mono font-bold text-amber-950">{getCurrencySymbol()}{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}</span>
           </div>
           <div className="p-2.5 bg-indigo-50/60 rounded-xl border border-indigo-200">
             <span className="text-[10px] text-indigo-800 font-bold uppercase block">5. Total Live Debt Due</span>
-            <span className="text-sm font-mono font-black text-indigo-950">₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}</span>
+            <span className="text-sm font-mono font-black text-indigo-950">{getCurrencySymbol()}{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}</span>
             <span className="text-[9px] text-indigo-700 block mt-0.5">{creditDebtSummary.activeDebtorCount} Active Debtors</span>
           </div>
         </div>
@@ -3898,31 +3952,31 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       {staff.orders}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                      ₦{staff.cash.amount.toLocaleString()}
+                      {getCurrencySymbol()}{staff.cash.amount.toLocaleString()}
                       <span className="block text-[10px] text-slate-400 font-normal">
-                        {staff.cash.refunds > 0 ? `Gross ₦${staff.cash.gross.toLocaleString()}` : `(${staff.cash.count} cash txns)`}
+                        {staff.cash.refunds > 0 ? `Gross ${getCurrencySymbol()}${staff.cash.gross.toLocaleString()}` : `(${staff.cash.count} cash txns)`}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-700">
-                      ₦{staff.transfer.amount.toLocaleString()}
+                      {getCurrencySymbol()}{staff.transfer.amount.toLocaleString()}
                       <span className="block text-[10px] text-slate-400 font-normal">
-                        {staff.transfer.refunds > 0 ? `Gross ₦${staff.transfer.gross.toLocaleString()}` : `(${staff.transfer.count} transfers)`}
+                        {staff.transfer.refunds > 0 ? `Gross ${getCurrencySymbol()}${staff.transfer.gross.toLocaleString()}` : `(${staff.transfer.count} transfers)`}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700">
-                      ₦{staff.pos.amount.toLocaleString()}
+                      {getCurrencySymbol()}{staff.pos.amount.toLocaleString()}
                       <span className="block text-[10px] text-slate-400 font-normal">
-                        {staff.pos.refunds > 0 ? `Gross ₦${staff.pos.gross.toLocaleString()}` : `(${staff.pos.count} POS txns)`}
+                        {staff.pos.refunds > 0 ? `Gross ${getCurrencySymbol()}${staff.pos.gross.toLocaleString()}` : `(${staff.pos.count} POS txns)`}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
-                      {staff.totalRefund > 0 ? `-₦${staff.totalRefund.toLocaleString()}` : '₦0'}
+                      {staff.totalRefund > 0 ? `-${getCurrencySymbol()}${staff.totalRefund.toLocaleString()}` : `${getCurrencySymbol()}0`}
                       {staff.refundCount > 0 && (
                         <span className="block text-[10px] text-rose-400 font-normal">({staff.refundCount} refunds)</span>
                       )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-black text-slate-900">
-                      ₦{staff.totalRev.toLocaleString()}
+                      {getCurrencySymbol()}{staff.totalRev.toLocaleString()}
                     </td>
                   </tr>
                 ))}
@@ -3953,9 +4007,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <th className="py-2.5 px-4">Account / Terminal ID</th>
                   <th className="py-2.5 px-4">Assigned Location</th>
                   <th className="py-2.5 px-4 text-center">Tagged Txns</th>
-                  <th className="py-2.5 px-4 text-right">Gross (₦)</th>
-                  <th className="py-2.5 px-4 text-right">Refunds (₦)</th>
-                  <th className="py-2.5 px-4 text-right">Net Settled (₦)</th>
+                  <th className="py-2.5 px-4 text-right">Gross ({getCurrencySymbol()})</th>
+                  <th className="py-2.5 px-4 text-right">Refunds ({getCurrencySymbol()})</th>
+                  <th className="py-2.5 px-4 text-right">Net Settled ({getCurrencySymbol()})</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -3984,13 +4038,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       {term.count}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-medium text-slate-700">
-                      ₦{term.grossAmount.toLocaleString()}
+                      {getCurrencySymbol()}{term.grossAmount.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
-                      {term.refundAmount > 0 ? `-₦${term.refundAmount.toLocaleString()}` : '₦0'}
+                      {term.refundAmount > 0 ? `-${getCurrencySymbol()}${term.refundAmount.toLocaleString()}` : `${getCurrencySymbol()}0`}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                      ₦{term.amount.toLocaleString()}
+                      {getCurrencySymbol()}{term.amount.toLocaleString()}
                     </td>
                   </tr>
                 ))}
@@ -4109,8 +4163,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                 <th className="py-2.5 px-4">Customer</th>
                 <th className="py-2.5 px-4 text-center">Items</th>
                 <th className="py-2.5 px-4">Payment Mode</th>
-                <th className="py-2.5 px-4 text-right">Discount (₦)</th>
-                <th className="py-2.5 px-4 text-right">Net Total (₦)</th>
+                <th className="py-2.5 px-4 text-right">Discount ({getCurrencySymbol()})</th>
+                <th className="py-2.5 px-4 text-right">Net Total ({getCurrencySymbol()})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -4145,10 +4199,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                           </span>
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono text-rose-600">
-                          {(Number(sale.discount_applied) || 0) > 0 ? `-₦${Number(sale.discount_applied).toLocaleString()}` : '₦0'}
+                          {(Number(sale.discount_applied) || 0) > 0 ? `-${getCurrencySymbol()}${Number(sale.discount_applied).toLocaleString()}` : `${getCurrencySymbol()}0`}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                          ₦{(Number(sale.final_amount) || 0).toLocaleString()}
+                          {getCurrencySymbol()}{(Number(sale.final_amount) || 0).toLocaleString()}
                         </td>
                       </tr>
                     );
@@ -4222,8 +4276,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   'Variance': r.discrepancy,
                   'Magnitude': r.abs_discrepancy,
                   'Unit': r.unit || 'units',
-                  'Unit Cost (₦)': r.unit_cost,
-                  'Variance Cost (₦)': r.variance_cost,
+                  [`Unit Cost (${getCurrencySymbol()})`]: r.unit_cost,
+                  [`Variance Cost (${getCurrencySymbol()})`]: r.variance_cost,
                   'Inspector': r.staff_name,
                   'Reason': r.reason,
                 }));
@@ -4231,14 +4285,14 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   'Count Ref': 'GRAND TOTALS',
                   'Date': dateRangeLabel,
                   'SKU': `${stockDiscrepancyReport.discrepancies.length} Items`,
-                  'Product Name': `Shortage Loss: -₦${stockDiscrepancyReport.totalShortageCost.toLocaleString()} | Surplus Gain: +₦${stockDiscrepancyReport.totalSurplusCost.toLocaleString()}`,
+                  'Product Name': `Shortage Loss: -${getCurrencySymbol()}${stockDiscrepancyReport.totalShortageCost.toLocaleString()} | Surplus Gain: +${getCurrencySymbol()}${stockDiscrepancyReport.totalSurplusCost.toLocaleString()}`,
                   'System Stock': stockDiscrepancyReport.totalSystem,
                   'Physical Count': stockDiscrepancyReport.totalCounted,
                   'Variance': stockDiscrepancyReport.netQty,
                   'Magnitude': stockDiscrepancyReport.absQty,
                   'Unit': '',
-                  'Unit Cost (₦)': '',
-                  'Variance Cost (₦)': stockDiscrepancyReport.netVarianceCost,
+                  [`Unit Cost (${getCurrencySymbol()})`]: '',
+                  [`Variance Cost (${getCurrencySymbol()})`]: stockDiscrepancyReport.netVarianceCost,
                   'Inspector': '',
                   'Reason': '',
                 });
@@ -4273,13 +4327,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           <div className="bg-white p-3 rounded-xl border border-slate-200">
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Shortages (&lt; System)</span>
             <span className="text-lg font-black font-mono text-rose-700">
-              {stockDiscrepancyReport.shortageCount} <span className="text-xs font-semibold">(-₦{stockDiscrepancyReport.totalShortageCost.toLocaleString()})</span>
+              {stockDiscrepancyReport.shortageCount} <span className="text-xs font-semibold">(-{getCurrencySymbol()}{stockDiscrepancyReport.totalShortageCost.toLocaleString()})</span>
             </span>
           </div>
           <div className="bg-white p-3 rounded-xl border border-slate-200">
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Surpluses (&gt; System)</span>
             <span className="text-lg font-black font-mono text-blue-700">
-              {stockDiscrepancyReport.surplusCount} <span className="text-xs font-semibold">(+₦{stockDiscrepancyReport.totalSurplusCost.toLocaleString()})</span>
+              {stockDiscrepancyReport.surplusCount} <span className="text-xs font-semibold">(+{getCurrencySymbol()}{stockDiscrepancyReport.totalSurplusCost.toLocaleString()})</span>
             </span>
           </div>
           <div className="bg-white p-3 rounded-xl border border-slate-200">
@@ -4292,10 +4346,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <span className="text-[10px] font-bold uppercase text-amber-800 block">Net Cost Variance</span>
             <span className={`text-lg font-black font-mono ${stockDiscrepancyReport.netVarianceCost < 0 ? 'text-rose-700' : stockDiscrepancyReport.netVarianceCost > 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
               {stockDiscrepancyReport.netVarianceCost > 0
-                ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
+                ? `+${getCurrencySymbol()}${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
                 : stockDiscrepancyReport.netVarianceCost < 0
-                ? `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`
-                : '₦0'}
+                ? `-${getCurrencySymbol()}${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`
+                : `${getCurrencySymbol()}0`}
             </span>
           </div>
         </div>
@@ -4337,9 +4391,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     <td className={`py-2.5 px-4 text-right font-mono font-black ${r.discrepancy < 0 ? 'text-rose-600' : 'text-blue-600'}`}>
                       {r.discrepancy > 0 ? `+${r.discrepancy}` : r.discrepancy} {r.unit}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-600">₦{r.unit_cost.toLocaleString()}</td>
+                    <td className="py-2.5 px-4 text-right font-mono text-slate-600">{getCurrencySymbol()}{r.unit_cost.toLocaleString()}</td>
                     <td className={`py-2.5 px-4 text-right font-mono font-black ${r.variance_cost < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
-                      {r.variance_cost > 0 ? `+₦${Math.round(r.variance_cost).toLocaleString()}` : `-₦${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}
+                      {r.variance_cost > 0 ? `+${getCurrencySymbol()}${Math.round(r.variance_cost).toLocaleString()}` : `-${getCurrencySymbol()}${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}
                     </td>
                     <td className="py-2.5 px-4 text-slate-600">
                       <span className="font-semibold text-slate-800">{r.staff_name}</span>
@@ -4361,8 +4415,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <td className="py-3 px-4 text-right">—</td>
                   <td className={`py-3 px-4 text-right ${stockDiscrepancyReport.netVarianceCost < 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
                     {stockDiscrepancyReport.netVarianceCost >= 0
-                      ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
-                      : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}
+                      ? `+${getCurrencySymbol()}${stockDiscrepancyReport.netVarianceCost.toLocaleString()}`
+                      : `-${getCurrencySymbol()}${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}
                   </td>
                   <td className="py-3 px-4" />
                 </tr>
@@ -4391,23 +4445,23 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">GROSS SALES:</span>
-            <span className="font-bold text-slate-900">₦{totalGrossRevenue.toLocaleString()}</span>
+            <span className="font-bold text-slate-900">{getCurrencySymbol()}{totalGrossRevenue.toLocaleString()}</span>
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">REFUNDS DEDUCTED:</span>
-            <span className="font-bold text-rose-700">-₦{totalRefundAmount.toLocaleString()}</span>
+            <span className="font-bold text-rose-700">-{getCurrencySymbol()}{totalRefundAmount.toLocaleString()}</span>
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">NET SALES REVENUE:</span>
-            <span className="font-bold text-emerald-800">₦{netRevenue.toLocaleString()}</span>
+            <span className="font-bold text-emerald-800">{getCurrencySymbol()}{netRevenue.toLocaleString()}</span>
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">NET GROSS PROFIT:</span>
-            <span className="font-bold text-emerald-800">₦{grossProfit.toLocaleString()} ({profitMargin}%)</span>
+            <span className="font-bold text-emerald-800">{getCurrencySymbol()}{grossProfit.toLocaleString()} ({profitMargin}%)</span>
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">LIVE DEBT RECEIVABLES:</span>
-            <span className="font-bold text-indigo-900">₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}</span>
+            <span className="font-bold text-indigo-900">{getCurrencySymbol()}{creditDebtSummary.totalOutstandingReceivables.toLocaleString()}</span>
           </div>
         </div>
 
@@ -4419,36 +4473,36 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
             <div className="p-2 bg-emerald-50 rounded border border-emerald-200">
               <span className="text-slate-500 block">NET CASH IN DRAWER:</span>
-              <span className="font-bold text-emerald-900 text-sm">₦{paymentReconciliation.cash.amount.toLocaleString()}</span>
+              <span className="font-bold text-emerald-900 text-sm">{getCurrencySymbol()}{paymentReconciliation.cash.amount.toLocaleString()}</span>
               <span className="block text-[10px] text-slate-500">
-                Gross ₦{paymentReconciliation.cash.gross.toLocaleString()} - ₦{paymentReconciliation.cash.refunds.toLocaleString()} ref.
+                Gross {getCurrencySymbol()}{paymentReconciliation.cash.gross.toLocaleString()} - {getCurrencySymbol()}{paymentReconciliation.cash.refunds.toLocaleString()} ref.
               </span>
             </div>
             <div className="p-2 bg-blue-50 rounded border border-blue-200">
               <span className="text-slate-500 block">NET BANK TRANSFERS:</span>
-              <span className="font-bold text-blue-900 text-sm">₦{paymentReconciliation.transfer.amount.toLocaleString()}</span>
+              <span className="font-bold text-blue-900 text-sm">{getCurrencySymbol()}{paymentReconciliation.transfer.amount.toLocaleString()}</span>
               <span className="block text-[10px] text-slate-500">
-                Gross ₦{paymentReconciliation.transfer.gross.toLocaleString()} - ₦{paymentReconciliation.transfer.refunds.toLocaleString()} ref.
+                Gross {getCurrencySymbol()}{paymentReconciliation.transfer.gross.toLocaleString()} - {getCurrencySymbol()}{paymentReconciliation.transfer.refunds.toLocaleString()} ref.
               </span>
             </div>
             <div className="p-2 bg-purple-50 rounded border border-purple-200">
               <span className="text-slate-500 block">NET POS CARD TERMINAL:</span>
-              <span className="font-bold text-purple-900 text-sm">₦{paymentReconciliation.pos.amount.toLocaleString()}</span>
+              <span className="font-bold text-purple-900 text-sm">{getCurrencySymbol()}{paymentReconciliation.pos.amount.toLocaleString()}</span>
               <span className="block text-[10px] text-slate-500">
-                Gross ₦{paymentReconciliation.pos.gross.toLocaleString()} - ₦{paymentReconciliation.pos.refunds.toLocaleString()} ref.
+                Gross {getCurrencySymbol()}{paymentReconciliation.pos.gross.toLocaleString()} - {getCurrencySymbol()}{paymentReconciliation.pos.refunds.toLocaleString()} ref.
               </span>
             </div>
             <div className="p-2 bg-indigo-50 rounded border border-indigo-200">
               <span className="text-slate-500 block">CREDIT & RECEIVABLES:</span>
-              <span className="font-bold text-indigo-900 text-sm">₦{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}</span>
+              <span className="font-bold text-indigo-900 text-sm">{getCurrencySymbol()}{creditDebtSummary.periodNewDebtIncurred.toLocaleString()}</span>
               <span className="block text-[10px] text-slate-500">
-                Total Due: ₦{creditDebtSummary.totalOutstandingReceivables.toLocaleString()} ({creditDebtSummary.activeDebtorCount} debtors)
+                Total Due: {getCurrencySymbol()}{creditDebtSummary.totalOutstandingReceivables.toLocaleString()} ({creditDebtSummary.activeDebtorCount} debtors)
               </span>
             </div>
           </div>
           <div className="flex justify-between items-center pt-2 border-t border-slate-200 text-xs font-bold">
             <span>TOTAL LIQUID INFLOW RECONCILED:</span>
-            <span className="font-mono text-emerald-800 text-sm">₦{paymentReconciliation.totalReconciled.toLocaleString()}</span>
+            <span className="font-mono text-emerald-800 text-sm">{getCurrencySymbol()}{paymentReconciliation.totalReconciled.toLocaleString()}</span>
           </div>
         </div>
 
@@ -4458,7 +4512,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             {topProducts.map((p, i) => (
               <div key={p.sn} className="flex justify-between py-0.5">
                 <span>{i + 1}. {p.name} ({p.sn}):</span>
-                <span className="font-bold">{p.qty} sold - ₦{p.revenue.toLocaleString()}</span>
+                <span className="font-bold">{p.qty} sold - {getCurrencySymbol()}{p.revenue.toLocaleString()}</span>
               </div>
             ))}
           </div>
@@ -4468,7 +4522,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             {staffPerformance.map(s => (
               <div key={s.staff_id} className="flex justify-between py-0.5">
                 <span>{s.staff_name} ({s.staff_id}):</span>
-                <span className="font-bold">{s.orders} txns • ₦{s.revenue.toLocaleString()}</span>
+                <span className="font-bold">{s.orders} txns • {getCurrencySymbol()}{s.revenue.toLocaleString()}</span>
               </div>
             ))}
           </div>
@@ -4478,7 +4532,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         <div className="pt-2 border-t border-slate-300 space-y-2">
           <div className="flex justify-between items-center font-bold border-b border-slate-300 pb-1">
             <span>ITEMIZED SALES REPORT ({sortedSalesReport.length} TRANSACTIONS • {salesSortOrder === 'desc' ? 'NEWEST FIRST' : 'OLDEST FIRST'}):</span>
-            <span>TOTAL: ₦{sortedSalesReport.reduce((s, tx) => s + (Number(tx.final_amount) || 0), 0).toLocaleString()}</span>
+            <span>TOTAL: {getCurrencySymbol()}{sortedSalesReport.reduce((s, tx) => s + (Number(tx.final_amount) || 0), 0).toLocaleString()}</span>
           </div>
           <table className="w-full text-left text-[10px] border-collapse">
             <thead>
@@ -4507,7 +4561,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                         <td className="py-1 pr-2">{meta?.cashierName || sale.staff_id || '—'}</td>
                         <td className="py-1 pr-2">{meta?.customerName || 'Walk-in'}</td>
                         <td className="py-1 pr-2">{sale.payment_method}</td>
-                        <td className="py-1 text-right font-bold">₦{(Number(sale.final_amount) || 0).toLocaleString()}</td>
+                        <td className="py-1 text-right font-bold">{getCurrencySymbol()}{(Number(sale.final_amount) || 0).toLocaleString()}</td>
                       </tr>
                     );
                   })}
@@ -4535,7 +4589,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <div className="pt-2 border-t border-slate-300 space-y-2">
               <div className="flex justify-between items-center font-bold border-b border-slate-300 pb-1">
                 <span>PRODUCT PROFITABILITY & VOLUME MATRIX ({productProfitabilityMatrix.length} PRODUCTS):</span>
-                <span>TOTAL VOLUME SOLD: {tSold.toLocaleString()} • VALUE: ₦{tRev.toLocaleString()}</span>
+                <span>TOTAL VOLUME SOLD: {tSold.toLocaleString()} • VALUE: {getCurrencySymbol()}{tRev.toLocaleString()}</span>
               </div>
               <table className="w-full text-left text-[10px] border-collapse">
                 <thead>
@@ -4544,9 +4598,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     <th className="py-1 pr-2">CATEGORY</th>
                     <th className="py-1 pr-2 text-right">VOLUME SOLD</th>
                     <th className="py-1 pr-2 text-right">VOLUME AVAILABLE</th>
-                    <th className="py-1 pr-2 text-right">NET SALES (₦)</th>
-                    <th className="py-1 pr-2 text-right">COGS (₦)</th>
-                    <th className="py-1 text-right">GROSS PROFIT (₦)</th>
+                    <th className="py-1 pr-2 text-right">NET SALES ({getCurrencySymbol()})</th>
+                    <th className="py-1 pr-2 text-right">COGS ({getCurrencySymbol()})</th>
+                    <th className="py-1 text-right">GROSS PROFIT ({getCurrencySymbol()})</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -4556,9 +4610,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       <td className="py-1 pr-2">{p.category}</td>
                       <td className="py-1 pr-2 text-right font-bold">{p.qty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
                       <td className="py-1 pr-2 text-right">{p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
-                      <td className="py-1 pr-2 text-right font-bold">₦{p.revenue.toLocaleString()}</td>
-                      <td className="py-1 pr-2 text-right">₦{p.cogs.toLocaleString()}</td>
-                      <td className="py-1 text-right font-bold">₦{p.profit.toLocaleString()} ({p.margin}%)</td>
+                      <td className="py-1 pr-2 text-right font-bold">{getCurrencySymbol()}{p.revenue.toLocaleString()}</td>
+                      <td className="py-1 pr-2 text-right">{getCurrencySymbol()}{p.cogs.toLocaleString()}</td>
+                      <td className="py-1 text-right font-bold">{getCurrencySymbol()}{p.profit.toLocaleString()} ({p.margin}%)</td>
                     </tr>
                   ))}
                 </tbody>
@@ -4567,9 +4621,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     <td className="py-1.5 pr-2" colSpan={2}>GRAND TOTALS ({productProfitabilityMatrix.length} Products)</td>
                     <td className="py-1.5 pr-2 text-right">{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })} Sold</td>
                     <td className="py-1.5 pr-2 text-right">{tAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail</td>
-                    <td className="py-1.5 pr-2 text-right">₦{tRev.toLocaleString()}</td>
-                    <td className="py-1.5 pr-2 text-right">₦{tCogs.toLocaleString()}</td>
-                    <td className="py-1.5 text-right">₦{tProf.toLocaleString()}</td>
+                    <td className="py-1.5 pr-2 text-right">{getCurrencySymbol()}{tRev.toLocaleString()}</td>
+                    <td className="py-1.5 pr-2 text-right">{getCurrencySymbol()}{tCogs.toLocaleString()}</td>
+                    <td className="py-1.5 text-right">{getCurrencySymbol()}{tProf.toLocaleString()}</td>
                   </tr>
                 </tfoot>
               </table>
@@ -4607,8 +4661,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               </div>
               <div className="text-right font-mono text-[11px] space-y-0.5">
                 <div>Total Volume Sold: <strong>{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })}</strong></div>
-                <div>Total Sales Value: <strong>₦{tRev.toLocaleString()}</strong></div>
-                <div>Total Gross Profit: <strong>₦{tProf.toLocaleString()} ({tMargin}%)</strong></div>
+                <div>Total Sales Value: <strong>{getCurrencySymbol()}{tRev.toLocaleString()}</strong></div>
+                <div>Total Gross Profit: <strong>{getCurrencySymbol()}{tProf.toLocaleString()} ({tMargin}%)</strong></div>
               </div>
             </div>
 
@@ -4619,9 +4673,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <th className="py-1.5 px-2">Category</th>
                   <th className="py-1.5 px-2 text-right">Volume Sold</th>
                   <th className="py-1.5 px-2 text-right">Volume Available</th>
-                  <th className="py-1.5 px-2 text-right">Net Sales (₦)</th>
-                  <th className="py-1.5 px-2 text-right">Historical COGS (₦)</th>
-                  <th className="py-1.5 px-2 text-right">Gross Profit (₦)</th>
+                  <th className="py-1.5 px-2 text-right">Net Sales ({getCurrencySymbol()})</th>
+                  <th className="py-1.5 px-2 text-right">Historical COGS ({getCurrencySymbol()})</th>
+                  <th className="py-1.5 px-2 text-right">Gross Profit ({getCurrencySymbol()})</th>
                   <th className="py-1.5 px-2 text-center">Margin %</th>
                   <th className="py-1.5 px-2">Status</th>
                 </tr>
@@ -4633,9 +4687,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                     <td className="py-1.5 px-2">{p.category}</td>
                     <td className="py-1.5 px-2 text-right font-mono font-bold">{p.qty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
                     <td className="py-1.5 px-2 text-right font-mono">{p.availableQty.toLocaleString(undefined, { maximumFractionDigits: 3 })} {p.unit}</td>
-                    <td className="py-1.5 px-2 text-right font-mono font-bold">₦{p.revenue.toLocaleString()}</td>
-                    <td className="py-1.5 px-2 text-right font-mono">₦{p.cogs.toLocaleString()}</td>
-                    <td className="py-1.5 px-2 text-right font-mono font-bold">₦{p.profit.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right font-mono font-bold">{getCurrencySymbol()}{p.revenue.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right font-mono">{getCurrencySymbol()}{p.cogs.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right font-mono font-bold">{getCurrencySymbol()}{p.profit.toLocaleString()}</td>
                     <td className="py-1.5 px-2 text-center font-mono font-bold">{p.margin}%</td>
                     <td className="py-1.5 px-2">{p.status === 'champion' ? 'High-Margin Star' : p.status === 'risk' ? 'Low-Margin Risk' : 'Healthy Margin'}</td>
                   </tr>
@@ -4646,9 +4700,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <td className="py-2 px-2 font-sans font-black" colSpan={2}>GRAND TOTALS ({filteredMatrix.length} Products)</td>
                   <td className="py-2 px-2 text-right">{tSold.toLocaleString(undefined, { maximumFractionDigits: 3 })} Sold</td>
                   <td className="py-2 px-2 text-right">{tAvail.toLocaleString(undefined, { maximumFractionDigits: 3 })} Avail</td>
-                  <td className="py-2 px-2 text-right">₦{tRev.toLocaleString()}</td>
-                  <td className="py-2 px-2 text-right">₦{tCogs.toLocaleString()}</td>
-                  <td className="py-2 px-2 text-right">₦{tProf.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-right">{getCurrencySymbol()}{tRev.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-right">{getCurrencySymbol()}{tCogs.toLocaleString()}</td>
+                  <td className="py-2 px-2 text-right">{getCurrencySymbol()}{tProf.toLocaleString()}</td>
                   <td className="py-2 px-2 text-center">{tMargin}%</td>
                   <td className="py-2 px-2 font-sans text-[10px]">Verified Summary</td>
                 </tr>
@@ -4666,9 +4720,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <p className="text-[11px] text-slate-600">Period: {dateRangeLabel} • Printed: {new Date().toLocaleString('en-GB')} • Discrepancies: {stockDiscrepancyReport.discrepancies.length} / {stockDiscrepancyReport.totalAudited} Audited</p>
           </div>
           <div className="text-right font-mono text-[11px] space-y-0.5">
-            <div>Shortage Loss: <strong className="text-rose-700">-₦{stockDiscrepancyReport.totalShortageCost.toLocaleString()}</strong></div>
-            <div>Surplus Gain: <strong className="text-blue-700">+₦{stockDiscrepancyReport.totalSurplusCost.toLocaleString()}</strong></div>
-            <div>Net Cost Variance: <strong>{stockDiscrepancyReport.netVarianceCost >= 0 ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</strong></div>
+            <div>Shortage Loss: <strong className="text-rose-700">-{getCurrencySymbol()}{stockDiscrepancyReport.totalShortageCost.toLocaleString()}</strong></div>
+            <div>Surplus Gain: <strong className="text-blue-700">+{getCurrencySymbol()}{stockDiscrepancyReport.totalSurplusCost.toLocaleString()}</strong></div>
+            <div>Net Cost Variance: <strong>{stockDiscrepancyReport.netVarianceCost >= 0 ? `+${getCurrencySymbol()}${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-${getCurrencySymbol()}${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</strong></div>
           </div>
         </div>
 
@@ -4700,8 +4754,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <td className="py-1 px-2 text-right font-mono">{r.system_qty} {r.unit}</td>
                   <td className="py-1 px-2 text-right font-mono font-bold">{r.counted_qty} {r.unit}</td>
                   <td className="py-1 px-2 text-right font-mono font-bold">{r.discrepancy > 0 ? `+${r.discrepancy}` : r.discrepancy} {r.unit}</td>
-                  <td className="py-1 px-2 text-right font-mono">₦{r.unit_cost.toLocaleString()}</td>
-                  <td className="py-1 px-2 text-right font-mono font-bold">{r.variance_cost > 0 ? `+₦${Math.round(r.variance_cost).toLocaleString()}` : `-₦${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}</td>
+                  <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{r.unit_cost.toLocaleString()}</td>
+                  <td className="py-1 px-2 text-right font-mono font-bold">{r.variance_cost > 0 ? `+${getCurrencySymbol()}${Math.round(r.variance_cost).toLocaleString()}` : `-${getCurrencySymbol()}${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`}</td>
                   <td className="py-1 px-2">{r.staff_name} — {r.reason}</td>
                 </tr>
               ))
@@ -4715,7 +4769,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                 <td className="py-2 px-2 text-right">{stockDiscrepancyReport.totalCounted}</td>
                 <td className="py-2 px-2 text-right">{stockDiscrepancyReport.netQty > 0 ? `+${stockDiscrepancyReport.netQty}` : stockDiscrepancyReport.netQty} (Abs {stockDiscrepancyReport.absQty})</td>
                 <td className="py-2 px-2 text-right">—</td>
-                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.netVarianceCost >= 0 ? `+₦${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-₦${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</td>
+                <td className="py-2 px-2 text-right">{stockDiscrepancyReport.netVarianceCost >= 0 ? `+${getCurrencySymbol()}${stockDiscrepancyReport.netVarianceCost.toLocaleString()}` : `-${getCurrencySymbol()}${Math.abs(stockDiscrepancyReport.netVarianceCost).toLocaleString()}`}</td>
                 <td className="py-2 px-2" />
               </tr>
             </tfoot>

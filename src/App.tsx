@@ -11,6 +11,7 @@ import { PosTerminal } from './components/pos/PosTerminal';
 import { ReceiptModal } from './components/receipt/ReceiptModal';
 import { RefundModal } from './components/refund/RefundModal';
 import { LoginAuthModal } from './components/auth/LoginAuthModal';
+import { CountryCurrencySetupModal } from './components/auth/CountryCurrencySetupModal';
 import { CycleCountModal } from './components/inventory/CycleCountModal';
 import { StockTransferModal } from './components/inventory/StockTransferModal';
 import { SaleTransaction, UserRole } from './types';
@@ -41,6 +42,9 @@ const ReceiptBrandingManager = lazy(() => import('./components/admin/ReceiptBran
 function MainApp() {
   const { 
     activeStaff,
+    products,
+    sales,
+    receiptSettings,
     activeReceipt, 
     setActiveReceipt,
     setSelectedCustomerId,
@@ -61,6 +65,16 @@ function MainApp() {
   // Mobile drawer visibility and flag to jump straight into held orders when switching to POS
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [shouldOpenHeldOrders, setShouldOpenHeldOrders] = useState(false);
+  const [isCurrencySetupDismissed, setIsCurrencySetupDismissed] = useState(false);
+
+  // Show one-time Country & Currency setup ONLY on a fresh installation (zero sales & zero products)
+  const shouldShowFirstRunCurrencySetup =
+    !isCurrencySetupDismissed &&
+    isAuthenticated &&
+    (activeStaff?.role === 'Super Admin' || activeStaff?.role === 'Admin') &&
+    !receiptSettings?.setup_completed &&
+    sales.length === 0 &&
+    products.length === 0;
   
   // Persist desktop sidebar collapsed state across sessions in localStorage
   const [sidebarHidden, setSidebarHidden] = useState<boolean>(() => {
@@ -299,6 +313,14 @@ function MainApp() {
           isOpen={isAuthModalOpen}
           onClose={closeLoginModal}
           mode={authModalMode}
+        />
+      )}
+
+      {/* One-Time Country & Currency Setup Wizard (Fresh Installations Only) */}
+      {shouldShowFirstRunCurrencySetup && (
+        <CountryCurrencySetupModal
+          isOpen={shouldShowFirstRunCurrencySetup}
+          onComplete={() => setIsCurrencySetupDismissed(true)}
         />
       )}
 

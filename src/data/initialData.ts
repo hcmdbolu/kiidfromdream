@@ -100,6 +100,13 @@ export const INITIAL_RECEIPT_CONFIG: ReceiptBrandingConfig = {
   show_cashier_name: true,
   show_tax_details: true,
   paper_width: '80mm',
+  country_code: 'NG',
+  country_name: 'Nigeria',
+  currency_code: 'NGN',
+  currency_symbol: '₦',
+  currency_locale: 'en-NG',
+  currency_decimals: 2,
+  setup_completed: false,
   updated_at: '2026-10-01T00:00:00.000Z',
   updated_by_staff_name: 'System Admin',
 };

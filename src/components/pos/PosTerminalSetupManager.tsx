@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PosTerminalConfig, PosAccountType, PosProvider } from '../../types';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Brand badge color styles keyed by supported Nigerian POS/bank providers. */
 const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   Moniepoint: { bg: 'bg-blue-500/10', text: 'text-blue-700', border: 'border-blue-300' },
@@ -324,7 +325,7 @@ export const PosTerminalSetupManager: React.FC = () => {
           <div>
             <span className="text-xs font-semibold text-slate-500">Total Tracked Collections</span>
             <div className="text-2xl font-black font-mono text-emerald-700 mt-1">
-              ₦{totalVolumeTracked.toLocaleString()}
+              {getCurrencySymbol()}{totalVolumeTracked.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">Tagged directly to terminals & banks</div>
           </div>
@@ -484,7 +485,7 @@ export const PosTerminalSetupManager: React.FC = () => {
                     <div className="text-right">
                       <span className="text-[10px] text-slate-400">Volume</span>
                       <div className="font-mono font-bold text-emerald-700">
-                        ₦{stats.totalVolume.toLocaleString()}
+                        {getCurrencySymbol()}{stats.totalVolume.toLocaleString()}
                       </div>
                     </div>
                   </div>

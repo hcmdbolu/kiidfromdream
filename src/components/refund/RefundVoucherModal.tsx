@@ -10,6 +10,7 @@ import { RefundRecord } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { Printer, X, RotateCcw, ShieldCheck } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props for rendering a printable refund voucher for a completed refund record. */
 interface RefundVoucherModalProps {
   refund: RefundRecord | null;
@@ -159,11 +160,11 @@ export const RefundVoucherModal: React.FC<RefundVoucherModalProps> = ({ refund, 
                   <div className="pr-2">
                     <p className="font-bold text-slate-900 leading-tight">{it.item_name}</p>
                     <p className="text-[10px] text-slate-500">
-                      {it.quantity_refunded} {it.unit || 'KG'} × ₦{Number(it.unit_price || 0).toLocaleString()}
+                      {it.quantity_refunded} {it.unit || 'KG'} × {getCurrencySymbol()}{Number(it.unit_price || 0).toLocaleString()}
                     </p>
                   </div>
                   <span className="font-bold text-slate-900 whitespace-nowrap">
-                    ₦{Number(it.refund_amount || 0).toLocaleString()}
+                    {getCurrencySymbol()}{Number(it.refund_amount || 0).toLocaleString()}
                   </span>
                 </div>
               ))}
@@ -175,7 +176,7 @@ export const RefundVoucherModal: React.FC<RefundVoucherModalProps> = ({ refund, 
             <div className="flex justify-between items-baseline pt-1">
               <span className="font-bold text-sm text-slate-900">TOTAL REFUND PAID:</span>
               <span className="font-black text-sm text-rose-700 font-mono">
-                ₦{Number(refund.refund_amount || 0).toLocaleString()}
+                {getCurrencySymbol()}{Number(refund.refund_amount || 0).toLocaleString()}
               </span>
             </div>
 

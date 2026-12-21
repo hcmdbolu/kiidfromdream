@@ -703,8 +703,45 @@ export interface ReceiptBrandingConfig {
   show_cashier_name: boolean;
   show_tax_details: boolean;
   paper_width: '80mm' | '58mm';
+  /** Country & currency display settings (defaults to Nigeria / NGN / ₦). */
+  country_code?: string;
+  country_name?: string;
+  currency_code?: string;
+  currency_symbol?: string;
+  currency_locale?: string;
+  currency_decimals?: number;
+  setup_completed?: boolean;
   updated_at: string;
   updated_by_staff_name: string;
+}
+
+/** Per-transaction product stock movement ledger entry for exact running inventory balances. */
+export interface StockMovementRecord {
+  movement_id: string;
+  timestamp: string;
+  item_sn: string;
+  item_name: string;
+  movement_type:
+    | 'SALE'
+    | 'REFUND_RETURN'
+    | 'PURCHASE_RECEIPT'
+    | 'CYCLE_COUNT_ADJUSTMENT'
+    | 'STOCK_TRANSFER'
+    | 'MANUAL_ADJUSTMENT'
+    | 'BULK_IMPORT'
+    | 'INITIAL_STOCK';
+  reference_id: string;
+  opening_balance: number;
+  additions: number;
+  stock_sold: number;
+  other_deductions: number;
+  returns_added: number;
+  closing_balance: number;
+  unit?: string;
+  staff_id?: string;
+  staff_name?: string;
+  notes?: string;
+  is_reconstructed?: boolean;
 }
 
 /** Store-wide discount security settings including manager override PIN, stacking policy, and cost floor guard. */

@@ -60,6 +60,7 @@ import {
 import { matchesDateRange, extractDateKey, getLocalDateString } from '../../utils/dateUtils';
 import { BarcodeDiagnosticModal } from '../hardware/BarcodeDiagnosticModal';
 
+import { getCurrencySymbol } from '../../utils/currency';
 // Maps supported banks and POS terminal providers to badge styling classes.
 const PROVIDER_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   Moniepoint: { bg: 'bg-blue-500/10', text: 'text-blue-700', border: 'border-blue-300' },
@@ -342,7 +343,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
 
     const numAmount = parseFloat(transferAmount);
     if (isNaN(numAmount) || numAmount <= 0) {
-      setTransferError('Please enter a valid transfer amount greater than ₦0.');
+      setTransferError(`Please enter a valid transfer amount greater than ${getCurrencySymbol()}0.`);
       return;
     }
 
@@ -351,7 +352,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
       const cash = summary?.current_cash_in_hand || 0;
       if (numAmount > cash) {
-        setTransferError(`Cannot transfer ₦${numAmount.toLocaleString()} because cashier only has ₦${cash.toLocaleString()} in drawer.`);
+        setTransferError(`Cannot transfer ${getCurrencySymbol()}${numAmount.toLocaleString()} because cashier only has ${getCurrencySymbol()}${cash.toLocaleString()} in drawer.`);
         return;
       }
     }
@@ -577,7 +578,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-amber-600">
-              ₦{stats.totalCashInHand.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalCashInHand.toLocaleString()}
             </div>
             <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-slate-500">
               <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
@@ -596,7 +597,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-blue-700">
-              ₦{stats.totalBankBalance.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalBankBalance.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Across {stats.totalCommercialAccounts} commercial bank settlement accounts
@@ -614,7 +615,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-purple-700">
-              ₦{stats.totalPosVolume.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalPosVolume.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Net card volume across {stats.totalPosDevices} active terminal(s)
@@ -632,11 +633,11 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-emerald-700">
-              ₦{stats.periodDepositedToBank.toLocaleString()}
+              {getCurrencySymbol()}{stats.periodDepositedToBank.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               {stats.periodReplenishedFromBank > 0 
-                ? `₦${stats.periodReplenishedFromBank.toLocaleString()} float injected`
+                ? `${getCurrencySymbol()}${stats.periodReplenishedFromBank.toLocaleString()} float injected`
                 : 'Cash drawer till handovers to bank'}
             </div>
           </div>
@@ -843,7 +844,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       <div className={`text-2xl font-black font-mono mt-0.5 ${
                         isHoldingCash ? 'text-amber-600' : 'text-slate-400'
                       }`}>
-                        ₦{summary.current_cash_in_hand.toLocaleString()}
+                        {getCurrencySymbol()}{summary.current_cash_in_hand.toLocaleString()}
                       </div>
                       <div className="text-[10px] text-slate-500 mt-1">
                         {summary.sales_count} cash sales • {summary.transfers_count} bank handovers
@@ -855,7 +856,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       <div className="flex justify-between items-center text-slate-600">
                         <span>Counter Sales (Cash Collected):</span>
                         <span className="font-mono font-bold text-slate-800">
-                          ₦{summary.total_cash_collected.toLocaleString()}
+                          {getCurrencySymbol()}{summary.total_cash_collected.toLocaleString()}
                         </span>
                       </div>
 
@@ -863,7 +864,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                         <div className="flex justify-between items-center text-emerald-700 font-medium">
                           <span>Debt Repayments (Cash):</span>
                           <span className="font-mono font-bold">
-                            +₦{(summary.total_debt_collected_cash || 0).toLocaleString()}
+                            +{getCurrencySymbol()}{(summary.total_debt_collected_cash || 0).toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -874,7 +875,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       }`}>
                         <span>Cash Refunds Deducted:</span>
                         <span className="font-mono">
-                          -₦{summary.total_cash_refunded.toLocaleString()}
+                          -{getCurrencySymbol()}{summary.total_cash_refunded.toLocaleString()}
                         </span>
                       </div>
 
@@ -883,7 +884,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                         <div className="flex justify-between items-center text-blue-700 font-medium">
                           <span>Float Injected from Bank:</span>
                           <span className="font-mono font-bold">
-                            +₦{(summary.total_replenished_from_bank || 0).toLocaleString()}
+                            +{getCurrencySymbol()}{(summary.total_replenished_from_bank || 0).toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -892,7 +893,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       <div className="flex justify-between items-center text-slate-600">
                         <span>Bank Deposits (Transferred):</span>
                         <span className="font-mono text-slate-700">
-                          -₦{summary.total_transferred_to_bank.toLocaleString()}
+                          -{getCurrencySymbol()}{summary.total_transferred_to_bank.toLocaleString()}
                         </span>
                       </div>
                     </div>
@@ -1061,7 +1062,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       <div className={`text-xl font-black font-mono mt-0.5 ${
                         isBank ? 'text-blue-700' : 'text-purple-700'
                       }`}>
-                        ₦{term.netLedgerBalance.toLocaleString()}
+                        {getCurrencySymbol()}{term.netLedgerBalance.toLocaleString()}
                       </div>
                       <div className="text-[10px] text-slate-500 mt-1">
                         {term.salesCount} direct sales • {term.debtRepaymentsCount} debt settlements
@@ -1073,7 +1074,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                       <div className="flex justify-between items-center">
                         <span>Gross Sales Volume:</span>
                         <span className="font-mono font-bold text-slate-800">
-                          ₦{term.salesGrossVolume.toLocaleString()}
+                          {getCurrencySymbol()}{term.salesGrossVolume.toLocaleString()}
                         </span>
                       </div>
 
@@ -1081,7 +1082,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                         <div className="flex justify-between items-center text-emerald-700">
                           <span>Inbound Cash Deposits:</span>
                           <span className="font-mono font-bold">
-                            +₦{term.bankDepositsVolume.toLocaleString()}
+                            +{getCurrencySymbol()}{term.bankDepositsVolume.toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -1090,7 +1091,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                         <div className="flex justify-between items-center text-amber-700">
                           <span>Float Dispensed to Tills:</span>
                           <span className="font-mono font-bold">
-                            -₦{term.floatWithdrawalsVolume.toLocaleString()}
+                            -{getCurrencySymbol()}{term.floatWithdrawalsVolume.toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -1099,7 +1100,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                         <div className="flex justify-between items-center text-rose-600 font-semibold">
                           <span>Electronic Refunds Deducted:</span>
                           <span className="font-mono">
-                            -₦{term.refundsDeductedVolume.toLocaleString()}
+                            -{getCurrencySymbol()}{term.refundsDeductedVolume.toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -1250,12 +1251,12 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
 
                           <td className="px-4 py-3.5 text-right font-mono font-black text-sm">
                             <span className={isBankToPos ? 'text-blue-700' : 'text-emerald-700'}>
-                              {isBankToPos ? '+' : '-'}₦{trf.amount_transferred.toLocaleString()}
+                              {isBankToPos ? '+' : '-'}{getCurrencySymbol()}{trf.amount_transferred.toLocaleString()}
                             </span>
                           </td>
 
                           <td className="px-4 py-3.5 text-right font-mono text-slate-600">
-                            ₦{(trf.cashier_cash_remaining ?? trf.cashier_cash_after ?? 0).toLocaleString()}
+                            {getCurrencySymbol()}{(trf.cashier_cash_remaining ?? trf.cashier_cash_after ?? 0).toLocaleString()}
                           </td>
 
                           <td className="px-4 py-3.5 text-center">
@@ -1296,7 +1297,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 <div>
                   <div className="flex justify-between text-xs mb-1">
                     <span className="text-slate-600">Cash in Cashier Tills:</span>
-                    <span className="font-mono font-bold text-amber-600">₦{stats.totalCashInHand.toLocaleString()}</span>
+                    <span className="font-mono font-bold text-amber-600">{getCurrencySymbol()}{stats.totalCashInHand.toLocaleString()}</span>
                   </div>
                   <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
                     <div 
@@ -1311,7 +1312,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 <div>
                   <div className="flex justify-between text-xs mb-1">
                     <span className="text-slate-600">Commercial Bank Accounts:</span>
-                    <span className="font-mono font-bold text-blue-600">₦{stats.totalBankBalance.toLocaleString()}</span>
+                    <span className="font-mono font-bold text-blue-600">{getCurrencySymbol()}{stats.totalBankBalance.toLocaleString()}</span>
                   </div>
                   <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
                     <div 
@@ -1327,7 +1328,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               <div className="p-3 bg-slate-50 rounded-xl text-[11px] text-slate-500 border border-slate-100 leading-relaxed">
                 Total liquid capital monitored across physical registers and commercial banking vaults:
                 <div className="text-base font-black font-mono text-slate-900 mt-0.5">
-                  ₦{(stats.totalCashInHand + stats.totalBankBalance).toLocaleString()}
+                  {getCurrencySymbol()}{(stats.totalCashInHand + stats.totalBankBalance).toLocaleString()}
                 </div>
               </div>
             </div>
@@ -1445,9 +1446,9 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 <p className="text-xs text-slate-600 max-w-sm mx-auto">
                   Transfer Ref: <span className="font-mono font-bold text-slate-900">{transferSuccess.transfer_id}</span>
                   <br />
-                  Amount: <span className="font-mono font-bold text-emerald-700">₦{transferSuccess.amount_transferred.toLocaleString()}</span>
+                  Amount: <span className="font-mono font-bold text-emerald-700">{getCurrencySymbol()}{transferSuccess.amount_transferred.toLocaleString()}</span>
                   <br />
-                  New Cashier Till: <span className="font-mono font-bold">₦{(transferSuccess.cashier_cash_remaining ?? transferSuccess.cashier_cash_after ?? 0).toLocaleString()}</span>
+                  New Cashier Till: <span className="font-mono font-bold">{getCurrencySymbol()}{(transferSuccess.cashier_cash_remaining ?? transferSuccess.cashier_cash_after ?? 0).toLocaleString()}</span>
                 </p>
 
                 <div className="flex items-center justify-center space-x-3 pt-3">
@@ -1546,7 +1547,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                   <div className="text-right">
                     <div className="text-[11px] text-slate-500">Physical Cash in Till:</div>
                     <div className="text-sm font-black font-mono text-amber-600">
-                      ₦{(drawerSummaries.find(d => d.staff_id === targetCashier.staff_id)?.current_cash_in_hand || 0).toLocaleString()}
+                      {getCurrencySymbol()}{(drawerSummaries.find(d => d.staff_id === targetCashier.staff_id)?.current_cash_in_hand || 0).toLocaleString()}
                     </div>
                   </div>
                 </div>
@@ -1572,14 +1573,14 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                 {/* Transfer Amount & Preset Chips */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-slate-700">Transfer Amount (₦)</label>
+                    <label className="text-xs font-bold text-slate-700">Transfer Amount ({getCurrencySymbol()})</label>
                     <span className="text-[11px] text-slate-400">Quick Presets:</span>
                   </div>
 
                   <input
                     type="number"
                     min="1"
-                    placeholder="Enter amount in ₦"
+                    placeholder={`Enter amount in ${getCurrencySymbol()}`}
                     value={transferAmount}
                     onChange={e => setTransferAmount(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:ring-1 focus:ring-slate-900 outline-none"
@@ -1602,14 +1603,14 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                           onClick={() => handleApplyPresetTransfer('keep5k')}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold"
                         >
-                          Keep ₦5,000 Float
+                          Keep {getCurrencySymbol()}5,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('keep10k')}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold"
                         >
-                          Keep ₦10,000 Float
+                          Keep {getCurrencySymbol()}10,000 Float
                         </button>
                       </>
                     ) : (
@@ -1619,21 +1620,21 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
                           onClick={() => handleApplyPresetTransfer('add5k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold"
                         >
-                          +₦5,000 Float
+                          +{getCurrencySymbol()}5,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('add10k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold"
                         >
-                          +₦10,000 Float
+                          +{getCurrencySymbol()}10,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('add20k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold"
                         >
-                          +₦20,000 Float
+                          +{getCurrencySymbol()}20,000 Float
                         </button>
                       </>
                     )}
@@ -1971,10 +1972,10 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
               <div className="p-3 rounded-xl bg-white border border-slate-200 text-center">
                 <div className="text-[10px] text-slate-400 font-sans uppercase">Amount Transferred</div>
                 <div className="text-2xl font-black text-slate-900 mt-0.5">
-                  ₦{selectedVoucher.amount_transferred.toLocaleString()}
+                  {getCurrencySymbol()}{selectedVoucher.amount_transferred.toLocaleString()}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-1 font-sans">
-                  Remaining Till Balance: ₦{(selectedVoucher.cashier_cash_remaining ?? selectedVoucher.cashier_cash_after ?? 0).toLocaleString()}
+                  Remaining Till Balance: {getCurrencySymbol()}{(selectedVoucher.cashier_cash_remaining ?? selectedVoucher.cashier_cash_after ?? 0).toLocaleString()}
                 </div>
               </div>
 

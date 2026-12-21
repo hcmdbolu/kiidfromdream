@@ -11,6 +11,7 @@ import { SaleTransaction } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { Printer, X, Receipt } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props passed to ReceiptModal for displaying a specific sale receipt. */
 interface ReceiptModalProps {
   transaction: SaleTransaction | null;
@@ -27,6 +28,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
   // Auto-detected native printer name (Electron only) and print-in-progress guard
   const [detectedPrinter, setDetectedPrinter] = React.useState<string | null>(null);
   const [isPrinting, setIsPrinting] = React.useState(false);
+  const [copyMode, setCopyMode] = React.useState<'BOTH' | 'CUSTOMER' | 'MERCHANT'>('BOTH');
 
   // Query Electron for connected printers on mount and prefer recognized thermal POS models
   React.useEffect(() => {
@@ -99,20 +101,32 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             position: absolute !important;
             left: 0 !important;
             top: 0 !important;
-            width: ${is58mm ? '56mm' : '78mm'} !important;
+            width: ${is58mm ? '54mm' : '72mm'} !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 2px 4px !important;
+            padding: 1px 2px !important;
             height: fit-content !important;
             max-height: max-content !important;
             border: none !important;
             box-shadow: none !important;
             overflow: visible !important;
+            color: #000000 !important;
+            font-family: 'Consolas', 'Courier New', ui-monospace, monospace !important;
+            line-height: 1.2 !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .receipt-copy-break {
+            page-break-before: always !important;
+            break-before: page !important;
+            margin-top: 6px !important;
+            padding-top: 6px !important;
+            border-top: 1px dashed #000000 !important;
           }
         }
       `}</style>
       <div className={`bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200 transition-all ${
-        is58mm ? 'max-w-[270px]' : 'max-w-[325px]'
+        is58mm ? 'max-w-[242px]' : 'max-w-[288px]'
       } w-full my-auto`}>
         
         {/* Action Header (Sleek & Compact) */}
@@ -147,37 +161,71 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
           </div>
         </div>
 
+        {/* Copy Mode Selector: 2 Copies (Default), Customer Only, or Merchant Only */}
+        <div className="bg-slate-100 border-b border-slate-200 px-2.5 py-1.5 flex items-center justify-between gap-1 text-[10px]">
+          <button
+            type="button"
+            onClick={() => setCopyMode('BOTH')}
+            className={`flex-1 py-1 px-1.5 rounded-md font-bold transition-colors cursor-pointer ${copyMode === 'BOTH' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'}`}
+          >
+            2 Copies (Both)
+          </button>
+          <button
+            type="button"
+            onClick={() => setCopyMode('CUSTOMER')}
+            className={`flex-1 py-1 px-1.5 rounded-md font-bold transition-colors cursor-pointer ${copyMode === 'CUSTOMER' ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'}`}
+          >
+            Customer
+          </button>
+          <button
+            type="button"
+            onClick={() => setCopyMode('MERCHANT')}
+            className={`flex-1 py-1 px-1.5 rounded-md font-bold transition-colors cursor-pointer ${copyMode === 'MERCHANT' ? 'bg-indigo-700 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'}`}
+          >
+            Merchant
+          </button>
+        </div>
+
         {/* Printable Thermal Receipt Paper Container */}
         <div className="max-h-[82vh] overflow-y-auto p-2 bg-slate-100/60">
           <div 
             id="printable-receipt" 
             className={`bg-white font-mono text-slate-900 border border-slate-200 shadow-sm mx-auto transition-all ${
               is58mm 
-                ? 'w-[235px] px-2.5 py-3 text-[10px] space-y-2 receipt-58mm' 
-                : 'w-[280px] px-3.5 py-3 text-[10.5px] space-y-2.5 receipt-80mm'
+                ? 'w-[212px] px-2 py-2 text-[9.5px] leading-tight space-y-1.5 receipt-58mm' 
+                : 'w-[248px] px-2.5 py-2 text-[10px] leading-tight space-y-1.5 receipt-80mm'
             }`}
           >
             
+            {(copyMode === 'BOTH' ? (['CUSTOMER COPY', 'MERCHANT COPY'] as const) : copyMode === 'CUSTOMER' ? (['CUSTOMER COPY'] as const) : (['MERCHANT COPY'] as const)).map((copyLabel, copyIndex) => (
+              <div key={copyLabel} className={copyIndex > 0 ? 'receipt-copy-break mt-3 pt-2 border-t border-dashed border-slate-500 space-y-1.5' : 'space-y-1.5'}>
+                {/* Official Receipt Copy Heading Banner */}
+                <div className="text-center pb-0.5">
+                  <span className="inline-block px-2 py-0.5 rounded bg-slate-900 text-white font-black text-[8.5px] tracking-widest uppercase">
+                    {copyLabel}
+                  </span>
+                </div>
+
             {/* Business Header & Logo */}
-            <div className="text-center border-b border-dashed border-slate-300 pb-2 space-y-0.5">
+            <div className="text-center border-b border-dashed border-slate-400 pb-1.5 space-y-0.5">
               {receiptSettings.show_logo && receiptSettings.logo_base64 && (
                 <div className="flex justify-center mb-1">
                   <img
                     src={receiptSettings.logo_base64}
                     alt={receiptSettings.business_name}
-                    className="max-h-11 max-w-[150px] object-contain filter grayscale contrast-125"
+                    className="max-h-8 max-w-[115px] object-contain filter grayscale contrast-125"
                   />
                 </div>
               )}
-              <h2 className="text-[12.5px] font-black tracking-wide text-slate-950 uppercase leading-snug">
+              <h2 className="text-[11px] font-black tracking-wide text-slate-950 uppercase leading-tight">
                 {receiptSettings.business_name || 'SMARTSALES LTD'}
               </h2>
               {receiptSettings.tagline && (
-                <p className="text-[9px] text-slate-600 uppercase font-semibold leading-tight">
+                <p className="text-[8.5px] text-slate-800 uppercase font-semibold leading-tight">
                   {receiptSettings.tagline}
                 </p>
               )}
-              <div className="text-[8.5px] text-slate-500 leading-tight space-y-0.5 pt-0.5">
+              <div className="text-[8px] text-slate-700 leading-tight space-y-0.2 pt-0.5">
                 {receiptSettings.address_line1 && <p>{receiptSettings.address_line1}</p>}
                 {receiptSettings.address_line2 && <p>{receiptSettings.address_line2}</p>}
                 {receiptSettings.phone_numbers && <p className="font-semibold text-slate-600">Tel: {receiptSettings.phone_numbers}</p>}
@@ -188,7 +236,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             </div>
 
             {/* Meta Info (High contrast & tight vertical spacing) */}
-            <div className="text-[9.5px] space-y-0.5 border-b border-dashed border-slate-300 pb-1.5">
+            <div className="text-[9px] space-y-0.2 border-b border-dashed border-slate-400 pb-1">
               <div className="flex justify-between">
                 <span className="text-slate-500">Txn ID:</span>
                 <span className="font-bold text-slate-950 font-mono">{transaction.transaction_id}</span>
@@ -218,32 +266,32 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             </div>
 
             {/* Items Table */}
-            <div className="border-b border-dashed border-slate-300 pb-2">
-              <div className="flex justify-between font-bold text-[9px] text-slate-500 pb-1 border-b border-slate-200 uppercase tracking-wider">
+            <div className="border-b border-dashed border-slate-400 pb-1.5">
+              <div className="flex justify-between font-bold text-[8.5px] text-slate-800 pb-0.5 border-b border-slate-300 uppercase tracking-wider">
                 <span className="w-[52%]">ITEM</span>
                 <span className="w-[20%] text-center">QTY</span>
                 <span className="w-[28%] text-right">TOTAL</span>
               </div>
 
               {/* Line items list (supports multi-item carts and legacy single-item records) */}
-              <div className="pt-1.5 space-y-1">
+              <div className="pt-1 space-y-0.5">
                 {transaction.items && transaction.items.length > 0 ? (
                   transaction.items.map((item, idx) => (
                     <div key={idx} className="space-y-0.5">
-                      <div className="flex justify-between items-baseline font-medium text-[10px]">
+                      <div className="flex justify-between items-baseline font-semibold text-[9.5px] leading-tight">
                         <span className="w-[52%] truncate font-bold text-slate-950">{item.item_name}</span>
                         <span className="w-[20%] text-center font-semibold text-slate-700">
                           {item.quantity_sold} {item.unit}
                         </span>
                         <span className="w-[28%] text-right font-black font-mono text-slate-950">
-                          ₦{(item.net_amount !== undefined ? item.net_amount : Math.max(0, item.total_amount - (Number(item.discount_amount) || 0))).toLocaleString()}
+                          {getCurrencySymbol()}{(item.net_amount !== undefined ? item.net_amount : Math.max(0, item.total_amount - (Number(item.discount_amount) || 0))).toLocaleString()}
                         </span>
                       </div>
-                      <div className="text-[8.5px] text-slate-500 pl-0.5 flex items-center justify-between">
-                        <span>{item.item_sn} • ₦{item.unit_price.toLocaleString()}/{item.unit}</span>
+                      <div className="text-[8px] text-slate-700 pl-0.5 flex items-center justify-between leading-tight">
+                        <span>{item.item_sn} • {getCurrencySymbol()}{item.unit_price.toLocaleString()}/{item.unit}</span>
                         {(Number(item.discount_amount) || 0) > 0 && (
                           <span className="font-bold text-emerald-700">
-                            Disc: -₦{(Number(item.discount_amount) || 0).toLocaleString()}
+                            Disc: -{getCurrencySymbol()}{(Number(item.discount_amount) || 0).toLocaleString()}
                           </span>
                         )}
                       </div>
@@ -253,23 +301,23 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                   <div className="flex justify-between font-medium text-[10px]">
                     <span className="font-bold text-slate-950">{transaction.item_name}</span>
                     <span className="text-slate-700">{transaction.quantity_sold} KG</span>
-                    <span className="font-black font-mono text-slate-950">₦{transaction.total_amount.toLocaleString()}</span>
+                    <span className="font-black font-mono text-slate-950">{getCurrencySymbol()}{transaction.total_amount.toLocaleString()}</span>
                   </div>
                 )}
               </div>
             </div>
 
             {/* Totals & Discounts */}
-            <div className="space-y-1 text-[10px] border-b border-dashed border-slate-300 pb-2">
+            <div className="space-y-0.5 text-[9.5px] border-b border-dashed border-slate-400 pb-1.5">
               <div className="flex justify-between text-slate-700">
                 <span>Subtotal:</span>
-                <span className="font-bold font-mono text-slate-900">₦{transaction.total_amount.toLocaleString()}</span>
+                <span className="font-bold font-mono text-slate-900">{getCurrencySymbol()}{transaction.total_amount.toLocaleString()}</span>
               </div>
 
               {transaction.discount_applied > 0 && (
                 <div className="flex justify-between text-emerald-700 font-bold">
                   <span>Discount ({transaction.discount_reason || 'Approved'}):</span>
-                  <span className="font-mono">-₦{transaction.discount_applied.toLocaleString()}</span>
+                  <span className="font-mono">-{getCurrencySymbol()}{transaction.discount_applied.toLocaleString()}</span>
                 </div>
               )}
 
@@ -278,21 +326,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                 <div className="space-y-1.5 pt-1 border-t border-slate-300">
                   <div className="flex justify-between text-[11px] font-bold text-slate-800">
                     <span>INVOICE TOTAL:</span>
-                    <span className="font-mono">₦{transaction.final_amount.toLocaleString()}</span>
+                    <span className="font-mono">{getCurrencySymbol()}{transaction.final_amount.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-[11px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
                     <span>DEPOSIT PAID TODAY:</span>
-                    <span className="font-mono font-black">₦{(transaction.deposit_amount || 0).toLocaleString()}</span>
+                    <span className="font-mono font-black">{getCurrencySymbol()}{(transaction.deposit_amount || 0).toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-[12px] font-black text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-300">
                     <span>DEBT INCURRED TODAY:</span>
-                    <span className="font-mono">₦{(transaction.credit_amount ?? Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0))).toLocaleString()}</span>
+                    <span className="font-mono">{getCurrencySymbol()}{(transaction.credit_amount ?? Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0))).toLocaleString()}</span>
                   </div>
                 </div>
               ) : (
-                <div className="flex justify-between text-[12.5px] font-black text-slate-950 pt-1 border-t border-slate-300">
+                <div className="flex justify-between text-[11px] font-black text-slate-950 pt-0.5 border-t border-slate-400">
                   <span>TOTAL PAID:</span>
-                  <span className="font-mono">₦{transaction.final_amount.toLocaleString()}</span>
+                  <span className="font-mono">{getCurrencySymbol()}{transaction.final_amount.toLocaleString()}</span>
                 </div>
               )}
 
@@ -341,19 +389,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                       <>
                         <div className="flex justify-between text-slate-600">
                           <span>Previous Debt:</span>
-                          <span className="font-mono">₦{Math.max(0, (Number(customer.balance) || 0) - (Number(transaction.credit_amount) || Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0)))).toLocaleString()}</span>
+                          <span className="font-mono">{getCurrencySymbol()}{Math.max(0, (Number(customer.balance) || 0) - (Number(transaction.credit_amount) || Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0)))).toLocaleString()}</span>
                         </div>
                         <div className="flex justify-between font-black text-rose-700 border-t border-indigo-200 pt-0.5">
                           <span>Total Balance Owed:</span>
-                          <span className="font-mono">₦{(Number(customer.balance) || 0).toLocaleString()}</span>
+                          <span className="font-mono">{getCurrencySymbol()}{(Number(customer.balance) || 0).toLocaleString()}</span>
                         </div>
                       </>
                     )}
                   </div>
 
                   <div className="pt-2 text-[8px] text-slate-500 italic text-center">
-                    I acknowledge receipt of the above items and agree to settle the outstanding debt of ₦{(transaction.credit_amount ?? Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0))).toLocaleString()} on or before {transaction.payment_due_date || 'due date'}.
-                    <div className="border-b border-dashed border-slate-400 mt-4 mx-4 mb-1"></div>
+                    I acknowledge receipt of the above items and agree to settle the outstanding debt of {getCurrencySymbol()}{(transaction.credit_amount ?? Math.max(0, transaction.final_amount - (transaction.deposit_amount || 0))).toLocaleString()} on or before {transaction.payment_due_date || 'due date'}.
+                    <div className="border-b border-dashed border-slate-500 mt-2.5 mx-4 mb-0.5"></div>
                     <div className="font-sans font-semibold text-slate-600">Customer Authorized Signature</div>
                   </div>
                 </div>
@@ -368,7 +416,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                       <div key={idx} className="space-y-0.2 border-b border-slate-200/50 pb-0.5 last:border-0 last:pb-0">
                         <div className="flex justify-between text-slate-700">
                           <span>• {s.method}{s.reference ? ` [${s.reference}]` : ''}</span>
-                          <span className="font-bold font-mono">₦{s.amount.toLocaleString()}</span>
+                          <span className="font-bold font-mono">{getCurrencySymbol()}{s.amount.toLocaleString()}</span>
                         </div>
                         {(s.pos_terminal_name || s.bank_name) && (
                           <div className="text-[8px] text-slate-500 pl-2">
@@ -380,7 +428,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                     {transaction.change_due && transaction.change_due > 0 ? (
                       <div className="flex justify-between text-emerald-800 font-bold pt-0.5 border-t border-slate-200">
                         <span>Change Given:</span>
-                        <span className="font-mono">₦{transaction.change_due.toLocaleString()}</span>
+                        <span className="font-mono">{getCurrencySymbol()}{transaction.change_due.toLocaleString()}</span>
                       </div>
                     ) : null}
                   </div>
@@ -412,7 +460,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                   {transaction.change_due && transaction.change_due > 0 ? (
                     <div className="flex justify-between text-emerald-800 font-bold">
                       <span>Change Given:</span>
-                      <span className="font-mono">₦{transaction.change_due.toLocaleString()}</span>
+                      <span className="font-mono">{getCurrencySymbol()}{transaction.change_due.toLocaleString()}</span>
                     </div>
                   ) : null}
                 </div>
@@ -430,10 +478,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             )}
 
             {/* Barcode & Footer Messages */}
-            <div className="text-center pt-1 space-y-1">
+            <div className="text-center pt-0.5 space-y-0.5">
               {receiptSettings.show_barcode && (
                 <div className="space-y-0.5">
-                  <div className="flex justify-center items-center h-5 space-x-0.5 px-3">
+                  <div className="flex justify-center items-center h-3.5 space-x-0.5 px-3">
                     <div className="w-1 h-full bg-slate-900" />
                     <div className="w-0.5 h-full bg-slate-900" />
                     <div className="w-1.5 h-full bg-slate-900" />
@@ -455,12 +503,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
               )}
 
               {receiptSettings.footer_thank_you && (
-                <p className="text-[9.5px] font-bold text-slate-800">
+                <p className="text-[9px] font-bold text-slate-950">
                   {receiptSettings.footer_thank_you}
                 </p>
               )}
               {receiptSettings.footer_policy_notice && (
-                <p className="text-[8.5px] text-slate-500 leading-tight">
+                <p className="text-[8px] text-slate-700 leading-tight">
                   {receiptSettings.footer_policy_notice}
                 </p>
               )}
@@ -471,6 +519,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
               )}
             </div>
 
+
+              </div>
+            ))}
           </div>
         </div>
 

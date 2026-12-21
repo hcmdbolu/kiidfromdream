@@ -40,6 +40,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Maps each SmartSales target field to the selected header name in the uploaded file. */
 interface ColumnMapping {
   date_time: string;
@@ -742,8 +743,8 @@ export const LegacyDataMigrationModal: React.FC = () => {
                             <td className="p-2 truncate max-w-[100px]">{r.date_time.slice(0, 10)}</td>
                             <td className="p-2 font-sans font-medium text-slate-900">{r.item_name}</td>
                             <td className="p-2">{r.quantity_sold}</td>
-                            <td className="p-2">₦{r.unit_price.toLocaleString()}</td>
-                            <td className="p-2 font-bold text-slate-900">₦{r.total_amount.toLocaleString()}</td>
+                            <td className="p-2">{getCurrencySymbol()}{r.unit_price.toLocaleString()}</td>
+                            <td className="p-2 font-bold text-slate-900">{getCurrencySymbol()}{r.total_amount.toLocaleString()}</td>
                             <td className="p-2 font-sans">{r.customer_name || 'Walk-in'}</td>
                             <td className="p-2">{r.payment_method || 'Cash'}</td>
                           </tr>
@@ -928,7 +929,7 @@ export const LegacyDataMigrationModal: React.FC = () => {
 
                 <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
                   <div className="text-[11px] text-emerald-700 font-medium">Gross Sales Volume</div>
-                  <div className="text-lg font-bold text-emerald-950 font-mono">₦{preFlightStats.totalVolume.toLocaleString()}</div>
+                  <div className="text-lg font-bold text-emerald-950 font-mono">{getCurrencySymbol()}{preFlightStats.totalVolume.toLocaleString()}</div>
                 </div>
 
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">

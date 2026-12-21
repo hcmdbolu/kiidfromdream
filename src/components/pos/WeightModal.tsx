@@ -8,6 +8,7 @@ import React, { useState, useEffect } from 'react';
 import { Product } from '../../types';
 import { Scale, Check, X, Plus, Minus, AlertCircle } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props specifying the product being weighed, its initial quantity, and confirmation callback. */
 interface WeightModalProps {
   isOpen: boolean;
@@ -118,7 +119,7 @@ export const WeightModal: React.FC<WeightModalProps> = ({
             <div>
               <div className="font-bold text-slate-900 text-sm">{product.item_name}</div>
               <div className="text-[11px] text-slate-500">
-                SN: <span className="font-mono">{product.item_sn}</span> • Rate: <span className="font-bold text-slate-800">₦{product.selling_price.toLocaleString()}/{product.product_measure_unit}</span>
+                SN: <span className="font-mono">{product.item_sn}</span> • Rate: <span className="font-bold text-slate-800">{getCurrencySymbol()}{product.selling_price.toLocaleString()}/{product.product_measure_unit}</span>
               </div>
             </div>
             <div className="text-right">
@@ -233,13 +234,13 @@ export const WeightModal: React.FC<WeightModalProps> = ({
             <div className="flex items-center justify-between text-xs text-emerald-800">
               <span>Automatic Price Recalculation:</span>
               <span className="font-mono text-[11px] text-slate-500">
-                {currentWeightNum} {product.product_measure_unit} × ₦{product.selling_price.toLocaleString()}
+                {currentWeightNum} {product.product_measure_unit} × {getCurrencySymbol()}{product.selling_price.toLocaleString()}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-emerald-950">Calculated Final Amount:</span>
               <span className="font-mono text-xl font-extrabold text-emerald-700">
-                ₦{calculatedTotal.toLocaleString()}
+                {getCurrencySymbol()}{calculatedTotal.toLocaleString()}
               </span>
             </div>
           </div>

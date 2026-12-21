@@ -7,6 +7,7 @@ import React, { memo, useState } from 'react';
 import { CartItem, Product } from '../../types';
 import { Minus, Plus, Scale, Tag, X } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props passed from PosTerminal to render and control an individual cart line item. */
 export interface CartItemRowProps {
   item: CartItem;
@@ -91,7 +92,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
           </div>
           <div className="flex items-center space-x-1.5 mt-0.5 flex-wrap">
             <span className="text-slate-400 text-[11px] font-mono">
-              {item.item_sn} • ₦{item.unit_price.toLocaleString()}/{item.unit}
+              {item.item_sn} • {getCurrencySymbol()}{item.unit_price.toLocaleString()}/{item.unit}
             </span>
             <span className={`text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded border ${
               marginPct >= 20 
@@ -99,7 +100,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
                 : marginPct >= 5 
                 ? 'bg-amber-50 text-amber-700 border-amber-200' 
                 : 'bg-rose-50 text-rose-700 border-rose-200'
-            }`} title={`Line Cost: ₦${Math.round(costPrice * item.quantity_sold).toLocaleString()} | Profit: ₦${lineProfit.toLocaleString()}`}>
+            }`} title={`Line Cost: ${getCurrencySymbol()}${Math.round(costPrice * item.quantity_sold).toLocaleString()} | Profit: ${getCurrencySymbol()}${lineProfit.toLocaleString()}`}>
               {marginPct}% margin
             </span>
           </div>
@@ -110,18 +111,18 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
           {lineDiscount > 0 ? (
             <>
               <div className="text-[10px] text-slate-400 line-through font-mono">
-                ₦{item.total_amount.toLocaleString()}
+                {getCurrencySymbol()}{item.total_amount.toLocaleString()}
               </div>
               <div className="font-bold text-emerald-700 font-mono">
-                ₦{lineNetTotal.toLocaleString()}
+                {getCurrencySymbol()}{lineNetTotal.toLocaleString()}
               </div>
               <div className="text-[9.5px] font-semibold text-emerald-600 font-mono">
-                -₦{lineDiscount.toLocaleString()}{item.discount_type === 'percent' && item.discount_value ? ` (${item.discount_value}%)` : ''}
+                -{getCurrencySymbol()}{lineDiscount.toLocaleString()}{item.discount_type === 'percent' && item.discount_value ? ` (${item.discount_value}%)` : ''}
               </div>
             </>
           ) : (
             <div className="font-bold text-slate-900 font-mono">
-              ₦{item.total_amount.toLocaleString()}
+              {getCurrencySymbol()}{item.total_amount.toLocaleString()}
             </div>
           )}
           <div className="flex items-center justify-end gap-2 mt-0.5">
@@ -162,7 +163,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = memo(({
                 onClick={() => setDiscType('fixed')}
                 className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${discType === 'fixed' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
               >
-                ₦ Fixed
+                {getCurrencySymbol()} Fixed
               </button>
               <button
                 type="button"

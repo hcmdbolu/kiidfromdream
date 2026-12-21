@@ -26,6 +26,7 @@ import {
   FileText,
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props accepted by the CycleCountModal component. */
 interface CycleCountModalProps {
   isOpen: boolean;
@@ -324,9 +325,9 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
                     {financialVariance === 0 ? (
                       <span className="text-emerald-600">Zero Financial Impact</span>
                     ) : financialVariance > 0 ? (
-                      <span className="text-blue-600">+₦{financialVariance.toLocaleString()} gain</span>
+                      <span className="text-blue-600">+{getCurrencySymbol()}{financialVariance.toLocaleString()} gain</span>
                     ) : (
-                      <span className="text-rose-600">-₦{Math.abs(financialVariance).toLocaleString()} loss</span>
+                      <span className="text-rose-600">-{getCurrencySymbol()}{Math.abs(financialVariance).toLocaleString()} loss</span>
                     )}
                   </span>
                 </div>
@@ -577,8 +578,8 @@ export const CycleCountModal: React.FC<CycleCountModalProps> = ({
               <span>Variance Cost Impact:</span>
               <span>
                 {(Number(printingRecord.variance_cost) || 0) >= 0
-                  ? `+₦${Math.round(Number(printingRecord.variance_cost) || 0).toLocaleString()}`
-                  : `-₦${Math.round(Math.abs(Number(printingRecord.variance_cost) || 0)).toLocaleString()}`}
+                  ? `+${getCurrencySymbol()}${Math.round(Number(printingRecord.variance_cost) || 0).toLocaleString()}`
+                  : `-${getCurrencySymbol()}${Math.round(Math.abs(Number(printingRecord.variance_cost) || 0)).toLocaleString()}`}
               </span>
             </div>
             <div className="flex justify-between">

@@ -544,8 +544,8 @@ export const CycleCountManager: React.FC = () => {
       'Variance (Signed)': r.discrepancy,
       'Variance Magnitude': r.abs_discrepancy,
       'Direction': r.discrepancy < 0 ? 'Shortage' : r.discrepancy > 0 ? 'Surplus' : 'Exact Match',
-      'Unit Cost (₦)': r.unit_cost,
-      'Variance Cost Value (₦)': r.variance_cost,
+      [`Unit Cost (${getCurrencySymbol()})`]: r.unit_cost,
+      [`Variance Cost Value (${getCurrencySymbol()})`]: r.variance_cost,
       'Status': r.adjusted ? 'Reconciled' : 'Audited Only',
       'Inspector': r.staff_name || 'Supervisor',
       'Reason / Notes': r.reason || '',
@@ -556,7 +556,7 @@ export const CycleCountManager: React.FC = () => {
       'Count Ref': 'GRAND TOTALS',
       'Date & Time': scheduleRangeLabel,
       'SKU': `${filteredHistory.length} Records`,
-      'Product Name': `Shortages: ₦${stats.rowShortageCost.toLocaleString()} | Surpluses: ₦${stats.rowSurplusCost.toLocaleString()}`,
+      'Product Name': `Shortages: ${getCurrencySymbol()}${stats.rowShortageCost.toLocaleString()} | Surpluses: ${getCurrencySymbol()}${stats.rowSurplusCost.toLocaleString()}`,
       'Category': '',
       'Unit': '',
       'System Stock': stats.rowTotalSystem,
@@ -564,8 +564,8 @@ export const CycleCountManager: React.FC = () => {
       'Variance (Signed)': stats.rowNetVarianceQty,
       'Variance Magnitude': stats.rowAbsVarianceQty,
       'Direction': stats.rowNetVarianceCost < 0 ? 'Net Shortage Loss' : stats.rowNetVarianceCost > 0 ? 'Net Surplus Gain' : 'Balanced',
-      'Unit Cost (₦)': '',
-      'Variance Cost Value (₦)': stats.rowNetVarianceCost,
+      [`Unit Cost (${getCurrencySymbol()})`]: '',
+      [`Variance Cost Value (${getCurrencySymbol()})`]: stats.rowNetVarianceCost,
       'Status': '',
       'Inspector': activeStaff.staff_name,
       'Reason / Notes': '',
@@ -687,7 +687,7 @@ export const CycleCountManager: React.FC = () => {
           <div className="bg-white p-4 rounded-xl border border-rose-200/80 shadow-xs">
             <div className="text-[10px] font-bold text-rose-700 uppercase tracking-wider">Shortage Loss (Cost)</div>
             <div className="text-xl font-black text-rose-700 mt-0.5 font-mono">
-              -₦{stats.totalShortageCost.toLocaleString()}
+              -{getCurrencySymbol()}{stats.totalShortageCost.toLocaleString()}
             </div>
             <div className="text-[10px] text-rose-500 mt-0.5">Physical count &lt; System stock</div>
           </div>
@@ -695,7 +695,7 @@ export const CycleCountManager: React.FC = () => {
           <div className="bg-white p-4 rounded-xl border border-blue-200/80 shadow-xs">
             <div className="text-[10px] font-bold text-blue-700 uppercase tracking-wider">Surplus Gain (Cost)</div>
             <div className="text-xl font-black text-blue-700 mt-0.5 font-mono">
-              +₦{stats.totalSurplusCost.toLocaleString()}
+              +{getCurrencySymbol()}{stats.totalSurplusCost.toLocaleString()}
             </div>
             <div className="text-[10px] text-blue-500 mt-0.5">Physical count &gt; System stock</div>
           </div>
@@ -712,10 +712,10 @@ export const CycleCountManager: React.FC = () => {
               }`}
             >
               {stats.netVarianceCost > 0
-                ? `+₦${stats.netVarianceCost.toLocaleString()}`
+                ? `+${getCurrencySymbol()}${stats.netVarianceCost.toLocaleString()}`
                 : stats.netVarianceCost < 0
-                ? `-₦${Math.abs(stats.netVarianceCost).toLocaleString()}`
-                : '₦0'}
+                ? `-${getCurrencySymbol()}${Math.abs(stats.netVarianceCost).toLocaleString()}`
+                : `${getCurrencySymbol()}0`}
             </div>
             <div className="text-[10px] text-slate-500 mt-0.5">
               Net qty: {stats.netVarianceQty > 0 ? `+${stats.netVarianceQty}` : stats.netVarianceQty}
@@ -931,8 +931,8 @@ export const CycleCountManager: React.FC = () => {
                       <th className="p-3 text-right">System Stock</th>
                       <th className="p-3 text-right">Physical Count</th>
                       <th className="p-3 text-right">Variance (Diff)</th>
-                      <th className="p-3 text-right">Unit Cost (₦)</th>
-                      <th className="p-3 text-right">Variance Cost (₦)</th>
+                      <th className="p-3 text-right">Unit Cost ({getCurrencySymbol()})</th>
+                      <th className="p-3 text-right">Variance Cost ({getCurrencySymbol()})</th>
                       <th className="p-3 text-center">Status</th>
                       <th className="p-3 text-right">Slip</th>
                     </tr>
@@ -979,7 +979,7 @@ export const CycleCountManager: React.FC = () => {
                             )}
                           </td>
                           <td className="p-3 text-right font-mono text-slate-600 whitespace-nowrap">
-                            ₦{rec.unit_cost.toLocaleString()}
+                            {getCurrencySymbol()}{rec.unit_cost.toLocaleString()}
                           </td>
                           <td className="p-3 text-right font-mono font-black whitespace-nowrap">
                             <span
@@ -992,10 +992,10 @@ export const CycleCountManager: React.FC = () => {
                               }
                             >
                               {rec.variance_cost > 0
-                                ? `+₦${Math.round(rec.variance_cost).toLocaleString()}`
+                                ? `+${getCurrencySymbol()}${Math.round(rec.variance_cost).toLocaleString()}`
                                 : rec.variance_cost < 0
-                                ? `-₦${Math.round(Math.abs(rec.variance_cost)).toLocaleString()}`
-                                : '₦0'}
+                                ? `-${getCurrencySymbol()}${Math.round(Math.abs(rec.variance_cost)).toLocaleString()}`
+                                : `${getCurrencySymbol()}0`}
                             </span>
                           </td>
                           <td className="p-3 text-center whitespace-nowrap">
@@ -1028,7 +1028,7 @@ export const CycleCountManager: React.FC = () => {
                       <td className="p-3.5" colSpan={2}>
                         GRAND TOTALS ({filteredHistory.length} records)
                         <div className="text-[10px] font-sans font-normal text-slate-300 mt-0.5">
-                          Shortage Loss: -₦{stats.rowShortageCost.toLocaleString()} • Surplus Gain: +₦{stats.rowSurplusCost.toLocaleString()}
+                          Shortage Loss: -{getCurrencySymbol()}{stats.rowShortageCost.toLocaleString()} • Surplus Gain: +{getCurrencySymbol()}{stats.rowSurplusCost.toLocaleString()}
                         </div>
                       </td>
                       <td className="p-3.5 text-right">{stats.rowTotalSystem.toLocaleString()}</td>
@@ -1052,10 +1052,10 @@ export const CycleCountManager: React.FC = () => {
                         }`}
                       >
                         {stats.rowNetVarianceCost > 0
-                          ? `+₦${stats.rowNetVarianceCost.toLocaleString()}`
+                          ? `+${getCurrencySymbol()}${stats.rowNetVarianceCost.toLocaleString()}`
                           : stats.rowNetVarianceCost < 0
-                          ? `-₦${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`
-                          : '₦0'}
+                          ? `-${getCurrencySymbol()}${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`
+                          : `${getCurrencySymbol()}0`}
                       </td>
                       <td className="p-3.5" colSpan={2} />
                     </tr>
@@ -1170,12 +1170,12 @@ export const CycleCountManager: React.FC = () => {
               <div className="flex flex-wrap items-center gap-4 font-mono">
                 <span>Entered: <strong className="text-amber-300">{batchSummary.entered}</strong> items</span>
                 <span>Variances: <strong className="text-rose-300">{batchSummary.discrepancies}</strong></span>
-                <span>Shortages: <strong className="text-rose-400">-₦{batchSummary.shortageLoss.toLocaleString()}</strong></span>
-                <span>Surpluses: <strong className="text-blue-300">+₦{batchSummary.surplusGain.toLocaleString()}</strong></span>
+                <span>Shortages: <strong className="text-rose-400">-{getCurrencySymbol()}{batchSummary.shortageLoss.toLocaleString()}</strong></span>
+                <span>Surpluses: <strong className="text-blue-300">+{getCurrencySymbol()}{batchSummary.surplusGain.toLocaleString()}</strong></span>
                 <span>
                   Net Impact:{' '}
                   <strong className={batchSummary.netCost < 0 ? 'text-rose-300' : 'text-emerald-300'}>
-                    {batchSummary.netCost >= 0 ? `+₦${batchSummary.netCost.toLocaleString()}` : `-₦${Math.abs(batchSummary.netCost).toLocaleString()}`}
+                    {batchSummary.netCost >= 0 ? `+${getCurrencySymbol()}${batchSummary.netCost.toLocaleString()}` : `-${getCurrencySymbol()}${Math.abs(batchSummary.netCost).toLocaleString()}`}
                   </strong>
                 </span>
               </div>
@@ -1203,7 +1203,7 @@ export const CycleCountManager: React.FC = () => {
                     <th className="p-3 text-right">System Stock</th>
                     <th className="p-3 text-right w-36">Physical Count</th>
                     <th className="p-3 text-right">Live Variance</th>
-                    <th className="p-3 text-right">Cost Impact (₦)</th>
+                    <th className="p-3 text-right">Cost Impact ({getCurrencySymbol()})</th>
                     <th className="p-3">Optional Note</th>
                   </tr>
                 </thead>
@@ -1232,7 +1232,7 @@ export const CycleCountManager: React.FC = () => {
                         <td className="p-2.5">
                           <div className="font-bold text-slate-900">{prod.item_name}</div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {prod.item_sn} • Cost: ₦{(Number(prod.item_cost) || 0).toLocaleString()}/{prod.product_measure_unit}
+                            {prod.item_sn} • Cost: {getCurrencySymbol()}{(Number(prod.item_cost) || 0).toLocaleString()}/{prod.product_measure_unit}
                           </div>
                         </td>
                         <td className="p-2.5 text-slate-600">{prod.product_category || 'General'}</td>
@@ -1270,11 +1270,11 @@ export const CycleCountManager: React.FC = () => {
                           {costImpact === null ? (
                             <span className="text-slate-300 font-normal">—</span>
                           ) : costImpact === 0 ? (
-                            <span className="text-slate-500">₦0</span>
+                            <span className="text-slate-500">{getCurrencySymbol()}0</span>
                           ) : costImpact < 0 ? (
-                            <span className="text-rose-700">-₦{Math.abs(costImpact).toLocaleString()}</span>
+                            <span className="text-rose-700">-{getCurrencySymbol()}{Math.abs(costImpact).toLocaleString()}</span>
                           ) : (
-                            <span className="text-blue-700">+₦{costImpact.toLocaleString()}</span>
+                            <span className="text-blue-700">+{getCurrencySymbol()}{costImpact.toLocaleString()}</span>
                           )}
                         </td>
                         <td className="p-2.5">
@@ -1446,7 +1446,7 @@ export const CycleCountManager: React.FC = () => {
                     >
                       {singleFilteredProducts.map(p => (
                         <option key={p.item_sn} value={p.item_sn}>
-                          {p.item_sn} — {p.item_name} ({roundQty(p.quantity)} {p.product_measure_unit || 'units'} in system, Cost: ₦{(p.item_cost || 0).toLocaleString()})
+                          {p.item_sn} — {p.item_name} ({roundQty(p.quantity)} {p.product_measure_unit || 'units'} in system, Cost: {getCurrencySymbol()}{(p.item_cost || 0).toLocaleString()})
                         </option>
                       ))}
                     </select>
@@ -1510,9 +1510,9 @@ export const CycleCountManager: React.FC = () => {
                           {financialVariance === 0 ? (
                             <span className="text-emerald-600 font-semibold">Zero Financial Variance</span>
                           ) : financialVariance > 0 ? (
-                            <span className="text-blue-600">+₦{financialVariance.toLocaleString()} stock gain (Mag: {Math.abs(discrepancy)})</span>
+                            <span className="text-blue-600">+{getCurrencySymbol()}{financialVariance.toLocaleString()} stock gain (Mag: {Math.abs(discrepancy)})</span>
                           ) : (
-                            <span className="text-rose-600">-₦{Math.abs(financialVariance).toLocaleString()} shortage loss (Mag: {Math.abs(discrepancy)})</span>
+                            <span className="text-rose-600">-{getCurrencySymbol()}{Math.abs(financialVariance).toLocaleString()} shortage loss (Mag: {Math.abs(discrepancy)})</span>
                           )}
                         </span>
                       </div>
@@ -1628,14 +1628,14 @@ export const CycleCountManager: React.FC = () => {
             </p>
           </div>
           <div className="text-right font-mono text-[11px] space-y-0.5">
-            <div>Shortages Loss: <strong className="text-rose-700">-₦{stats.rowShortageCost.toLocaleString()}</strong></div>
-            <div>Surpluses Gain: <strong className="text-blue-700">+₦{stats.rowSurplusCost.toLocaleString()}</strong></div>
+            <div>Shortages Loss: <strong className="text-rose-700">-{getCurrencySymbol()}{stats.rowShortageCost.toLocaleString()}</strong></div>
+            <div>Surpluses Gain: <strong className="text-blue-700">+{getCurrencySymbol()}{stats.rowSurplusCost.toLocaleString()}</strong></div>
             <div>
               Net Cost Impact:{' '}
               <strong>
                 {stats.rowNetVarianceCost >= 0
-                  ? `+₦${stats.rowNetVarianceCost.toLocaleString()}`
-                  : `-₦${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`}
+                  ? `+${getCurrencySymbol()}${stats.rowNetVarianceCost.toLocaleString()}`
+                  : `-${getCurrencySymbol()}${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`}
               </strong>
             </div>
           </div>
@@ -1668,13 +1668,13 @@ export const CycleCountManager: React.FC = () => {
                 <td className="py-1 px-2 text-right font-mono font-bold">
                   {r.discrepancy > 0 ? `+${r.discrepancy}` : r.discrepancy} {r.unit}
                 </td>
-                <td className="py-1 px-2 text-right font-mono">₦{r.unit_cost.toLocaleString()}</td>
+                <td className="py-1 px-2 text-right font-mono">{getCurrencySymbol()}{r.unit_cost.toLocaleString()}</td>
                 <td className="py-1 px-2 text-right font-mono font-bold">
                   {r.variance_cost > 0
-                    ? `+₦${Math.round(r.variance_cost).toLocaleString()}`
+                    ? `+${getCurrencySymbol()}${Math.round(r.variance_cost).toLocaleString()}`
                     : r.variance_cost < 0
-                    ? `-₦${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`
-                    : '₦0'}
+                    ? `-${getCurrencySymbol()}${Math.round(Math.abs(r.variance_cost)).toLocaleString()}`
+                    : `${getCurrencySymbol()}0`}
                 </td>
                 <td className="py-1 px-2">
                   {r.staff_name} — {r.reason}
@@ -1685,7 +1685,7 @@ export const CycleCountManager: React.FC = () => {
           <tfoot>
             <tr className="border-t-2 border-slate-900 bg-slate-100 font-bold font-mono">
               <td className="py-2 px-2" colSpan={4}>
-                GRAND TOTALS ({filteredHistory.length} Items • Shortages: -₦{stats.rowShortageCost.toLocaleString()} • Surpluses: +₦{stats.rowSurplusCost.toLocaleString()})
+                GRAND TOTALS ({filteredHistory.length} Items • Shortages: -${getCurrencySymbol()}{stats.rowShortageCost.toLocaleString()} • Surpluses: +${getCurrencySymbol()}{stats.rowSurplusCost.toLocaleString()})
               </td>
               <td className="py-2 px-2 text-right">{stats.rowTotalSystem.toLocaleString()}</td>
               <td className="py-2 px-2 text-right">{stats.rowTotalCounted.toLocaleString()}</td>
@@ -1695,8 +1695,8 @@ export const CycleCountManager: React.FC = () => {
               <td className="py-2 px-2 text-right">—</td>
               <td className="py-2 px-2 text-right">
                 {stats.rowNetVarianceCost >= 0
-                  ? `+₦${stats.rowNetVarianceCost.toLocaleString()}`
-                  : `-₦${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`}
+                  ? `+${getCurrencySymbol()}${stats.rowNetVarianceCost.toLocaleString()}`
+                  : `-${getCurrencySymbol()}${Math.abs(stats.rowNetVarianceCost).toLocaleString()}`}
               </td>
               <td className="py-2 px-2" />
             </tr>
@@ -1750,7 +1750,7 @@ export const CycleCountManager: React.FC = () => {
                 <td className="py-1.5 px-2">{p.product_category || 'General'}</td>
                 <td className="py-1.5 px-2">{p.product_measure_unit || 'units'}</td>
                 <td className="py-1.5 px-2 text-right font-mono font-bold">{roundQty(p.quantity)}</td>
-                <td className="py-1.5 px-2 text-right font-mono">₦{(Number(p.item_cost) || 0).toLocaleString()}</td>
+                <td className="py-1.5 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(p.item_cost) || 0).toLocaleString()}</td>
                 <td className="py-1.5 px-2 border-l border-r border-slate-300" />
                 <td className="py-1.5 px-2 border-r border-slate-300" />
                 <td className="py-1.5 px-2" />
@@ -1824,14 +1824,14 @@ export const CycleCountManager: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span>Unit Cost:</span>
-                <span>₦{(Number(enrichedSlip.unit_cost) || 0).toLocaleString()}</span>
+                <span>{getCurrencySymbol()}{(Number(enrichedSlip.unit_cost) || 0).toLocaleString()}</span>
               </div>
               <div className="flex justify-between font-black">
                 <span>Variance Cost Impact:</span>
                 <span>
                   {(Number(enrichedSlip.variance_cost) || 0) >= 0
-                    ? `+₦${Math.round(Number(enrichedSlip.variance_cost) || 0).toLocaleString()}`
-                    : `-₦${Math.round(Math.abs(Number(enrichedSlip.variance_cost) || 0)).toLocaleString()}`}
+                    ? `+${getCurrencySymbol()}${Math.round(Number(enrichedSlip.variance_cost) || 0).toLocaleString()}`
+                    : `-${getCurrencySymbol()}${Math.round(Math.abs(Number(enrichedSlip.variance_cost) || 0)).toLocaleString()}`}
                 </span>
               </div>
               <div className="flex justify-between">

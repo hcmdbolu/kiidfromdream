@@ -7,6 +7,7 @@ import React, { memo, useState } from 'react';
 import { Product, CartItem } from '../../types';
 import { Plus, Minus, Scale, Package, Layers } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props supplied by PosTerminal to render a catalogue item and dispatch cart/scale actions. */
 export interface ProductCardProps {
   product: Product;
@@ -194,7 +195,7 @@ export const ProductCard: React.FC<ProductCardProps> = memo(({
               )}
             </div>
             <div className="text-base font-bold text-slate-900 font-mono">
-              ₦{effectivePrice.toLocaleString()}
+              {getCurrencySymbol()}{effectivePrice.toLocaleString()}
               <span className="text-[10px] font-normal text-slate-500 font-sans">/{effectiveUnit}</span>
             </div>
           </div>

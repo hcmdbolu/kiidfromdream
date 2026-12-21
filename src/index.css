@@ -232,7 +232,9 @@
   body.printing-cycle-count-report .max-w-7xl > *:not(#printable-cycle-count-report),
   body.printing-cycle-count-slip .max-w-7xl > *:not(#printable-cycle-count-slip),
   body.printing-stock-count-sheet .max-w-7xl > *:not(#printable-stock-count-sheet),
-  body.printing-exec-discrepancy .max-w-7xl > *:not(#printable-exec-discrepancy) {
+  body.printing-exec-discrepancy .max-w-7xl > *:not(#printable-exec-discrepancy),
+  body.printing-product-stock-account .max-w-7xl > *:not(#printable-product-stock-account-wrapper),
+  body.printing-discount-refund-return .max-w-7xl > *:not(#printable-discount-refund-return-wrapper) {
     display: none !important;
   }
 
@@ -274,7 +276,9 @@
   body.printing-cycle-count-report #printable-cycle-count-report,
   body.printing-cycle-count-slip #printable-cycle-count-slip,
   body.printing-stock-count-sheet #printable-stock-count-sheet,
-  body.printing-exec-discrepancy #printable-exec-discrepancy {
+  body.printing-exec-discrepancy #printable-exec-discrepancy,
+  body.printing-product-stock-account #printable-product-stock-account,
+  body.printing-discount-refund-return #printable-discount-refund-return {
     display: block !important;
     position: static !important;
     width: 100% !important;

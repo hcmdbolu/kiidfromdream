@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Clock, PauseCircle, X, AlertCircle, Sparkles } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling open state, dismissal, and optional post-park callback. */
 interface ParkOrderPromptModalProps {
   isOpen: boolean;
@@ -109,7 +110,7 @@ export const ParkOrderPromptModal: React.FC<ParkOrderPromptModalProps> = ({
             </div>
             <div className="text-right">
               <span className="text-slate-500 text-[11px] block">Order Amount:</span>
-              <span className="font-mono text-amber-700 font-bold text-base">₦{cartFinalTotal.toLocaleString()}</span>
+              <span className="font-mono text-amber-700 font-bold text-base">{getCurrencySymbol()}{cartFinalTotal.toLocaleString()}</span>
             </div>
           </div>
 

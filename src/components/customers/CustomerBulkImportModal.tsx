@@ -31,6 +31,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling visibility and completion notification for CustomerBulkImportModal. */
 interface CustomerBulkImportModalProps {
   isOpen: boolean;
@@ -50,13 +51,13 @@ export interface CustomerTargetField {
 const TARGET_FIELDS: CustomerTargetField[] = [
   { key: 'full_name', label: 'Full Name', required: true, description: 'Customer or business name (e.g., Alhaji Musa Sani, Green Supermarket)' },
   { key: 'phone_number', label: 'Phone Number', required: true, description: 'Mobile phone e.g. 08031234567 or +234 803 123 4567' },
-  { key: 'balance', label: 'Opening Debt Balance (₦)', required: false, description: 'Existing outstanding debt/credit balance from previous system' },
+  { key: 'balance', label: `Opening Debt Balance (${getCurrencySymbol()})`, required: false, description: 'Existing outstanding debt/credit balance from previous system' },
   { key: 'customer_type', label: 'Customer Tier / Type', required: false, description: 'Retail, Wholesale, Restaurant, or Supermarket' },
-  { key: 'credit_limit', label: 'Credit Limit (₦)', required: false, description: 'Maximum allowable credit line (e.g. 200,000)' },
+  { key: 'credit_limit', label: `Credit Limit (${getCurrencySymbol()})`, required: false, description: 'Maximum allowable credit line (e.g. 200,000)' },
   { key: 'discount_percent', label: 'Custom Discount (%)', required: false, description: 'Negotiated discount rate (e.g., 5 for 5%)' },
   { key: 'email', label: 'Email Address', required: false, description: 'Contact email address' },
   { key: 'address', label: 'Physical Address', required: false, description: 'Delivery or billing address' },
-  { key: 'total_spent', label: 'Historical Total Spent (₦)', required: false, description: 'Cumulative lifetime purchases in previous system' },
+  { key: 'total_spent', label: `Historical Total Spent (${getCurrencySymbol()})`, required: false, description: 'Cumulative lifetime purchases in previous system' },
   { key: 'notes', label: 'Notes / Account Memo', required: false, description: 'Legacy remarks, references, or guarantor info' },
 ];
 
@@ -312,7 +313,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
       }
 
       if (balance > 0) {
-        warnings.push(`Opening debt balance: ₦${balance.toLocaleString()}`);
+        warnings.push(`Opening debt balance: ${getCurrencySymbol()}${balance.toLocaleString()}`);
       }
 
       return {
@@ -630,7 +631,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
                 <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-200">
                   <span className="text-[10px] text-indigo-800 font-bold uppercase block">Total Opening Debt</span>
                   <span className="text-lg font-black text-indigo-950 font-mono">
-                    ₦{totalDebtToImport.toLocaleString()}
+                    {getCurrencySymbol()}{totalDebtToImport.toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -681,10 +682,10 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
                             </span>
                           </td>
                           <td className="py-2 px-2.5 text-right font-bold text-rose-700">
-                            {row.balance > 0 ? `₦${row.balance.toLocaleString()}` : '₦0'}
+                            {row.balance > 0 ? `${getCurrencySymbol()}${row.balance.toLocaleString()}` : `${getCurrencySymbol()}0`}
                           </td>
                           <td className="py-2 px-2.5 text-right text-slate-600">
-                            {row.creditLimit > 0 ? `₦${row.creditLimit.toLocaleString()}` : '—'}
+                            {row.creditLimit > 0 ? `${getCurrencySymbol()}${row.creditLimit.toLocaleString()}` : '—'}
                           </td>
                           <td className="py-2 px-2.5 font-sans text-[10px]">
                             {row.isValid ? (
@@ -753,7 +754,7 @@ export const CustomerBulkImportModal: React.FC<CustomerBulkImportModalProps> = (
               {importSummary.totalDebt > 0 && (
                 <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 max-w-sm mx-auto text-xs text-amber-900">
                   <span className="font-bold block">Opening Receivables Balance Recorded:</span>
-                  <span className="text-base font-black font-mono text-amber-950">₦{importSummary.totalDebt.toLocaleString()}</span>
+                  <span className="text-base font-black font-mono text-amber-950">{getCurrencySymbol()}{importSummary.totalDebt.toLocaleString()}</span>
                   <p className="text-[10px] text-amber-700 mt-0.5">
                     Opening debt ledgers have been linked to each customer's account statement.
                   </p>

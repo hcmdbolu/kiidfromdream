@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { CashToBankTransfer, CashTransferType, CashierDrawerSummary, Employee } from '../../types';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props for CashReconciliationManager. */
 interface CashReconciliationManagerProps {
   /** Optional callback to navigate directly to POS terminal / bank account setup. */
@@ -248,7 +249,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
 
     const numAmount = parseFloat(transferAmount);
     if (isNaN(numAmount) || numAmount <= 0) {
-      setTransferError('Please enter a valid transfer amount greater than ₦0.');
+      setTransferError(`Please enter a valid transfer amount greater than ${getCurrencySymbol()}0.`);
       return;
     }
 
@@ -257,7 +258,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
       const summary = drawerSummaries.find(d => d.staff_id === targetCashier.staff_id);
       const cash = summary?.current_cash_in_hand || 0;
       if (numAmount > cash) {
-        setTransferError(`Cannot transfer ₦${numAmount.toLocaleString()} because cashier only has ₦${cash.toLocaleString()} in drawer.`);
+        setTransferError(`Cannot transfer ${getCurrencySymbol()}${numAmount.toLocaleString()} because cashier only has ${getCurrencySymbol()}${cash.toLocaleString()} in drawer.`);
         return;
       }
     }
@@ -358,7 +359,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-amber-600">
-              ₦{stats.totalCashInHand.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalCashInHand.toLocaleString()}
             </div>
             <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-slate-500">
               <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
@@ -377,7 +378,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-emerald-700">
-              ₦{stats.totalCashCollected.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalCashCollected.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Sales, debt settlements & deposits
@@ -395,7 +396,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-emerald-700">
-              ₦{stats.totalBankTransferred.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalBankTransferred.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Transferred from tills into commercial bank
@@ -413,7 +414,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black font-mono text-blue-700">
-              ₦{stats.totalReplenishedFromBank.toLocaleString()}
+              {getCurrencySymbol()}{stats.totalReplenishedFromBank.toLocaleString()}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Bank treasury float issued to cashiers
@@ -539,7 +540,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                       <div className={`text-2xl font-black font-mono mt-0.5 ${
                         isHoldingCash ? 'text-amber-600' : 'text-slate-400'
                       }`}>
-                        ₦{summary.current_cash_in_hand.toLocaleString()}
+                        {getCurrencySymbol()}{summary.current_cash_in_hand.toLocaleString()}
                       </div>
                       <div className="text-[10px] text-slate-500 mt-1">
                         {summary.sales_count} cash sales • {summary.transfers_count} bank handovers
@@ -551,14 +552,14 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                       <div className="flex justify-between items-center text-slate-600">
                         <span>Cash Collected (Counter Sales):</span>
                         <span className="font-mono font-bold text-slate-800">
-                          ₦{summary.total_cash_collected.toLocaleString()}
+                          {getCurrencySymbol()}{summary.total_cash_collected.toLocaleString()}
                         </span>
                       </div>
                       {Boolean(summary.total_debt_collected_cash && summary.total_debt_collected_cash > 0) && (
                         <div className="flex justify-between items-center text-emerald-700 font-medium">
                           <span>Cash Debt Repayments Collected:</span>
                           <span className="font-mono font-bold">
-                            +₦{summary.total_debt_collected_cash?.toLocaleString()}
+                            +{getCurrencySymbol()}{summary.total_debt_collected_cash?.toLocaleString()}
                           </span>
                         </div>
                       )}
@@ -566,27 +567,27 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                         <div className="flex justify-between items-center text-blue-700 font-medium">
                           <span>Float Replenished from Bank:</span>
                           <span className="font-mono font-bold">
-                            +₦{summary.total_replenished_from_bank?.toLocaleString()}
+                            +{getCurrencySymbol()}{summary.total_replenished_from_bank?.toLocaleString()}
                           </span>
                         </div>
                       )}
                       <div className="flex justify-between items-center text-slate-600">
                         <span>Cash Refunds Deducted:</span>
                         <span className="font-mono font-bold text-rose-600">
-                          -₦{summary.total_cash_refunded.toLocaleString()}
+                          -{getCurrencySymbol()}{summary.total_cash_refunded.toLocaleString()}
                         </span>
                       </div>
                       <div className="flex justify-between items-center text-slate-600">
                         <span>Deposited to Bank:</span>
                         <span className="font-mono font-bold text-emerald-700">
-                          -₦{summary.total_transferred_to_bank.toLocaleString()}
+                          -{getCurrencySymbol()}{summary.total_transferred_to_bank.toLocaleString()}
                         </span>
                       </div>
                       {Boolean(summary.total_discounts_applied && summary.total_discounts_applied > 0) && (
                         <div className="flex justify-between items-center text-slate-600">
                           <span>Discounts Authorized:</span>
                           <span className="font-mono font-bold text-amber-600">
-                            -₦{summary.total_discounts_applied?.toLocaleString()} ({summary.discount_transactions_count || 0} sales)
+                            -{getCurrencySymbol()}{summary.total_discounts_applied?.toLocaleString()} ({summary.discount_transactions_count || 0} sales)
                           </span>
                         </div>
                       )}
@@ -671,7 +672,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                 type="button"
                 onClick={() => {
                   // Build RFC-4180-escaped CSV columns and rows from the active filtered transfer list
-                  const headers = ['Transfer ID', 'Type', 'Date & Time', 'Cashier', 'Manager Authorizer', 'Amount (₦)', 'Cash Before (₦)', 'Remaining Float (₦)', 'Bank', 'Account Number', 'Deposit Slip', 'Notes'];
+                  const headers = ['Transfer ID', 'Type', 'Date & Time', 'Cashier', 'Manager Authorizer', `Amount (${getCurrencySymbol()})`, `Cash Before (${getCurrencySymbol()})`, `Remaining Float (${getCurrencySymbol()})`, 'Bank', 'Account Number', 'Deposit Slip', 'Notes'];
                   const rows = filteredTransfers.map(t => [
                     t.transfer_id,
                     t.transfer_type || 'POS_TO_BANK',
@@ -716,7 +717,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                     <th className="py-3 px-4">Manager (Authorized)</th>
                     <th className="py-3 px-4">Commercial Bank Account</th>
                     <th className="py-3 px-4">Deposit / Slip Ref</th>
-                    <th className="py-3 px-4 text-right">Amount (₦)</th>
+                    <th className="py-3 px-4 text-right">Amount ({getCurrencySymbol()})</th>
                     <th className="py-3 px-4 text-right">Till Float After</th>
                     <th className="py-3 px-4">Mandatory Audit Note</th>
                     <th className="py-3 px-4 text-center">Voucher</th>
@@ -782,11 +783,11 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                           <td className={`py-3 px-4 whitespace-nowrap text-right font-mono font-bold text-sm ${
                             isBankToPos ? 'text-blue-700' : 'text-emerald-700'
                           }`}>
-                            {isBankToPos ? '+' : '-'}₦{transfer.amount_transferred.toLocaleString()}
+                            {isBankToPos ? '+' : '-'}${getCurrencySymbol()}{transfer.amount_transferred.toLocaleString()}
                           </td>
 
                           <td className="py-3 px-4 whitespace-nowrap text-right font-mono text-xs text-slate-600">
-                            ₦{transfer.cashier_cash_remaining.toLocaleString()}
+                            ${getCurrencySymbol()}{transfer.cashier_cash_remaining.toLocaleString()}
                           </td>
 
                           <td className="py-3 px-4 max-w-xs truncate" title={transfer.notes}>
@@ -871,7 +872,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Amount:</span>
                     <span className="font-mono font-bold text-emerald-700 text-sm">
-                      ₦{transferSuccess.amount_transferred.toLocaleString()}
+                      ${getCurrencySymbol()}{transferSuccess.amount_transferred.toLocaleString()}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -881,7 +882,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Cash in Till After:</span>
                     <span className="font-mono font-bold text-slate-800">
-                      ₦{transferSuccess.cashier_cash_remaining.toLocaleString()}
+                      ${getCurrencySymbol()}{transferSuccess.cashier_cash_remaining.toLocaleString()}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -1002,7 +1003,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                         const cash = sum?.current_cash_in_hand || 0;
                         return (
                           <option key={emp.staff_id} value={emp.staff_id}>
-                            {emp.staff_name} ({emp.role}) - ₦{cash.toLocaleString()} in hand
+                            {emp.staff_name} ({emp.role}) - ${getCurrencySymbol()}{cash.toLocaleString()} in hand
                           </option>
                         );
                       })}
@@ -1024,7 +1025,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                         <div className="p-2 rounded-lg bg-white border border-slate-200">
                           <div className="text-[10px] text-slate-500">Till Before</div>
                           <div className="font-mono font-bold text-slate-800 mt-0.5">
-                            ₦{currentCash.toLocaleString()}
+                            ${getCurrencySymbol()}{currentCash.toLocaleString()}
                           </div>
                         </div>
                         <div className={`p-2 rounded-lg border ${
@@ -1034,13 +1035,13 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                             {transferType === 'BANK_TO_POS' ? 'Injecting Float' : 'Depositing Out'}
                           </div>
                           <div className="font-mono font-bold mt-0.5">
-                            {transferType === 'BANK_TO_POS' ? '+' : '-'}₦{parsedTransfer.toLocaleString()}
+                            {transferType === 'BANK_TO_POS' ? '+' : '-'}${getCurrencySymbol()}{parsedTransfer.toLocaleString()}
                           </div>
                         </div>
                         <div className="p-2 rounded-lg bg-slate-100 border border-slate-200">
                           <div className="text-[10px] text-slate-500">Till After</div>
                           <div className="font-mono font-bold text-slate-800 mt-0.5">
-                            ₦{resultingCash.toLocaleString()}
+                            ${getCurrencySymbol()}{resultingCash.toLocaleString()}
                           </div>
                         </div>
                       </div>
@@ -1052,7 +1053,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="font-bold text-slate-800">
-                      3. Transfer Amount (₦) *
+                      3. Transfer Amount (${getCurrencySymbol()}) *
                     </label>
                     <span className="text-[10px] text-slate-400">
                       {transferType === 'BANK_TO_POS' ? 'Replenishment Amount' : 'Flexible Partial or Full'}
@@ -1061,7 +1062,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
 
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-400 text-sm">
-                      ₦
+                      ${getCurrencySymbol()}
                     </span>
                     <input
                       type="number"
@@ -1090,21 +1091,21 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                           onClick={() => handleApplyPresetTransfer('keep5k')}
                           className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[10px] transition-colors"
                         >
-                          Keep ₦5k Float
+                          Keep ${getCurrencySymbol()}5k Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('keep10k')}
                           className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[10px] transition-colors"
                         >
-                          Keep ₦10k Float
+                          Keep ${getCurrencySymbol()}10k Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('keep20k')}
                           className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[10px] transition-colors"
                         >
-                          Keep ₦20k Float
+                          Keep ${getCurrencySymbol()}20k Float
                         </button>
                       </>
                     ) : (
@@ -1114,28 +1115,28 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                           onClick={() => handleApplyPresetTransfer('add5k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-[10px] border border-blue-200 transition-colors"
                         >
-                          +₦5,000 Float
+                          +${getCurrencySymbol()}5,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('add10k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-[10px] border border-blue-200 transition-colors"
                         >
-                          +₦10,000 Float
+                          +${getCurrencySymbol()}10,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('add20k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-[10px] border border-blue-200 transition-colors"
                         >
-                          +₦20,000 Float
+                          +${getCurrencySymbol()}20,000 Float
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyPresetTransfer('add50k')}
                           className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-[10px] border border-blue-200 transition-colors"
                         >
-                          +₦50,000 Float
+                          +${getCurrencySymbol()}50,000 Float
                         </button>
                       </>
                     )}
@@ -1315,7 +1316,7 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                 <div className={`text-2xl font-black mt-0.5 ${
                   selectedVoucher.transfer_type === 'BANK_TO_POS' ? 'text-blue-700' : 'text-emerald-700'
                 }`}>
-                  ₦{selectedVoucher.amount_transferred.toLocaleString()}
+                  ${getCurrencySymbol()}{selectedVoucher.amount_transferred.toLocaleString()}
                 </div>
               </div>
 
@@ -1331,17 +1332,17 @@ export const CashReconciliationManager: React.FC<CashReconciliationManagerProps>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Till Before:</span>
-                  <span>₦{selectedVoucher.cashier_cash_before.toLocaleString()}</span>
+                  <span>{getCurrencySymbol()}{selectedVoucher.cashier_cash_before.toLocaleString()}</span>
                 </div>
                 <div className={`flex justify-between font-bold ${
                   selectedVoucher.transfer_type === 'BANK_TO_POS' ? 'text-blue-700' : 'text-emerald-700'
                 }`}>
                   <span>{selectedVoucher.transfer_type === 'BANK_TO_POS' ? 'Float Injected:' : 'Cash Moved Out:'}</span>
-                  <span>{selectedVoucher.transfer_type === 'BANK_TO_POS' ? '+' : '-'}₦{selectedVoucher.amount_transferred.toLocaleString()}</span>
+                  <span>{selectedVoucher.transfer_type === 'BANK_TO_POS' ? '+' : '-'}{getCurrencySymbol()}{selectedVoucher.amount_transferred.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between font-bold text-slate-900">
                   <span>Till Balance After:</span>
-                  <span>₦{selectedVoucher.cashier_cash_remaining.toLocaleString()}</span>
+                  <span>{getCurrencySymbol()}{selectedVoucher.cashier_cash_remaining.toLocaleString()}</span>
                 </div>
               </div>
 

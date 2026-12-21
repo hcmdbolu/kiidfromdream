@@ -6,6 +6,7 @@
 import { CartItem, Customer, DiscountRule, DiscountSecurityConfig, Product } from '../types';
 import { hashPin, verifyPin } from './security';
 
+import { getCurrencySymbol } from './currency';
 // Default initial Manager/Admin discount authorization PIN (salted and hashed before storage)
 export const DEFAULT_DISCOUNT_PIN = '8888';
 
@@ -51,8 +52,8 @@ export const DEFAULT_MANAGEMENT_DISCOUNT_RULES: DiscountRule[] = [
   },
   {
     rule_id: 'RULE_SUBTOTAL_100K',
-    name: 'Wholesale Tier (≥₦100,000)',
-    description: 'Flat ₦5,000 instant discount on basket subtotal over ₦100,000',
+    name: `Wholesale Tier (≥${getCurrencySymbol()}100,000)`,
+    description: `Flat ${getCurrencySymbol()}5,000 instant discount on basket subtotal over ${getCurrencySymbol()}100,000`,
     condition_type: 'CART_SUBTOTAL_THRESHOLD',
     threshold_value: 100000,
     discount_type: 'FIXED',
@@ -133,7 +134,7 @@ export function evaluateDiscountRule(
         qualifyingSubtotal = qualifyingItems.reduce((sum, i) => sum + (i.total_amount || (i.quantity_sold * i.unit_price)), 0);
         
         if (scope === 'QUALIFYING_ITEM') {
-          qualifyingDetails = `${qualifyingItems.map(i => `${i.item_name} (${i.quantity_sold}${i.unit})`).join(', ')} qualify (${qualifyingItems.length} items, ₦${qualifyingSubtotal.toLocaleString()})`;
+          qualifyingDetails = `${qualifyingItems.map(i => `${i.item_name} (${i.quantity_sold}${i.unit})`).join(', ')} qualify (${qualifyingItems.length} items, ${getCurrencySymbol()}${qualifyingSubtotal.toLocaleString()})`;
         } else {
           qualifyingDetails = `${qualifyingItems[0].item_name} has ${qualifyingItems[0].quantity_sold} ${qualifyingItems[0].unit} (≥ ${rule.threshold_value} ${qualifyingItems[0].unit})`;
         }
@@ -162,10 +163,10 @@ export function evaluateDiscountRule(
     case 'CART_SUBTOTAL_THRESHOLD': {
       if (cartSubtotal >= rule.threshold_value) {
         isQualified = true;
-        qualifyingDetails = `Subtotal ₦${cartSubtotal.toLocaleString()} reaches ₦${rule.threshold_value.toLocaleString()}`;
+        qualifyingDetails = `Subtotal ${getCurrencySymbol()}${cartSubtotal.toLocaleString()} reaches ${getCurrencySymbol()}${rule.threshold_value.toLocaleString()}`;
       } else {
         const diff = rule.threshold_value - cartSubtotal;
-        qualifyingDetails = `Subtotal is ₦${cartSubtotal.toLocaleString()} (need +₦${diff.toLocaleString()})`;
+        qualifyingDetails = `Subtotal is ${getCurrencySymbol()}${cartSubtotal.toLocaleString()} (need +${getCurrencySymbol()}${diff.toLocaleString()})`;
       }
       break;
     }
@@ -262,7 +263,7 @@ export function validateProfitMargin(
   let warningMessage: string | undefined = undefined;
   if (!isSafe) {
     const lossAmount = Math.abs(projectedGrossProfit);
-    warningMessage = `Negative Margin Warning: Selling at a loss of ₦${lossAmount.toLocaleString()} below wholesale acquisition cost (₦${totalCost.toLocaleString()}). Requires Manager/Super Admin PIN.`;
+    warningMessage = `Negative Margin Warning: Selling at a loss of ${getCurrencySymbol()}${lossAmount.toLocaleString()} below wholesale acquisition cost (${getCurrencySymbol()}${totalCost.toLocaleString()}). Requires Manager/Super Admin PIN.`;
   }
 
   return {

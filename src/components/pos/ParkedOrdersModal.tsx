@@ -25,6 +25,7 @@ import {
 import { VoidOrderModal } from './VoidOrderModal';
 import { ErrorBoundary } from '../common/ErrorBoundary';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props controlling visibility, dismissal, and resume callback for the held-orders modal. */
 interface ParkedOrdersModalProps {
   isOpen: boolean;
@@ -237,7 +238,7 @@ const ParkedOrdersModalContent: React.FC<ParkedOrdersModalProps> = ({
                       <div className="text-right">
                         <span className="text-[11px] text-slate-400 block">Total Payable:</span>
                         <span className="font-mono text-base font-bold text-slate-900">
-                          ₦{Math.max(0, totalAmt).toLocaleString()}
+                          {getCurrencySymbol()}{Math.max(0, totalAmt).toLocaleString()}
                         </span>
                       </div>
                     </div>

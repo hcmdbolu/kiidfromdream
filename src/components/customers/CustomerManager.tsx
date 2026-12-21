@@ -66,6 +66,7 @@ import {
   analyzeCustomerReconciliation,
 } from '../../utils/customerLedger';
 
+import { getCurrencySymbol } from '../../utils/currency';
 // Re-export customer ledger and debt-aging helpers for consumers importing from CustomerManager
 export type { DebtAgingInfo, UnifiedLedgerLineItem, UnifiedCustomerLedgerEntry };
 export {
@@ -368,12 +369,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
     const currentBal = Number(settlingCustomer.balance) || 0;
     if (repaymentAmountInput <= 0) {
-      setRepaymentError('Repayment amount must be greater than ₦0.');
+      setRepaymentError(`Repayment amount must be greater than ${getCurrencySymbol()}0.`);
       return;
     }
 
     if (repaymentAmountInput > currentBal) {
-      setRepaymentError(`Repayment amount cannot exceed current outstanding debt of ₦${currentBal.toLocaleString()}.`);
+      setRepaymentError(`Repayment amount cannot exceed current outstanding debt of ${getCurrencySymbol()}${currentBal.toLocaleString()}.`);
       return;
     }
 
@@ -623,12 +624,13 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           </p>
         </div>
 
-        {/* Top Toolbar Actions: Export/Print, Bulk Import, Audit Balances, and New Customer */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0 no-print">
+        {/* Top Toolbar Actions — Centered & Prominently Visible */}
+        <div className="flex flex-wrap items-center justify-center gap-3 shrink-0 no-print bg-white/95 px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-xs mx-auto xl:mx-0">
           <ActionMenu
             label="Export & Print"
             icon={<Printer className="w-4 h-4" />}
             variant="dark"
+            align="center"
             items={[
               {
                 id: 'print-customers',
@@ -745,7 +747,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           <div>
             <div className="text-[11px] font-bold text-rose-600 uppercase tracking-wider">Total Outstanding Debt</div>
             <div className="text-2xl font-black text-rose-700 font-mono mt-0.5">
-              ₦{totalOutstandingDebt.toLocaleString()}
+              {getCurrencySymbol()}{totalOutstandingDebt.toLocaleString()}
             </div>
             <div className="text-[10px] text-rose-500 mt-0.5">Receivable from credit orders</div>
           </div>
@@ -759,7 +761,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           <div>
             <div className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">Total Debt Recovered</div>
             <div className="text-2xl font-black text-emerald-800 font-mono mt-0.5">
-              ₦{totalDebtRecovered.toLocaleString()}
+              {getCurrencySymbol()}{totalDebtRecovered.toLocaleString()}
             </div>
             <div className="text-[10px] text-emerald-600 mt-0.5">
               {customerDebtRepayments.length} cumulative repayments
@@ -893,7 +895,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   >
                     <span>{pill.label}:</span>
                     <span className="font-mono font-bold">{pill.count}</span>
-                    <span className="font-mono text-[10px] opacity-80">(₦{pill.total.toLocaleString()})</span>
+                    <span className="font-mono text-[10px] opacity-80">({getCurrencySymbol()}{pill.total.toLocaleString()})</span>
                   </button>
                 );
               })}
@@ -988,7 +990,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
                       {/* Total Spent */}
                       <td className="py-3 px-4 whitespace-nowrap font-bold text-slate-900 font-mono">
-                        ₦{customer.total_spent.toLocaleString()}
+                        {getCurrencySymbol()}{customer.total_spent.toLocaleString()}
                       </td>
 
                       {/* Debt Balance & Aging */}
@@ -997,7 +999,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
                               <span className="px-2.5 py-0.5 rounded-lg text-xs font-black font-mono bg-rose-100 text-rose-800 border border-rose-200">
-                                ₦{debtBalance.toLocaleString()}
+                                {getCurrencySymbol()}{debtBalance.toLocaleString()}
                               </span>
                             </div>
                             {aging && (
@@ -1012,7 +1014,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         ) : (
                           <span className="text-emerald-700 text-xs font-medium flex items-center space-x-1">
                             <Check className="w-3 h-3 text-emerald-600" />
-                            <span>₦0 (Cleared)</span>
+                            <span>{getCurrencySymbol()}0 (Cleared)</span>
                           </span>
                         )}
                       </td>
@@ -1154,7 +1156,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500 font-sans">Amount Received:</span>
-                    <span className="font-bold text-emerald-700">₦{completedRepayment.amount_paid.toLocaleString()}</span>
+                    <span className="font-bold text-emerald-700">{getCurrencySymbol()}{completedRepayment.amount_paid.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500 font-sans">Payment Method:</span>
@@ -1176,12 +1178,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   )}
                   <div className="flex justify-between">
                     <span className="text-slate-500 font-sans">Previous Debt:</span>
-                    <span className="text-rose-600">₦{completedRepayment.previous_balance.toLocaleString()}</span>
+                    <span className="text-rose-600">{getCurrencySymbol()}{completedRepayment.previous_balance.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between pt-1 border-t border-slate-200">
                     <span className="text-slate-800 font-bold font-sans">Remaining Balance:</span>
                     <span className={`font-black ${completedRepayment.remaining_balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                      ₦{completedRepayment.remaining_balance.toLocaleString()}
+                      {getCurrencySymbol()}{completedRepayment.remaining_balance.toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -1222,7 +1224,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   <div>
                     <span className="text-[10px] text-rose-700 font-bold uppercase block">Current Outstanding Debt</span>
                     <span className="text-xl font-black text-rose-800 font-mono">
-                      ₦{(Number(settlingCustomer.balance) || 0).toLocaleString()}
+                      {getCurrencySymbol()}{(Number(settlingCustomer.balance) || 0).toLocaleString()}
                     </span>
                   </div>
                   <span className="px-2 py-0.5 bg-rose-200 text-rose-800 rounded text-[10px] font-bold">
@@ -1233,7 +1235,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 {/* Repayment Amount & Quick Chips */}
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Repayment Amount (₦) *
+                    Repayment Amount ({getCurrencySymbol()}) *
                   </label>
                   <div className="flex space-x-1.5 mb-2">
                     <button
@@ -1241,7 +1243,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       onClick={() => setRepaymentAmountInput(Number(settlingCustomer.balance) || 0)}
                       className="flex-1 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-900 border border-rose-200 text-[10px] font-bold"
                     >
-                      Full (₦{(Number(settlingCustomer.balance) || 0).toLocaleString()})
+                      Full ({getCurrencySymbol()}{(Number(settlingCustomer.balance) || 0).toLocaleString()})
                     </button>
                     <button
                       type="button"
@@ -1255,21 +1257,21 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       onClick={() => setRepaymentAmountInput(5000)}
                       className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold"
                     >
-                      ₦5k
+                      {getCurrencySymbol()}5k
                     </button>
                     <button
                       type="button"
                       onClick={() => setRepaymentAmountInput(10000)}
                       className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold"
                     >
-                      ₦10k
+                      {getCurrencySymbol()}10k
                     </button>
                     <button
                       type="button"
                       onClick={() => setRepaymentAmountInput(20000)}
                       className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold"
                     >
-                      ₦20k
+                      {getCurrencySymbol()}20k
                     </button>
                   </div>
                   <input
@@ -1285,7 +1287,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   <div className="flex justify-between text-[11px] text-slate-500 mt-1">
                     <span>Balance after payment:</span>
                     <span className="font-bold font-mono text-slate-800">
-                      ₦{Math.max(0, (Number(settlingCustomer.balance) || 0) - repaymentAmountInput).toLocaleString()}
+                      {getCurrencySymbol()}{Math.max(0, (Number(settlingCustomer.balance) || 0) - repaymentAmountInput).toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -1545,7 +1547,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                   <span>{selectedCustomerForDrawer.full_name}</span>
                   {(Number(selectedCustomerForDrawer.balance) || 0) > 0 && (
                     <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-600 text-white">
-                      OWES ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
+                      OWES {getCurrencySymbol()}{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
                     </span>
                   )}
                 </h3>
@@ -1640,7 +1642,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                     <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-center">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">Total Spent Ever</span>
                       <span className="text-base font-black text-slate-900 font-mono">
-                        ₦{selectedCustomerForDrawer.total_spent.toLocaleString()}
+                        {getCurrencySymbol()}{selectedCustomerForDrawer.total_spent.toLocaleString()}
                       </span>
                       <span className="text-[9px] text-slate-500 block">
                         {selectedCustomerForDrawer.purchase_count} Completed Sales
@@ -1657,7 +1659,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                       </span>
                       <span className={`text-base font-black font-mono block ${(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'text-rose-900' : 'text-emerald-900'
                         }`}>
-                        ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
+                        {getCurrencySymbol()}{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
                       </span>
                       <span className="text-[9px] block text-slate-500">
                         {(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'Outstanding Debt' : 'Fully Cleared'}
@@ -1699,10 +1701,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                             <div className="text-[11px] text-slate-400">{tx.date_time} • {tx.payment_method}</div>
                           </div>
                           <div className="text-right">
-                            <div className="font-bold text-slate-900 font-mono">₦{tx.final_amount.toLocaleString()}</div>
+                            <div className="font-bold text-slate-900 font-mono">{getCurrencySymbol()}{tx.final_amount.toLocaleString()}</div>
                             {tx.discount_applied > 0 ? (
                               <span className="text-[10px] text-emerald-600 font-semibold">
-                                Saved ₦{tx.discount_applied.toLocaleString()}
+                                Saved {getCurrencySymbol()}{tx.discount_applied.toLocaleString()}
                               </span>
                             ) : (
                               <span className="text-[10px] text-slate-400">Regular Price</span>
@@ -1742,11 +1744,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                         <div className="text-xs">
                           <div className="font-bold text-amber-950">
-                            Historical Balance Variance Detected ({balanceGap > 0 ? '+' : ''}₦{balanceGap.toLocaleString()})
+                            Historical Balance Variance Detected ({balanceGap > 0 ? '+' : ''}{getCurrencySymbol()}{balanceGap.toLocaleString()})
                           </div>
                           <p className="text-[11px] text-amber-800 mt-0.5">
-                            Stored Balance is <strong className="font-mono">₦{storedBal.toLocaleString()}</strong> while recorded receipts sum to{' '}
-                            <strong className="font-mono">₦{ledgerEndingBal.toLocaleString()}</strong>. Inspect the receipt jump timeline before approving a reconciliation.
+                            Stored Balance is <strong className="font-mono">{getCurrencySymbol()}{storedBal.toLocaleString()}</strong> while recorded receipts sum to{' '}
+                            <strong className="font-mono">{getCurrencySymbol()}{ledgerEndingBal.toLocaleString()}</strong>. Inspect the receipt jump timeline before approving a reconciliation.
                           </p>
                         </div>
                       </div>
@@ -1772,7 +1774,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                         <div className="text-[10px] uppercase font-bold text-slate-500">Current Outstanding Debt</div>
                         <div className="flex items-center space-x-2 mt-0.5">
                           <span className={`text-2xl font-black font-mono ${(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                            ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
+                            {getCurrencySymbol()}{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
                           </span>
                           {selectedCustomerDrawerAging && (
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold border flex items-center space-x-1 ${selectedCustomerDrawerAging.badgeClass}`}>
@@ -1822,7 +1824,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           {ledgerScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}
                         </span>
                         <span className="text-sm font-bold text-slate-900">
-                          ₦{totalBilled.toLocaleString()}
+                          {getCurrencySymbol()}{totalBilled.toLocaleString()}
                         </span>
                         <span className="text-[9px] text-slate-400 font-sans block">{salesEntriesCount} sale{salesEntriesCount === 1 ? '' : 's'}</span>
                       </div>
@@ -1831,21 +1833,21 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           {ledgerScope === 'credit_only' ? 'Total Settled / Credited' : 'Total Paid / Credited'}
                         </span>
                         <span className="text-sm font-bold text-emerald-700">
-                          ₦{totalPaidOrCredited.toLocaleString()}
+                          {getCurrencySymbol()}{totalPaidOrCredited.toLocaleString()}
                         </span>
                         <span className="text-[9px] text-slate-400 font-sans block">Payments, deposits & credits</span>
                       </div>
                       <div className="p-2.5 bg-white rounded-lg border border-slate-200">
                         <span className="text-[9px] text-amber-700 font-sans block uppercase font-bold">Returns & Refunds</span>
                         <span className="text-sm font-bold text-amber-700">
-                          ₦{totalReturnedRefunds.toLocaleString()}
+                          {getCurrencySymbol()}{totalReturnedRefunds.toLocaleString()}
                         </span>
                         <span className="text-[9px] text-slate-400 font-sans block">Reversed / refunded value</span>
                       </div>
                       <div className="p-2.5 bg-white rounded-lg border border-slate-200">
                         <span className="text-[9px] text-rose-700 font-sans block uppercase font-bold">Balance Remaining</span>
                         <span className={`text-sm font-black ${(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                          ₦{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
+                          {getCurrencySymbol()}{(Number(selectedCustomerForDrawer.balance) || 0).toLocaleString()}
                         </span>
                         <span className="text-[9px] text-slate-400 font-sans block">
                           {(Number(selectedCustomerForDrawer.balance) || 0) > 0 ? 'Outstanding debt' : 'Account clear'}
@@ -1971,12 +1973,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                                                 <span className="font-medium">{it.item_name}</span>
                                                 {it.unit_price > 0 && (
                                                   <span className="text-slate-400 font-mono text-[10px] ml-1">
-                                                    @ ₦{it.unit_price.toLocaleString()}
+                                                    @ {getCurrencySymbol()}{it.unit_price.toLocaleString()}
                                                   </span>
                                                 )}
                                               </span>
                                               <span className="font-mono font-semibold text-slate-700 shrink-0">
-                                                ₦{it.total_amount.toLocaleString()}
+                                                {getCurrencySymbol()}{it.total_amount.toLocaleString()}
                                               </span>
                                             </div>
                                           ))}
@@ -2009,10 +2011,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
                                       {(entry.discount_applied || 0) > 0 && (
                                         <div className="text-[10px] text-emerald-700 font-semibold mt-1">
-                                          Discount Applied: -₦{(entry.discount_applied || 0).toLocaleString()}
+                                          Discount Applied: -{getCurrencySymbol()}{(entry.discount_applied || 0).toLocaleString()}
                                           {entry.discount_reason ? ` (${entry.discount_reason})` : ''}
                                           {entry.subtotal && entry.subtotal > (entry.amount_billed || 0)
-                                            ? ` • Subtotal ₦${entry.subtotal.toLocaleString()}`
+                                            ? ` • Subtotal ${getCurrencySymbol()}${entry.subtotal.toLocaleString()}`
                                             : ''}
                                         </div>
                                       )}
@@ -2022,19 +2024,19 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                                       )}
                                     </td>
                                     <td className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${entry.type === 'PAID_SALE' ? 'text-slate-800' : 'text-rose-700'}`}>
-                                      {entry.debit > 0 ? `₦${entry.debit.toLocaleString()}` : '—'}
+                                      {entry.debit > 0 ? `${getCurrencySymbol()}${entry.debit.toLocaleString()}` : '—'}
                                     </td>
                                     <td className="py-2.5 px-3 text-right font-bold whitespace-nowrap">
                                       {entry.credit > 0 ? (
-                                        <span className="text-emerald-700">₦{entry.credit.toLocaleString()}</span>
+                                        <span className="text-emerald-700">{getCurrencySymbol()}{entry.credit.toLocaleString()}</span>
                                       ) : entry.type === 'SALE_REFUND' && (entry.refund_amount || 0) > 0 ? (
-                                        <span className="text-rose-600">-₦{(entry.refund_amount || 0).toLocaleString()} Refunded</span>
+                                        <span className="text-rose-600">-{getCurrencySymbol()}{(entry.refund_amount || 0).toLocaleString()} Refunded</span>
                                       ) : (
                                         <span className="text-slate-300">—</span>
                                       )}
                                     </td>
                                     <td className={`py-2.5 px-3 text-right font-black whitespace-nowrap ${entry.running_balance > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
-                                      ₦{entry.running_balance.toLocaleString()}
+                                      {getCurrencySymbol()}{entry.running_balance.toLocaleString()}
                                     </td>
                                     <td className="py-2.5 px-3 text-center whitespace-nowrap">
                                       {entry.repayment_raw ? (
@@ -2495,15 +2497,15 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           <div className="max-w-[320px] mx-auto py-3 space-y-2 text-xs border-b border-black">
             <div className="flex justify-between">
               <span>Previous Debt Balance:</span>
-              <span>₦{slipToPrint.previous_balance.toLocaleString()}</span>
+              <span>{getCurrencySymbol()}{slipToPrint.previous_balance.toLocaleString()}</span>
             </div>
             <div className="flex justify-between font-bold text-sm">
               <span>AMOUNT PAID:</span>
-              <span>₦{slipToPrint.amount_paid.toLocaleString()}</span>
+              <span>{getCurrencySymbol()}{slipToPrint.amount_paid.toLocaleString()}</span>
             </div>
             <div className="flex justify-between font-bold pt-1 border-t border-dashed border-black">
               <span>Remaining Balance Due:</span>
-              <span>₦{slipToPrint.remaining_balance.toLocaleString()}</span>
+              <span>{getCurrencySymbol()}{slipToPrint.remaining_balance.toLocaleString()}</span>
             </div>
             {slipToPrint.notes && (
               <div className="text-[10px] text-slate-700 italic pt-1">
@@ -2665,20 +2667,20 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                     <span className="text-[10px] uppercase font-bold text-blue-900 font-sans block">
                       {statementScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}
                     </span>
-                    <span className="text-base font-bold text-blue-950">₦{totalInvoiced.toLocaleString()}</span>
+                    <span className="text-base font-bold text-blue-950">{getCurrencySymbol()}{totalInvoiced.toLocaleString()}</span>
                   </div>
                   <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 text-center font-mono">
                     <span className="text-[10px] uppercase font-bold text-emerald-900 font-sans block">
                       {statementScope === 'credit_only' ? 'Total Settlements Received' : 'Total Paid / Credited'}
                     </span>
-                    <span className="text-base font-bold text-emerald-950">₦{totalSettled.toLocaleString()}</span>
+                    <span className="text-base font-bold text-emerald-950">{getCurrencySymbol()}{totalSettled.toLocaleString()}</span>
                   </div>
                   <div className={`p-3 rounded-xl border text-center font-mono ${currentBalance > 0 ? 'bg-rose-50/70 border-rose-300' : 'bg-slate-50 border-slate-200'}`}>
                     <span className={`text-[10px] uppercase font-bold font-sans block ${currentBalance > 0 ? 'text-rose-900' : 'text-slate-600'}`}>
                       Current Outstanding Balance Due
                     </span>
                     <span className={`text-base font-black ${currentBalance > 0 ? 'text-rose-950' : 'text-emerald-700'}`}>
-                      ₦{currentBalance.toLocaleString()}
+                      {getCurrencySymbol()}{currentBalance.toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -2725,15 +2727,15 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                                     <div className="mt-1 space-y-0.5 text-[10px] text-slate-600">
                                       {item.items.map((li, idx) => (
                                         <div key={idx} className="flex justify-between gap-2">
-                                          <span>• {li.quantity_sold} {li.unit} × {li.item_name} @ ₦{li.unit_price.toLocaleString()}</span>
-                                          <span className="font-mono font-semibold text-slate-700">₦{li.total_amount.toLocaleString()}</span>
+                                          <span>• {li.quantity_sold} {li.unit} × {li.item_name} @ {getCurrencySymbol()}{li.unit_price.toLocaleString()}</span>
+                                          <span className="font-mono font-semibold text-slate-700">{getCurrencySymbol()}{li.total_amount.toLocaleString()}</span>
                                         </div>
                                       ))}
                                     </div>
                                   )}
                                   {(item.discount_applied || 0) > 0 && (
                                     <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-                                      Discount: -₦{(item.discount_applied || 0).toLocaleString()}
+                                      Discount: -{getCurrencySymbol()}{(item.discount_applied || 0).toLocaleString()}
                                     </div>
                                   )}
                                   {item.channel_details && (
@@ -2741,17 +2743,17 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                                   )}
                                 </td>
                                 <td className={`py-2 px-3 text-right font-bold whitespace-nowrap ${item.type === 'PAID_SALE' ? 'text-slate-800' : 'text-rose-700'}`}>
-                                  {item.debit > 0 ? `₦${item.debit.toLocaleString()}` : '—'}
+                                  {item.debit > 0 ? `${getCurrencySymbol()}${item.debit.toLocaleString()}` : '—'}
                                 </td>
                                 <td className="py-2 px-3 text-right text-emerald-700 font-bold whitespace-nowrap">
                                   {item.credit > 0
-                                    ? `₦${item.credit.toLocaleString()}`
+                                    ? `${getCurrencySymbol()}${item.credit.toLocaleString()}`
                                     : item.type === 'SALE_REFUND' && (item.refund_amount || 0) > 0
-                                      ? <span className="text-rose-600">-₦{(item.refund_amount || 0).toLocaleString()}</span>
+                                      ? <span className="text-rose-600">-{getCurrencySymbol()}{(item.refund_amount || 0).toLocaleString()}</span>
                                       : '—'}
                                 </td>
                                 <td className="py-2 px-3 text-right font-black text-slate-900 whitespace-nowrap">
-                                  ₦{item.running_balance.toLocaleString()}
+                                  {getCurrencySymbol()}{item.running_balance.toLocaleString()}
                                 </td>
                               </tr>
                             );
@@ -2897,14 +2899,14 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <div className="font-bold text-xs uppercase mb-1">Financial Standing:</div>
                 <div>
                   {statementScope === 'credit_only' ? 'Total Credit Invoiced' : 'Total Purchased / Billed'}:{' '}
-                  <span className="font-bold font-mono">₦{totalInvoiced.toLocaleString()}</span>
+                  <span className="font-bold font-mono">{getCurrencySymbol()}{totalInvoiced.toLocaleString()}</span>
                 </div>
                 <div>
                   {statementScope === 'credit_only' ? 'Total Settlements' : 'Total Paid / Credited'}:{' '}
-                  <span className="font-bold font-mono">₦{totalSettled.toLocaleString()}</span>
+                  <span className="font-bold font-mono">{getCurrencySymbol()}{totalSettled.toLocaleString()}</span>
                 </div>
                 <div className="font-bold text-sm mt-1">
-                  CURRENT BALANCE DUE: <span className="font-mono">₦{currentBalance.toLocaleString()}</span>
+                  CURRENT BALANCE DUE: <span className="font-mono">{getCurrencySymbol()}{currentBalance.toLocaleString()}</span>
                 </div>
                 {statementAging && (
                   <div className="text-[11px] mt-1 font-semibold">
@@ -2942,25 +2944,25 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                           <div className="mt-0.5 text-[10px] space-y-0.5">
                             {row.items.map((li, idx) => (
                               <div key={idx}>
-                                • {li.quantity_sold} {li.unit} × {li.item_name} @ ₦{li.unit_price.toLocaleString()} = ₦{li.total_amount.toLocaleString()}
+                                • {li.quantity_sold} {li.unit} × {li.item_name} @ {getCurrencySymbol()}{li.unit_price.toLocaleString()} = {getCurrencySymbol()}{li.total_amount.toLocaleString()}
                               </div>
                             ))}
                           </div>
                         )}
                         {(row.discount_applied || 0) > 0 && (
-                          <div className="text-[10px]">Discount: -₦{(row.discount_applied || 0).toLocaleString()}</div>
+                          <div className="text-[10px]">Discount: -{getCurrencySymbol()}{(row.discount_applied || 0).toLocaleString()}</div>
                         )}
                         {row.channel_details && <div className="text-[10px] font-mono">({row.channel_details})</div>}
                       </td>
-                      <td className="py-1.5 px-1 text-right whitespace-nowrap">{row.debit > 0 ? `₦${row.debit.toLocaleString()}` : '—'}</td>
+                      <td className="py-1.5 px-1 text-right whitespace-nowrap">{row.debit > 0 ? `${getCurrencySymbol()}${row.debit.toLocaleString()}` : '—'}</td>
                       <td className="py-1.5 px-1 text-right whitespace-nowrap">
                         {row.credit > 0
-                          ? `₦${row.credit.toLocaleString()}`
+                          ? `${getCurrencySymbol()}${row.credit.toLocaleString()}`
                           : row.type === 'SALE_REFUND' && (row.refund_amount || 0) > 0
-                            ? `-₦${(row.refund_amount || 0).toLocaleString()}`
+                            ? `-${getCurrencySymbol()}${(row.refund_amount || 0).toLocaleString()}`
                             : '—'}
                       </td>
-                      <td className="py-1.5 px-1 text-right font-bold whitespace-nowrap">₦{row.running_balance.toLocaleString()}</td>
+                      <td className="py-1.5 px-1 text-right font-bold whitespace-nowrap">{getCurrencySymbol()}{row.running_balance.toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -3035,7 +3037,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
           </div>
           <div className="text-right font-mono">
             <div className="text-[10px] text-slate-500">TOTAL OUTSTANDING RECEIVABLES</div>
-            <div className="text-sm font-black text-rose-700">₦{customers.reduce((sum, c) => sum + (Number(c.balance) || 0), 0).toLocaleString()}</div>
+            <div className="text-sm font-black text-rose-700">{getCurrencySymbol()}{customers.reduce((sum, c) => sum + (Number(c.balance) || 0), 0).toLocaleString()}</div>
           </div>
         </div>
 
@@ -3062,8 +3064,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
                 <td className="py-1.5 px-2">{[c.email, c.address].filter(Boolean).join(' • ') || '—'}</td>
                 <td className="py-1.5 px-2">{c.customer_type || 'Retail'}</td>
                 <td className="py-1.5 px-2 text-right font-mono">{c.discount_percent || 0}%</td>
-                <td className="py-1.5 px-2 text-right font-mono">₦{(Number(c.total_spent) || 0).toLocaleString()}</td>
-                <td className="py-1.5 px-2 text-right font-mono font-bold">₦{(Number(c.balance) || 0).toLocaleString()}</td>
+                <td className="py-1.5 px-2 text-right font-mono">{getCurrencySymbol()}{(Number(c.total_spent) || 0).toLocaleString()}</td>
+                <td className="py-1.5 px-2 text-right font-mono font-bold">{getCurrencySymbol()}{(Number(c.balance) || 0).toLocaleString()}</td>
               </tr>
             ))}
           </tbody>

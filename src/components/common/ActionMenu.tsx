@@ -25,24 +25,58 @@ interface ActionMenuProps {
   icon?: React.ReactNode;
   items: ActionMenuItem[];
   variant?: 'dark' | 'outline' | 'soft';
-  align?: 'left' | 'right';
+  align?: 'left' | 'center' | 'right';
   className?: string;
 }
 
 /**
- * Renders a compact button that toggles a sectioned dropdown menu of actions.
+ * Renders a compact button that toggles a sectioned dropdown menu of actions,
+ * automatically adjusting horizontal alignment so options are never clipped off-screen.
  */
 export const ActionMenu: React.FC<ActionMenuProps> = ({
   label,
   icon,
   items,
   variant = 'outline',
-  align = 'right',
+  align = 'center',
   className = '',
 }) => {
-  // Dropdown open state and wrapper ref used to detect outside clicks
+  // Dropdown open state, computed safe alignment, and wrapper ref used to detect outside clicks
   const [open, setOpen] = useState(false);
+  const [safeAlign, setSafeAlign] = useState<'left' | 'center' | 'right'>(align);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Dynamically check viewport boundaries whenever the menu opens so options are never clipped
+  useEffect(() => {
+    if (!open || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const menuWidth = 288; // w-72
+    const vw = window.innerWidth || 1280;
+
+    if (align === 'right') {
+      if (rect.right - menuWidth < 16) {
+        setSafeAlign('left');
+      } else {
+        setSafeAlign('right');
+      }
+    } else if (align === 'left') {
+      if (rect.left + menuWidth > vw - 16) {
+        setSafeAlign('right');
+      } else {
+        setSafeAlign('left');
+      }
+    } else {
+      const centerLeft = rect.left + rect.width / 2 - menuWidth / 2;
+      const centerRight = rect.left + rect.width / 2 + menuWidth / 2;
+      if (centerLeft < 16) {
+        setSafeAlign('left');
+      } else if (centerRight > vw - 16) {
+        setSafeAlign('right');
+      } else {
+        setSafeAlign('center');
+      }
+    }
+  }, [open, align]);
 
   // Attach outside-click and Escape-key listeners while the menu is open
   useEffect(() => {
@@ -107,8 +141,12 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
       {open && (
         <div
           role="menu"
-          className={`absolute z-50 mt-2 w-64 rounded-2xl bg-white border border-slate-200/90 shadow-xl ring-1 ring-slate-900/5 py-1.5 ${
-            align === 'left' ? 'left-0' : 'right-0'
+          className={`absolute z-50 mt-2 w-72 max-w-[90vw] rounded-2xl bg-white border border-slate-200/90 shadow-xl ring-1 ring-slate-900/5 py-1.5 ${
+            safeAlign === 'left'
+              ? 'left-0'
+              : safeAlign === 'center'
+              ? 'left-1/2 -translate-x-1/2'
+              : 'right-0'
           }`}
         >
           {sections.map((sec, secIdx) => (

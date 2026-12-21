@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { ShieldCheck, Lock, X, AlertCircle, Check, KeyRound } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props describing the proposed discount summary and authorization callbacks. */
 interface DiscountPinModalProps {
   isOpen: boolean;
@@ -119,7 +120,7 @@ export const DiscountPinModal: React.FC<DiscountPinModalProps> = ({
             <div className="flex justify-between items-center mb-1">
               <span className="font-bold text-amber-950">{discountSummary.title}</span>
               <span className="font-mono font-extrabold text-amber-900 bg-amber-200/80 px-2 py-0.5 rounded">
-                -₦{discountSummary.amountNaira.toLocaleString()}
+                -{getCurrencySymbol()}{discountSummary.amountNaira.toLocaleString()}
               </span>
             </div>
             <p className="text-amber-800 text-[11px]">{discountSummary.description}</p>

@@ -663,7 +663,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
 
                         {/* Subtotal */}
                         <td className="py-3 px-4 whitespace-nowrap font-mono text-slate-600">
-                          ₦{tx.total_amount.toLocaleString()}
+                          {getCurrencySymbol()}{tx.total_amount.toLocaleString()}
                         </td>
 
                         {/* Discount */}
@@ -671,7 +671,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                           {tx.discount_applied > 0 ? (
                             <div>
                               <span className="font-bold text-emerald-600 font-mono">
-                                -₦{tx.discount_applied.toLocaleString()}
+                                -{getCurrencySymbol()}{tx.discount_applied.toLocaleString()}
                               </span>
                               <div className="text-[9px] text-slate-400">{tx.discount_reason}</div>
                             </div>
@@ -682,10 +682,10 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
 
                         {/* Net Total */}
                         <td className="py-3 px-4 whitespace-nowrap font-bold text-slate-950 font-mono text-sm">
-                          <div>₦{tx.final_amount.toLocaleString()}</div>
+                          <div>{getCurrencySymbol()}{tx.final_amount.toLocaleString()}</div>
                           {tx.status === 'REFUNDED' && (
                             <div className="text-[10px] text-rose-600 font-semibold font-mono">
-                              -₦{tx.final_amount.toLocaleString()} Refunded
+                              -{getCurrencySymbol()}{tx.final_amount.toLocaleString()} Refunded
                             </div>
                           )}
                           {tx.status === 'PARTIALLY_REFUNDED' && (
@@ -720,7 +720,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                                 Split Payment
                               </span>
                               <div className="text-[10px] text-slate-500 font-mono">
-                                {tx.payment_splits.map(s => `${s.method === 'Bank Transfer' ? 'Transfer' : s.method}: ₦${(s.amount).toLocaleString()}`).join(' + ')}
+                                {tx.payment_splits.map(s => `${s.method === 'Bank Transfer' ? 'Transfer' : s.method}: ${getCurrencySymbol()}${(s.amount).toLocaleString()}`).join(' + ')}
                               </div>
                             </div>
                           ) : (
@@ -739,10 +739,10 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                               {tx.payment_method === 'Credit / Pay Later' && (
                                 <div className="text-[10px] space-y-0.5 mt-0.5">
                                   <div className="text-emerald-700 font-semibold font-mono">
-                                    Dep: ₦{(tx.deposit_amount || 0).toLocaleString()}
+                                    Dep: {getCurrencySymbol()}{(tx.deposit_amount || 0).toLocaleString()}
                                   </div>
                                   <div className="text-rose-700 font-bold font-mono">
-                                    Debt: ₦{(tx.balance_due ?? (tx.final_amount - (tx.deposit_amount || 0))).toLocaleString()}
+                                    Debt: {getCurrencySymbol()}{(tx.balance_due ?? (tx.final_amount - (tx.deposit_amount || 0))).toLocaleString()}
                                   </div>
                                   {tx.payment_due_date && (
                                     <div className="text-[9px] text-slate-500">
@@ -950,7 +950,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                           +{ref.quantity_refunded} KG Restored
                         </td>
                         <td className="py-3 px-4 font-mono font-bold text-rose-700 whitespace-nowrap text-sm">
-                          -₦{ref.refund_amount.toLocaleString()}
+                          -{getCurrencySymbol()}{ref.refund_amount.toLocaleString()}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${
@@ -1046,7 +1046,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                 {dateFilter !== 'All' ? 'Aborted Value (Filtered)' : 'Total Aborted Value'}
               </span>
               <div className="text-xl font-bold font-mono text-rose-600 mt-1">
-                ₦{filteredVoidedOrders.reduce((sum, v) => sum + v.total_amount, 0).toLocaleString()}
+                {getCurrencySymbol()}{filteredVoidedOrders.reduce((sum, v) => sum + v.total_amount, 0).toLocaleString()}
               </div>
               <span className="text-[10px] text-slate-400 mt-0.5 block">Excluded from gross revenue</span>
             </div>
@@ -1163,7 +1163,7 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                             </div>
                           </td>
                           <td className="py-3 px-4 font-mono font-bold text-rose-600">
-                            ₦{v.total_amount.toLocaleString()}
+                            {getCurrencySymbol()}{v.total_amount.toLocaleString()}
                           </td>
                           <td className="py-3 px-4">
                             <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-medium inline-block">
@@ -1292,17 +1292,17 @@ export const SalesHistoryManager: React.FC<SalesHistoryManagerProps> = ({
                         <Package className="w-3.5 h-3.5 text-emerald-600" />
                         <div>
                           <span className="font-semibold text-slate-800">{item.item_name}</span>
-                          <span className="text-[10px] text-slate-400 block">{item.quantity_sold} {item.unit} @ ₦{item.unit_price.toLocaleString()}</span>
+                          <span className="text-[10px] text-slate-400 block">{item.quantity_sold} {item.unit} @ {getCurrencySymbol()}{item.unit_price.toLocaleString()}</span>
                         </div>
                       </div>
-                      <span className="font-mono font-bold text-slate-800">₦{item.total_amount.toLocaleString()}</span>
+                      <span className="font-mono font-bold text-slate-800">{getCurrencySymbol()}{item.total_amount.toLocaleString()}</span>
                     </div>
                   ))}
                 </div>
 
                 <div className="pt-2 flex items-center justify-between font-bold text-xs text-slate-900 px-1">
                   <span>Total Potential Amount:</span>
-                  <span className="font-mono text-rose-600 text-sm">₦{selectedVoidRecord.total_amount.toLocaleString()}</span>
+                  <span className="font-mono text-rose-600 text-sm">{getCurrencySymbol()}{selectedVoidRecord.total_amount.toLocaleString()}</span>
                 </div>
               </div>
 

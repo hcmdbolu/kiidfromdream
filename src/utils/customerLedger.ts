@@ -11,6 +11,7 @@ import {
   SaleTransaction,
 } from '../types';
 
+import { getCurrencySymbol } from './currency';
 /** Aging bucket classification and UI badge metadata for a customer's unpaid debt balance. */
 export interface DebtAgingInfo {
   category: 'Current' | '31-60 Days' | '61-90 Days' | '90+ Days';
@@ -287,7 +288,7 @@ const formatPaidSaleChannel = (s: SaleTransaction): string => {
     const finalAmt = Number(s.final_amount) || 0;
     const change = Number(s.change_due) || Math.max(0, tendered - finalAmt);
     if (tendered > finalAmt && change > 0) {
-      return `Cash Drawer (Tendered ₦${tendered.toLocaleString()}, Change ₦${change.toLocaleString()})`;
+      return `Cash Drawer (Tendered ${getCurrencySymbol()}${tendered.toLocaleString()}, Change ${getCurrencySymbol()}${change.toLocaleString()})`;
     }
     return 'Cash Drawer (Paid in Full)';
   }
@@ -498,7 +499,7 @@ export const buildCustomerUnifiedLedger = (
         ref_number: s.transaction_id,
         description: `Credit Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
         channel: 'Credit / Pay Later',
-        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ₦${Number(s.deposit_amount).toLocaleString()} paid` : ' • ₦0 deposit'}`,
+        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ₦${Number(s.deposit_amount).toLocaleString()} paid` : ` • ${getCurrencySymbol()}0 deposit`}`,
         staff_name: staffLabel,
         debit: finalAmt,
         credit: 0,
@@ -670,7 +671,7 @@ export const buildCustomerUnifiedLedger = (
         channel_details: isLegacyPreFixCreditReturn
           ? `Restocked: ${ref.item_name} • Pre-v3.1.1 return (did not auto-deduct debt)`
           : isPaidOffCreditReturn
-            ? `Restocked: ${ref.item_name} • Debt was ₦0 — Cash/Direct refund`
+            ? `Restocked: ${ref.item_name} • Debt was ${getCurrencySymbol()}0 — Cash/Direct refund`
             : `Refunded via ${targetChannel} • Stock restored`,
         staff_name: resolveStaff(ref.authorized_by || ref.staff_id),
         debit: 0,
@@ -738,7 +739,7 @@ export const buildCustomerUnifiedLedger = (
           timestamp: adjTime,
           type: 'BALANCE_ADJUSTMENT',
           ref_number: adj.adjustment_id,
-          description: `Balance Synced to Receipts (₦${(Number(adj.previous_balance) || 0).toLocaleString()} → ₦${(Number(adj.new_balance) || 0).toLocaleString()}): ${adj.reason}`,
+          description: `Balance Synced to Receipts (${getCurrencySymbol()}${(Number(adj.previous_balance) || 0).toLocaleString()} → ${getCurrencySymbol()}${(Number(adj.new_balance) || 0).toLocaleString()}): ${adj.reason}`,
           channel: 'Audited Sync',
           channel_details: `Authorized by ${adj.authorized_by || adj.staff_name} • Ledger unchanged`,
           staff_name: adj.authorized_by || adj.staff_name,
@@ -796,11 +797,11 @@ export const buildCustomerUnifiedLedger = (
         entry.type = 'SALE_REFUND';
         entry.credit = 0;
         entry.channel = 'Direct Refund (Bill Paid)';
-        entry.channel_details = `Restocked: ${entry.refund_raw?.item_name || 'Returned goods'} • Debt was ₦0 — Cash/Direct refund`;
+        entry.channel_details = `Restocked: ${entry.refund_raw?.item_name || 'Returned goods'} • Debt was ${getCurrencySymbol()}0 — Cash/Direct refund`;
       } else {
         entry.credit = appliedCredit;
         if (cashRemainder > 0) {
-          entry.channel_details = `${entry.channel_details || ''} • ₦${appliedCredit.toLocaleString()} debt reversed, ₦${cashRemainder.toLocaleString()} direct refund`;
+          entry.channel_details = `${entry.channel_details || ''} • ${getCurrencySymbol()}${appliedCredit.toLocaleString()} debt reversed, ${getCurrencySymbol()}${cashRemainder.toLocaleString()} direct refund`;
         }
       }
     }
@@ -890,7 +891,7 @@ export const analyzeCustomerReconciliation = (
             previous_balance: recordedFirstPrev,
             remaining_balance: Number(firstRep.remaining_balance) || 0,
           },
-          explanation: `Before first repayment (${firstRep.repayment_id}), stored balance was ₦${recordedFirstPrev.toLocaleString()} instead of ₦${expectedFirstPrev.toLocaleString()} (${firstDelta > 0 ? '+' : ''}₦${firstDelta.toLocaleString()} difference — possible opening/migrated debt).`,
+          explanation: `Before first repayment (${firstRep.repayment_id}), stored balance was ${getCurrencySymbol()}${recordedFirstPrev.toLocaleString()} instead of ${getCurrencySymbol()}${expectedFirstPrev.toLocaleString()} (${firstDelta > 0 ? '+' : ''}${getCurrencySymbol()}${firstDelta.toLocaleString()} difference — possible opening/migrated debt).`,
         });
       }
     }
@@ -936,8 +937,8 @@ export const analyzeCustomerReconciliation = (
             remaining_balance: prevRem,
           },
           explanation: matchesPrevPayment
-            ? `Stored balance jumped by +₦${jumpDelta.toLocaleString()} right after ${prevRep.repayment_id} (₦${prevAmt.toLocaleString()} via ${formatRepaymentChannel(prevRep)}). Verify your ${prevRep.payment_method} statement for ${formatLedgerDateTime(prevRep.date_time)} — if paid, sync balance to ledger.`
-            : `Between ${formatLedgerDateTime(prevRep.date_time)} and ${formatLedgerDateTime(currRep.date_time)}, stored balance moved by ${jumpDelta > 0 ? '+' : ''}₦${jumpDelta.toLocaleString()} outside recorded sales/repayments (Expected ₦${expectedCurrPrev.toLocaleString()}, Recorded ₦${recordedCurrPrev.toLocaleString()}).`,
+            ? `Stored balance jumped by +${getCurrencySymbol()}${jumpDelta.toLocaleString()} right after ${prevRep.repayment_id} (${getCurrencySymbol()}${prevAmt.toLocaleString()} via ${formatRepaymentChannel(prevRep)}). Verify your ${prevRep.payment_method} statement for ${formatLedgerDateTime(prevRep.date_time)} — if paid, sync balance to ledger.`
+            : `Between ${formatLedgerDateTime(prevRep.date_time)} and ${formatLedgerDateTime(currRep.date_time)}, stored balance moved by ${jumpDelta > 0 ? '+' : ''}${getCurrencySymbol()}${jumpDelta.toLocaleString()} outside recorded sales/repayments (Expected ${getCurrencySymbol()}${expectedCurrPrev.toLocaleString()}, Recorded ${getCurrencySymbol()}${recordedCurrPrev.toLocaleString()}).`,
         });
       }
     }
@@ -971,8 +972,8 @@ export const analyzeCustomerReconciliation = (
             remaining_balance: lastRem,
           },
           explanation: matchesLastPayment
-            ? `Stored balance jumped by +₦${tailDelta.toLocaleString()} after ${lastRep.repayment_id} (₦${lastAmt.toLocaleString()} via ${formatRepaymentChannel(lastRep)}). Verify your ${lastRep.payment_method} record for ${formatLedgerDateTime(lastRep.date_time)}.`
-            : `After the last repayment on ${formatLedgerDateTime(lastRep.date_time)}, stored balance differs from expected ₦${expectedNow.toLocaleString()} by ${tailDelta > 0 ? '+' : ''}₦${tailDelta.toLocaleString()}.`,
+            ? `Stored balance jumped by +${getCurrencySymbol()}${tailDelta.toLocaleString()} after ${lastRep.repayment_id} (${getCurrencySymbol()}${lastAmt.toLocaleString()} via ${formatRepaymentChannel(lastRep)}). Verify your ${lastRep.payment_method} record for ${formatLedgerDateTime(lastRep.date_time)}.`
+            : `After the last repayment on ${formatLedgerDateTime(lastRep.date_time)}, stored balance differs from expected ${getCurrencySymbol()}${expectedNow.toLocaleString()} by ${tailDelta > 0 ? '+' : ''}${getCurrencySymbol()}${tailDelta.toLocaleString()}.`,
         });
       }
     }

@@ -17,6 +17,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 
+import { getCurrencySymbol } from '../../utils/currency';
 /** Props specifying the target active or parked order and modal lifecycle callbacks. */
 interface VoidOrderModalProps {
   isOpen: boolean;
@@ -139,7 +140,7 @@ export const VoidOrderModal: React.FC<VoidOrderModalProps> = ({
                       <span className="font-medium text-slate-800">{item.item_name}</span>
                       <span className="text-[11px] text-slate-500 ml-1.5">({item.quantity_sold} {item.unit})</span>
                     </div>
-                    <span className="font-mono text-slate-700 font-semibold">₦{item.total_amount.toLocaleString()}</span>
+                    <span className="font-mono text-slate-700 font-semibold">{getCurrencySymbol()}{item.total_amount.toLocaleString()}</span>
                   </div>
                 ))
               )}
@@ -147,7 +148,7 @@ export const VoidOrderModal: React.FC<VoidOrderModalProps> = ({
 
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between font-bold text-xs text-slate-900">
               <span>Total Aborted Value:</span>
-              <span className="font-mono text-rose-600 text-sm">₦{totalAmount.toLocaleString()}</span>
+              <span className="font-mono text-rose-600 text-sm">{getCurrencySymbol()}{totalAmount.toLocaleString()}</span>
             </div>
           </div>
 

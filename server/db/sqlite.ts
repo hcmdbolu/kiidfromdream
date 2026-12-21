@@ -731,6 +731,17 @@ export class PosDatabase {
         data TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS stock_movements (
+        movement_id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        item_sn TEXT NOT NULL,
+        movement_type TEXT NOT NULL,
+        reference_id TEXT,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_item_ts ON stock_movements(item_sn, timestamp);
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_ts ON stock_movements(timestamp);
+
       CREATE TABLE IF NOT EXISTS parked_orders (
         id TEXT PRIMARY KEY,
         created_at TEXT,
@@ -1126,6 +1137,7 @@ export class PosDatabase {
         DELETE FROM receipt_settings;
         DELETE FROM pos_terminals;
         DELETE FROM audit_logs;
+        DELETE FROM stock_movements;
       `);
 
       // 2. Insert clean receipt branding config (wipes custom logo completely)
@@ -1608,9 +1620,33 @@ export class PosDatabase {
     auditEntry?: any
   ) {
     const runTransaction = this.transaction(() => {
+      const effectiveTs = new Date().toISOString();
       for (const prod of updatedProducts) {
         if (!prod || !prod.item_sn) continue;
+        const existingRow = this.db.prepare('SELECT quantity FROM products WHERE item_sn = ?').get(prod.item_sn) as { quantity: number } | undefined;
+        const openingBal = Math.round((Number(existingRow?.quantity) || 0) * 1000) / 1000;
+        const closingBal = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
+        const addedQty = Math.round((closingBal - openingBal) * 1000) / 1000;
         this.upsertProduct(prod);
+        if (addedQty > 0) {
+          this.addStockMovement({
+            timestamp: effectiveTs,
+            item_sn: prod.item_sn,
+            item_name: prod.item_name || prod.item_sn,
+            movement_type: 'PURCHASE_RECEIPT',
+            reference_id: targetPo?.po_id || targetPo?.id || 'PO-RECEIPT',
+            opening_balance: openingBal,
+            additions: addedQty,
+            stock_sold: 0,
+            other_deductions: 0,
+            returns_added: 0,
+            closing_balance: closingBal,
+            unit: prod.product_measure_unit || 'units',
+            staff_id: auditEntry?.staff_id || auditEntry?.user_id || '',
+            staff_name: auditEntry?.staff_name || '',
+            notes: `Goods received from Purchase Order ${targetPo?.po_id || targetPo?.id || ''}`,
+          });
+        }
       }
       this.upsertPurchaseOrder(targetPo);
       if (auditEntry) {
@@ -2033,14 +2069,32 @@ export class PosDatabase {
             const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(itemSn) as { data: string } | undefined;
             if (prodRow) {
               const prod = JSON.parse(prodRow.data);
+              const openingBal = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
               // Clamp at 0 and round to 3 decimal places to avoid floating-point drift on weighted goods
-              prod.quantity = Math.max(0, Math.round(((Number(prod.quantity) || 0) - baseQtyPurchased) * 1000) / 1000);
+              prod.quantity = Math.max(0, Math.round((openingBal - baseQtyPurchased) * 1000) / 1000);
               this.db.prepare(`
                 UPDATE products SET
                   quantity = ?,
                   data = ?
                 WHERE item_sn = ?
               `).run(prod.quantity, JSON.stringify(prod), itemSn);
+
+              this.addStockMovement({
+                timestamp: effectiveDate,
+                item_sn: itemSn,
+                item_name: prod.item_name || item.item_name || itemSn,
+                movement_type: 'SALE',
+                reference_id: transaction.transaction_id || transaction.invoice_number || '',
+                opening_balance: openingBal,
+                additions: 0,
+                stock_sold: Math.round(baseQtyPurchased * 1000) / 1000,
+                other_deductions: 0,
+                returns_added: 0,
+                closing_balance: prod.quantity,
+                unit: prod.product_measure_unit || item.unit || 'units',
+                staff_id: transaction.cashier_id || transaction.staff_id || '',
+                notes: `POS Sale (${transaction.payment_method || 'Cash'})`,
+              });
             }
           }
         }
@@ -2502,13 +2556,31 @@ export class PosDatabase {
           const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(itemSn) as { data: string } | undefined;
           if (prodRow) {
             const prod = JSON.parse(prodRow.data);
-            prod.quantity = Math.round(((Number(prod.quantity) || 0) + baseQtyRefunded) * 1000) / 1000;
+            const openingBal = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
+            prod.quantity = Math.round((openingBal + baseQtyRefunded) * 1000) / 1000;
             this.db.prepare(`
               UPDATE products SET
                 quantity = ?,
                 data = ?
               WHERE item_sn = ?
             `).run(prod.quantity, JSON.stringify(prod), itemSn);
+
+            this.addStockMovement({
+              timestamp: effectiveDate,
+              item_sn: itemSn,
+              item_name: prod.item_name || item.item_name || itemSn,
+              movement_type: 'REFUND_RETURN',
+              reference_id: refundRecord.refund_id || refundRecord.original_transaction_id || '',
+              opening_balance: openingBal,
+              additions: 0,
+              stock_sold: 0,
+              other_deductions: 0,
+              returns_added: Math.round(baseQtyRefunded * 1000) / 1000,
+              closing_balance: prod.quantity,
+              unit: prod.product_measure_unit || 'units',
+              staff_id: refundRecord.authorized_by || refundRecord.staff_id || '',
+              notes: `Refund/Return restock (Orig Txn: ${refundRecord.original_transaction_id || 'N/A'})`,
+            });
           }
         }
       }
@@ -2894,13 +2966,35 @@ export class PosDatabase {
         const prodRow = this.db.prepare('SELECT data FROM products WHERE item_sn = ?').get(countRecord.item_sn) as { data: string } | undefined;
         if (prodRow) {
           const prod = JSON.parse(prodRow.data);
-          prod.quantity = Math.max(0, countedQty);
+          const openingBal = Math.round((Number(prod.quantity) || 0) * 1000) / 1000;
+          prod.quantity = Math.max(0, Math.round(countedQty * 1000) / 1000);
+          const delta = Math.round((prod.quantity - openingBal) * 1000) / 1000;
           this.db.prepare(`
             UPDATE products SET
               quantity = ?,
               data = ?
             WHERE item_sn = ?
           `).run(prod.quantity, JSON.stringify(prod), countRecord.item_sn);
+
+          if (Math.abs(delta) > 0.0001) {
+            this.addStockMovement({
+              timestamp: effectiveDate,
+              item_sn: countRecord.item_sn,
+              item_name: prod.item_name || countRecord.item_name || countRecord.item_sn,
+              movement_type: 'CYCLE_COUNT_ADJUSTMENT',
+              reference_id: id,
+              opening_balance: openingBal,
+              additions: delta > 0 ? delta : 0,
+              stock_sold: 0,
+              other_deductions: delta < 0 ? Math.abs(delta) : 0,
+              returns_added: 0,
+              closing_balance: prod.quantity,
+              unit: prod.product_measure_unit || 'units',
+              staff_id: countRecord.staff_id || '',
+              staff_name: countRecord.staff_name || '',
+              notes: countRecord.reason || 'Physical cycle count reconciliation',
+            });
+          }
         }
       }
 
@@ -2930,6 +3024,85 @@ export class PosDatabase {
     runTransaction();
     this.touchVersion();
     this.checkpoint('PASSIVE');
+  }
+
+  /**
+   * Inserts a single immutable stock movement ledger entry recording exact opening and
+   * closing balances for a product SKU at the moment of the transaction.
+   */
+  public addStockMovement(movement: any) {
+    const id =
+      movement.movement_id ||
+      `SM-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+    const ts = movement.timestamp || new Date().toISOString();
+    const record = {
+      ...movement,
+      movement_id: id,
+      timestamp: ts,
+      item_sn: String(movement.item_sn || ''),
+      movement_type: String(movement.movement_type || 'MANUAL_ADJUSTMENT'),
+      reference_id: String(movement.reference_id || ''),
+      opening_balance: Math.round((Number(movement.opening_balance) || 0) * 1000) / 1000,
+      additions: Math.round((Number(movement.additions) || 0) * 1000) / 1000,
+      stock_sold: Math.round((Number(movement.stock_sold) || 0) * 1000) / 1000,
+      other_deductions: Math.round((Number(movement.other_deductions) || 0) * 1000) / 1000,
+      returns_added: Math.round((Number(movement.returns_added) || 0) * 1000) / 1000,
+      closing_balance: Math.round((Number(movement.closing_balance) || 0) * 1000) / 1000,
+    };
+
+    this.db.prepare(`
+      INSERT INTO stock_movements (movement_id, timestamp, item_sn, movement_type, reference_id, data)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(movement_id) DO UPDATE SET
+        timestamp = excluded.timestamp,
+        data = excluded.data
+    `).run(
+      record.movement_id,
+      record.timestamp,
+      record.item_sn,
+      record.movement_type,
+      record.reference_id,
+      JSON.stringify(record)
+    );
+    return record;
+  }
+
+  /**
+   * Retrieves chronological per-transaction stock movement rows for a product (or all products)
+   * within an optional ISO date range (`startDate`..`endDate`).
+   */
+  public getStockMovements(filters?: {
+    itemSn?: string;
+    startDate?: string;
+    endDate?: string;
+  }): any[] {
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (filters?.itemSn) {
+      conditions.push('item_sn = ?');
+      params.push(filters.itemSn);
+    }
+    if (filters?.startDate) {
+      conditions.push('timestamp >= ?');
+      params.push(filters.startDate);
+    }
+    if (filters?.endDate) {
+      conditions.push('timestamp <= ?');
+      params.push(`${filters.endDate}\uffff`);
+    }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT data FROM stock_movements ${whereClause} ORDER BY rowid ASC`)
+      .all(...params) as Array<{ data: string }>;
+    return rows
+      .map((r) => {
+        try {
+          return JSON.parse(r.data);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
   }
 
   /**
@@ -3776,6 +3949,7 @@ export class PosDatabase {
         DELETE FROM sales;
         DELETE FROM refunds;
         DELETE FROM audit_logs;
+        DELETE FROM stock_movements;
         DELETE FROM cycle_counts;
         DELETE FROM stock_transfers;
         DELETE FROM parked_orders;
