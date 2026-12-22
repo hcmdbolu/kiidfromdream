@@ -713,6 +713,8 @@ export class PosDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp);
       CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_logs(category);
+      CREATE INDEX IF NOT EXISTS idx_audit_severity ON audit_logs(severity);
+      CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id);
 
       CREATE TABLE IF NOT EXISTS cycle_counts (
         count_id TEXT PRIMARY KEY,
@@ -1319,7 +1321,9 @@ export class PosDatabase {
 
     // Audit logs: read newest-first and normalize legacy role, severity (LOW/MEDIUM/HIGH), category, and hash fields
     if (tableName === 'audit_logs') {
-      const rows = this.db.prepare('SELECT data FROM audit_logs ORDER BY rowid DESC').all() as Array<{ data: string }>;
+      // Cap live snapshot hydration to the most recent 500 audit records so app startup and /api/db
+      // stay fast even with 100,000+ historical audit entries; full history is queried via /api/audit-logs.
+      const rows = this.db.prepare('SELECT data FROM audit_logs ORDER BY rowid DESC LIMIT 500').all() as Array<{ data: string }>;
       return rows.map(r => {
         try {
           const item = JSON.parse(r.data);
@@ -2853,6 +2857,33 @@ export class PosDatabase {
    * fields on read, and performs an optional in-memory case-insensitive keyword search across
    * `details`, `id`, `staff_name`, and `action`.
    */
+  /**
+   * Returns total count of audit_logs matching optional exact-match filters.
+   */
+  public getAuditLogsCount(options?: {
+    category?: string;
+    severity?: string;
+    staffId?: string;
+  }): number {
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (options?.category && options.category !== 'ALL') {
+      conditions.push('category = ?');
+      params.push(options.category);
+    }
+    if (options?.severity && options.severity !== 'ALL') {
+      conditions.push('severity = ?');
+      params.push(options.severity);
+    }
+    if (options?.staffId) {
+      conditions.push('user_id = ?');
+      params.push(options.staffId);
+    }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const row = this.db.prepare(`SELECT COUNT(*) as total FROM audit_logs ${whereClause}`).get(...params) as { total: number } | undefined;
+    return Number(row?.total) || 0;
+  }
+
   public getAuditLogs(options?: {
     limit?: number;
     offset?: number;

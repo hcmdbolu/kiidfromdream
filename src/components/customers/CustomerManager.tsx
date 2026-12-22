@@ -138,12 +138,49 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     }
   }, [customers, selectedCustomerForDrawer]);
 
-  // Count customer accounts where stored balance differs from Unified Financial Ledger receipts
+  // Pre-index sales, repayments, and refunds by customer_id in ONE O(N) pass (avoids O(Customers * Sales))
+  const salesByCustomerId = useMemo(() => {
+    const map = new Map<string, typeof sales>();
+    for (let i = 0; i < sales.length; i++) {
+      const s = sales[i];
+      if (!s.customer_id) continue;
+      const list = map.get(s.customer_id);
+      if (list) list.push(s); else map.set(s.customer_id, [s]);
+    }
+    return map;
+  }, [sales]);
+
+  const repaymentsByCustomerId = useMemo(() => {
+    const map = new Map<string, typeof customerDebtRepayments>();
+    for (let i = 0; i < customerDebtRepayments.length; i++) {
+      const r = customerDebtRepayments[i];
+      if (!r.customer_id) continue;
+      const list = map.get(r.customer_id);
+      if (list) list.push(r); else map.set(r.customer_id, [r]);
+    }
+    return map;
+  }, [customerDebtRepayments]);
+
+  const refundsByCustomerId = useMemo(() => {
+    const map = new Map<string, typeof refunds>();
+    for (let i = 0; i < refunds.length; i++) {
+      const r = refunds[i];
+      if (!r.customer_id) continue;
+      const list = map.get(r.customer_id);
+      if (list) list.push(r); else map.set(r.customer_id, [r]);
+    }
+    return map;
+  }, [refunds]);
+
+  // Count customer accounts where stored balance differs from Unified Financial Ledger receipts (O(N) via indexed maps)
   const flaggedDiscrepancyCount = useMemo(() => {
     if (!canAuditBalances) return 0;
     let count = 0;
     for (const c of customers) {
-      const ledger = buildCustomerUnifiedLedger(c, sales, customerDebtRepayments, refunds, {
+      const cSales = salesByCustomerId.get(c.customer_id) || [];
+      const cReps = repaymentsByCustomerId.get(c.customer_id) || [];
+      const cRefs = refundsByCustomerId.get(c.customer_id) || [];
+      const ledger = buildCustomerUnifiedLedger(c, cSales, cReps, cRefs, {
         creditOnly: false,
         staffNameMap,
       });
@@ -152,7 +189,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
       if (Math.abs(stored - computed) >= 1) count++;
     }
     return count;
-  }, [canAuditBalances, customers, sales, customerDebtRepayments, refunds, staffNameMap]);
+  }, [canAuditBalances, customers, salesByCustomerId, repaymentsByCustomerId, refundsByCustomerId, staffNameMap]);
 
   // Add Customer Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -489,7 +526,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
     debtorCustomers.forEach(c => {
       const bal = Number(c.balance) || 0;
-      const aging = getCustomerDebtAging(c, sales, customerDebtRepayments);
+      const aging = getCustomerDebtAging(c, salesByCustomerId.get(c.customer_id) || [], repaymentsByCustomerId.get(c.customer_id) || []);
       if (!aging || aging.category === 'Current') {
         buckets.current.count++;
         buckets.current.total += bal;
@@ -506,7 +543,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     });
 
     return buckets;
-  }, [debtorCustomers, sales, customerDebtRepayments]);
+  }, [debtorCustomers, salesByCustomerId, repaymentsByCustomerId]);
 
   // Filter customers with Search, CustomerType, and Debtor Aging criteria
   const filteredCustomers = useMemo(() => {
@@ -535,7 +572,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
         matchType = aging?.category === '61-90 Days';
       } else if (selectedType === 'Aging_90_Plus') {
         if (debtBal <= 0) return false;
-        const aging = getCustomerDebtAging(c, sales, customerDebtRepayments);
+        const aging = getCustomerDebtAging(
+          c,
+          salesByCustomerId.get(c.customer_id) || [],
+          repaymentsByCustomerId.get(c.customer_id) || []
+        );
         matchType = aging?.category === '90+ Days';
       } else if (selectedType !== 'All') {
         matchType = c.customer_type === selectedType;
@@ -543,42 +584,56 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
 
       return matchSearch && matchType;
     });
-  }, [customers, search, selectedType, sales, customerDebtRepayments]);
+  }, [customers, search, selectedType, salesByCustomerId, repaymentsByCustomerId]);
 
-  // Customer purchase history
+  // Customer purchase history (O(1) map lookup)
   const customerSales = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
-    return sales.filter(s => s.customer_id === selectedCustomerForDrawer.customer_id);
-  }, [sales, selectedCustomerForDrawer]);
+    return salesByCustomerId.get(selectedCustomerForDrawer.customer_id) || [];
+  }, [salesByCustomerId, selectedCustomerForDrawer]);
 
   // Customer credit sales
   const customerCreditSales = useMemo(() => {
     return customerSales.filter(s => s.payment_method === 'Credit / Pay Later');
   }, [customerSales]);
 
-  // Customer repayment history
+  // Customer repayment history (O(1) map lookup)
   const customerRepayments = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
-    return customerDebtRepayments.filter(r => r.customer_id === selectedCustomerForDrawer.customer_id);
-  }, [customerDebtRepayments, selectedCustomerForDrawer]);
+    return repaymentsByCustomerId.get(selectedCustomerForDrawer.customer_id) || [];
+  }, [repaymentsByCustomerId, selectedCustomerForDrawer]);
 
-  // Customer Unified Financial Ledger (all sales, deposits, repayments, returns & running balance)
+  // Customer Unified Financial Ledger (O(customer rows) instead of scanning all store transactions)
   const fullCustomerUnifiedLedger = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
-    return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, {
-      creditOnly: false,
-      staffNameMap,
-    });
-  }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
+    const cid = selectedCustomerForDrawer.customer_id;
+    return buildCustomerUnifiedLedger(
+      selectedCustomerForDrawer,
+      salesByCustomerId.get(cid) || [],
+      repaymentsByCustomerId.get(cid) || [],
+      refundsByCustomerId.get(cid) || [],
+      {
+        creditOnly: false,
+        staffNameMap,
+      }
+    );
+  }, [selectedCustomerForDrawer, salesByCustomerId, repaymentsByCustomerId, refundsByCustomerId, staffNameMap]);
 
-  // Credit-only view of the customer's Unified Financial Ledger (credit invoices, repayments, credit returns)
+  // Credit-only view of the customer's Unified Financial Ledger (O(customer rows))
   const creditOnlyCustomerUnifiedLedger = useMemo(() => {
     if (!selectedCustomerForDrawer) return [];
-    return buildCustomerUnifiedLedger(selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, {
-      creditOnly: true,
-      staffNameMap,
-    });
-  }, [selectedCustomerForDrawer, sales, customerDebtRepayments, refunds, staffNameMap]);
+    const cid = selectedCustomerForDrawer.customer_id;
+    return buildCustomerUnifiedLedger(
+      selectedCustomerForDrawer,
+      salesByCustomerId.get(cid) || [],
+      repaymentsByCustomerId.get(cid) || [],
+      refundsByCustomerId.get(cid) || [],
+      {
+        creditOnly: true,
+        staffNameMap,
+      }
+    );
+  }, [selectedCustomerForDrawer, salesByCustomerId, repaymentsByCustomerId, refundsByCustomerId, staffNameMap]);
 
   // Active ledger entries switched between full activity and credit/debt-only scope
   const customerUnifiedLedger = useMemo(() => {

@@ -109,6 +109,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
   // Active reporting period filter state (defaults to Today; custom range defaults to month-to-date)
   const [dateRange, setDateRange] = useState<ReportDateRange>('today');
+  const deferredDateRange = useDeferredValue(dateRange);
   const [selectedQuarter, setSelectedQuarter] = useState<number>(() => Math.floor(new Date().getMonth() / 3) + 1);
   const [selectedQuarterYear, setSelectedQuarterYear] = useState<number>(() => new Date().getFullYear());
   const [customStartDate, setCustomStartDate] = useState<string>(() => {
@@ -198,42 +199,43 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
   // Precompute active date-range boundaries ONCE per filter change (eliminates 45,000+ `new Date()` calls)
   const activeDateBounds = useMemo(() => {
-    if (dateRange === 'all') return { startKey: null as string | null, endKey: null as string | null };
+    const activeRange = deferredDateRange;
+    if (activeRange === 'all') return { startKey: null as string | null, endKey: null as string | null };
     const todayDate = new Date();
     const todayKey = getLocalDateString(todayDate);
-    if (dateRange === 'today') return { startKey: todayKey, endKey: todayKey };
-    if (dateRange === 'yesterday') {
+    if (activeRange === 'today') return { startKey: todayKey, endKey: todayKey };
+    if (activeRange === 'yesterday') {
       const yDate = new Date(todayDate);
       yDate.setDate(yDate.getDate() - 1);
       const yKey = getLocalDateString(yDate);
       return { startKey: yKey, endKey: yKey };
     }
-    if (dateRange === 'week') {
+    if (activeRange === 'week') {
       const wDate = new Date(todayDate);
       wDate.setDate(wDate.getDate() - 6);
       return { startKey: getLocalDateString(wDate), endKey: todayKey };
     }
-    if (dateRange === 'month') {
+    if (activeRange === 'month') {
       const prefix = todayKey.slice(0, 7);
       return { startKey: `${prefix}-01`, endKey: `${prefix}-31` };
     }
-    if (dateRange === 'quarter') {
+    if (activeRange === 'quarter') {
       const qStartMonth = (selectedQuarter - 1) * 3;
       const qStart = new Date(selectedQuarterYear, qStartMonth, 1);
       const qEnd = new Date(selectedQuarterYear, qStartMonth + 3, 0);
       return { startKey: getLocalDateString(qStart), endKey: getLocalDateString(qEnd) };
     }
-    if (dateRange === 'custom') {
+    if (activeRange === 'custom') {
       return { startKey: customStartDate || null, endKey: customEndDate || null };
     }
     return { startKey: null, endKey: null };
-  }, [dateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
+  }, [deferredDateRange, selectedQuarter, selectedQuarterYear, customStartDate, customEndDate]);
 
   /**
    * Fast O(1) date-range check using precomputed `activeDateBounds` (zero Date allocations per row).
    */
   const matchesDateRange = (dateStr?: string | null) => {
-    if (dateRange === 'all') return true;
+    if (deferredDateRange === 'all') return true;
     if (!dateStr) return false;
     const dateKey = extractDateKey(dateStr);
     if (!dateKey) return false;
@@ -272,7 +274,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
 
   // Period-scoped sales filtered by the precomputed date bounds (already sorted newest-first in O(N) with zero Date parsing!)
   const relevantSales = useMemo(() => {
-    if (dateRange === 'all') return indexedSales.map(i => i.sale);
+    if (deferredDateRange === 'all') return indexedSales.map(i => i.sale);
     const { startKey, endKey } = activeDateBounds;
     const out: typeof sales = [];
     for (let i = 0; i < indexedSales.length; i++) {
@@ -743,7 +745,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         .filter(s => s.payment_method === 'Credit / Pay Later' || Number((s as any).credit_amount || 0) > 0)
         .map(s => s.transaction_id)
     );
-    const saleByTxId = new Map(sales.map(s => [s.transaction_id, s]));
+    const saleByTxId = saleByTxIdMap;
 
     relevantRefunds.forEach(r => {
       const amt = Number(r.refund_amount) || 0;
@@ -850,7 +852,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       totalGross,
       totalRefunds,
     };
-  }, [relevantSales, relevantRefunds, relevantDebtRepayments, sales]);
+  }, [relevantSales, relevantRefunds, relevantDebtRepayments, saleByTxIdMap]);
 
   // Executive Credit & Debt Receivables Summary:
   // Contrasts the all-time cumulative live customer debt balance against period-scoped
@@ -918,8 +920,32 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   // Aggregates gross Cash, Bank Transfer, and POS collections per employee (including split tenders,
   // credit down payments, and collected debt repayments) and deducts refunds attributed to their sales
   const cashierPaymentBreakdown = useMemo(() => {
+    // Pre-group sales, debt repayments, and refunds by staff_id in ONE O(N) pass
+    const salesByStaff = new Map<string, SaleTransaction[]>();
+    for (let i = 0; i < relevantSales.length; i++) {
+      const s = relevantSales[i];
+      const list = salesByStaff.get(s.staff_id);
+      if (list) list.push(s); else salesByStaff.set(s.staff_id, [s]);
+    }
+    const repaymentsByStaff = new Map<string, typeof relevantDebtRepayments>();
+    for (let i = 0; i < relevantDebtRepayments.length; i++) {
+      const r = relevantDebtRepayments[i];
+      const list = repaymentsByStaff.get(r.staff_id);
+      if (list) list.push(r); else repaymentsByStaff.set(r.staff_id, [r]);
+    }
+    const refundsByStaff = new Map<string, typeof relevantRefunds>();
+    for (let i = 0; i < relevantRefunds.length; i++) {
+      const r = relevantRefunds[i];
+      const orig = saleByTxIdMap.get(r.original_transaction_id);
+      const targetStaffId = r.cashier_staff_id || orig?.staff_id || r.staff_id;
+      if (targetStaffId) {
+        const list = refundsByStaff.get(targetStaffId);
+        if (list) list.push(r); else refundsByStaff.set(targetStaffId, [r]);
+      }
+    }
+
     return employees.map(emp => {
-      const empSales = relevantSales.filter(s => s.staff_id === emp.staff_id);
+      const empSales = salesByStaff.get(emp.staff_id) || [];
       let grossCash = 0;
       let cashCount = 0;
       let grossTransfer = 0;
@@ -928,88 +954,51 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       let posCount = 0;
       let grossTotalRev = 0;
 
-      // Tally gross sales collections per payment channel for this cashier
-      empSales.forEach(s => {
+      for (let i = 0; i < empSales.length; i++) {
+        const s = empSales[i];
         if (s.payment_splits && s.payment_splits.length > 0) {
           grossTotalRev += s.final_amount;
           s.payment_splits.forEach(split => {
-            if (split.method === 'Cash') {
-              grossCash += split.amount;
-              cashCount++;
-            } else if (split.method === 'Bank Transfer') {
-              grossTransfer += split.amount;
-              transferCount++;
-            } else if (split.method === 'POS' || split.method === 'Debit/Credit Card') {
-              grossPos += split.amount;
-              posCount++;
-            }
+            if (split.method === 'Cash') { grossCash += split.amount; cashCount++; }
+            else if (split.method === 'Bank Transfer') { grossTransfer += split.amount; transferCount++; }
+            else if (split.method === 'POS' || split.method === 'Debit/Credit Card') { grossPos += split.amount; posCount++; }
           });
         } else if (s.payment_method === 'Credit / Pay Later') {
           const dep = Number(s.deposit_amount) || 0;
           grossTotalRev += dep;
           if (dep > 0) {
-            if (s.deposit_payment_method === 'Cash') {
-              grossCash += dep;
-              cashCount++;
-            } else if (s.deposit_payment_method === 'Bank Transfer') {
-              grossTransfer += dep;
-              transferCount++;
-            } else if (s.deposit_payment_method === 'POS' || s.deposit_payment_method === 'Debit/Credit Card') {
-              grossPos += dep;
-              posCount++;
-            } else {
-              grossCash += dep;
-              cashCount++;
-            }
+            if (s.deposit_payment_method === 'Cash') { grossCash += dep; cashCount++; }
+            else if (s.deposit_payment_method === 'Bank Transfer') { grossTransfer += dep; transferCount++; }
+            else if (s.deposit_payment_method === 'POS' || s.deposit_payment_method === 'Debit/Credit Card') { grossPos += dep; posCount++; }
+            else { grossCash += dep; cashCount++; }
           }
         } else {
           grossTotalRev += s.final_amount;
-          if (s.payment_method === 'Cash') {
-            grossCash += s.final_amount;
-            cashCount++;
-          } else if (s.payment_method === 'Bank Transfer') {
-            grossTransfer += s.final_amount;
-            transferCount++;
-          } else if (s.payment_method === 'POS' || s.payment_method === 'Debit/Credit Card') {
-            grossPos += s.final_amount;
-            posCount++;
-          }
+          if (s.payment_method === 'Cash') { grossCash += s.final_amount; cashCount++; }
+          else if (s.payment_method === 'Bank Transfer') { grossTransfer += s.final_amount; transferCount++; }
+          else if (s.payment_method === 'POS' || s.payment_method === 'Debit/Credit Card') { grossPos += s.final_amount; posCount++; }
         }
-      });
+      }
 
-      // Include debt repayments collected by this cashier
-      const empRepayments = relevantDebtRepayments.filter(r => r.staff_id === emp.staff_id);
-      empRepayments.forEach(rep => {
+      const empRepayments = repaymentsByStaff.get(emp.staff_id) || [];
+      for (let i = 0; i < empRepayments.length; i++) {
+        const rep = empRepayments[i];
         const amt = Number(rep.amount_paid) || 0;
         grossTotalRev += amt;
-        if (rep.payment_method === 'Cash') {
-          grossCash += amt;
-          cashCount++;
-        } else if (rep.payment_method === 'Bank Transfer') {
-          grossTransfer += amt;
-          transferCount++;
-        } else if (rep.payment_method === 'POS') {
-          grossPos += amt;
-          posCount++;
-        } else {
-          grossCash += amt;
-          cashCount++;
-        }
-      });
+        if (rep.payment_method === 'Cash') { grossCash += amt; cashCount++; }
+        else if (rep.payment_method === 'Bank Transfer') { grossTransfer += amt; transferCount++; }
+        else if (rep.payment_method === 'POS') { grossPos += amt; posCount++; }
+        else { grossCash += amt; cashCount++; }
+      }
 
-      // Find refunds associated with sales of this employee
-      const empRefunds = relevantRefunds.filter(r => {
-        const orig = sales.find(s => s.transaction_id === r.original_transaction_id);
-        return r.cashier_staff_id === emp.staff_id || (orig ? orig.staff_id === emp.staff_id : r.staff_id === emp.staff_id);
-      });
-
+      const empRefunds = refundsByStaff.get(emp.staff_id) || [];
       let empCashRefund = 0;
       let empTransferRefund = 0;
       let empPosRefund = 0;
       let empTotalRefund = 0;
 
-      // Prorate or attribute each refund to the cashier's corresponding tender channel
-      empRefunds.forEach(r => {
+      for (let i = 0; i < empRefunds.length; i++) {
+        const r = empRefunds[i];
         const amt = Number(r.refund_amount) || 0;
         const origSale = saleByTxIdMap.get(r.original_transaction_id);
         if (r.payment_method === 'Credit / Pay Later' || origSale?.payment_method === 'Credit / Pay Later') {
@@ -1018,37 +1007,26 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           if (depositRefund > 0) {
             empTotalRefund += depositRefund;
             const depMethod = origSale?.deposit_payment_method || 'Cash';
-            if (depMethod === 'Bank Transfer') {
-              empTransferRefund += depositRefund;
-            } else if (depMethod === 'POS' || depMethod === 'Debit/Credit Card') {
-              empPosRefund += depositRefund;
-            } else {
-              empCashRefund += depositRefund;
-            }
+            if (depMethod === 'Bank Transfer') empTransferRefund += depositRefund;
+            else if (depMethod === 'POS' || depMethod === 'Debit/Credit Card') empPosRefund += depositRefund;
+            else empCashRefund += depositRefund;
           }
         } else if ((r.payment_method === 'Split Payment' || origSale?.payment_method === 'Split Payment') && origSale?.payment_splits && origSale.payment_splits.length > 0 && origSale.final_amount > 0) {
           empTotalRefund += amt;
           origSale.payment_splits.forEach(split => {
             const splitRef = Math.round((split.amount / origSale.final_amount) * amt);
-            if (split.method === 'Cash') {
-              empCashRefund += splitRef;
-            } else if (split.method === 'Bank Transfer') {
-              empTransferRefund += splitRef;
-            } else if (split.method === 'POS' || split.method === 'Debit/Credit Card') {
-              empPosRefund += splitRef;
-            }
+            if (split.method === 'Cash') empCashRefund += splitRef;
+            else if (split.method === 'Bank Transfer') empTransferRefund += splitRef;
+            else if (split.method === 'POS' || split.method === 'Debit/Credit Card') empPosRefund += splitRef;
           });
         } else if (r.payment_method === 'Cash') {
-          empTotalRefund += amt;
-          empCashRefund += amt;
+          empTotalRefund += amt; empCashRefund += amt;
         } else if (r.payment_method === 'Bank Transfer') {
-          empTotalRefund += amt;
-          empTransferRefund += amt;
+          empTotalRefund += amt; empTransferRefund += amt;
         } else if (r.payment_method === 'POS' || r.payment_method === 'Debit/Credit Card') {
-          empTotalRefund += amt;
-          empPosRefund += amt;
+          empTotalRefund += amt; empPosRefund += amt;
         }
-      });
+      }
 
       const netCash = Math.max(0, grossCash - empCashRefund);
       const netTransfer = Math.max(0, grossTransfer - empTransferRefund);
@@ -1067,7 +1045,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         pos: { amount: netPos, gross: grossPos, refunds: empPosRefund, count: posCount },
       };
     }).sort((a, b) => b.totalRev - a.totalRev);
-  }, [employees, relevantSales, relevantRefunds, relevantDebtRepayments, sales]);
+  }, [employees, relevantSales, relevantRefunds, relevantDebtRepayments, saleByTxIdMap]);
 
   // POS Terminal & Commercial Bank Account Audit Matrix:
   // Attributes single-tender sales, credit deposits, split legs, and debt repayments to each

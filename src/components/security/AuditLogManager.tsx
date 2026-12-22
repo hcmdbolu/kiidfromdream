@@ -7,7 +7,7 @@
  * verification, exports filtered CSV compliance reports, and opens raw tamper-hash
  * audit certificates for individual events.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { AuditLogEntry, UserRole, AuditCategory, AuditSeverity } from '../../types';
 import { ROLE_BADGES } from '../../utils/rbac';
@@ -115,103 +115,164 @@ export const AuditLogManager: React.FC = () => {
   // Access immutable audit trail and hash-chain verification helper from POS context
   const { auditLogs, verifyAuditTrailIntegrity, activeStaff } = usePos();
 
-  // Search query, primary/secondary risk filters, and attribute dropdown filter states
+  // Search query (deferred for lag-free typing), risk filters, pagination, and SQLite archive state
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [eventLevel, setEventLevel] = useState<EventLevelFilter>('ALL');
   const [criticalSubFilter, setCriticalSubFilter] = useState<CriticalSubFilter>('ALL_CRITICAL');
   const [selectedRole, setSelectedRole] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedSeverity, setSelectedSeverity] = useState<string>('ALL');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 50;
+
+  // On-demand SQLite historical archive loader (beyond the fast 500-row live buffer)
+  const [archivedLogs, setArchivedLogs] = useState<AuditLogEntry[]>([]);
+  const [totalServerAuditCount, setTotalServerAuditCount] = useState<number | null>(null);
+  const [isLoadingArchive, setIsLoadingArchive] = useState<boolean>(false);
+
+  // Fetch total SQLite audit count once in the background so operators know if older history exists
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/audit-logs?limit=1&offset=0')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (!cancelled && d && typeof d.total === "number") {
+          setTotalServerAuditCount(d.total);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [auditLogs.length]);
+
+  // Merge live buffer with any loaded SQLite archive rows, deduplicated by id
+  const combinedLogs = useMemo(() => {
+    const base = Array.isArray(auditLogs) ? auditLogs : [];
+    if (archivedLogs.length === 0) return base;
+    const seen = new Set<string>();
+    const merged: AuditLogEntry[] = [];
+    for (const l of base) {
+      if (l && !seen.has(l.id)) { seen.add(l.id); merged.push(l); }
+    }
+    for (const l of archivedLogs) {
+      if (l && !seen.has(l.id)) { seen.add(l.id); merged.push(l); }
+    }
+    return merged;
+  }, [auditLogs, archivedLogs]);
+
+  const handleLoadOlderHistory = async () => {
+    if (isLoadingArchive) return;
+    setIsLoadingArchive(true);
+    try {
+      const nextOffset = combinedLogs.length;
+      const res = await fetch(`/api/audit-logs?limit=500&offset=${nextOffset}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.logs) && data.logs.length > 0) {
+          setArchivedLogs(prev => [...prev, ...data.logs]);
+        }
+        if (typeof data.total === "number") {
+          setTotalServerAuditCount(data.total);
+        }
+      }
+    } finally {
+      setIsLoadingArchive(false);
+    }
+  };
 
   // Certificate inspection modal entry and hash-chain verification feedback state
   const [inspectedEntry, setInspectedEntry] = useState<AuditLogEntry | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationResult, setVerificationResult] = useState<{ verified: boolean; message: string } | null>(null);
 
-  // High-level anomaly metrics displayed in the top manager summary cards
+  // High-level anomaly metrics computed in ONE single O(N) pass
   const patternMetrics = useMemo(() => {
-    const safeLogs = Array.isArray(auditLogs) ? auditLogs.filter(Boolean) : [];
-    const total = safeLogs.length;
-    const criticalLogs = safeLogs.filter(isCriticalEvent);
-    const informationalLogs = safeLogs.filter(l => !isCriticalEvent(l));
+    let total = 0;
+    let criticalCount = 0;
+    let informationalCount = 0;
+    let voidCount = 0;
+    let totalAbortedVoidAmount = 0;
+    let inventoryAnomalyCount = 0;
+    let securityFlagCount = 0;
 
-    // Void patterns
-    const voidLogs = auditLogs.filter(l => l.action === 'ORDER_VOIDED' || l.action === 'REFUND_PROCESSED' || l.action === 'PO_CANCELLED');
-    const totalAbortedVoidAmount = voidLogs.reduce((acc, l) => acc + (l.metadata?.amount || 0), 0);
+    for (let i = 0; i < combinedLogs.length; i++) {
+      const l = combinedLogs[i];
+      if (!l) continue;
+      total++;
+      if (isCriticalEvent(l)) criticalCount++;
+      else informationalCount++;
 
-    // Inventory anomalies (variance adjustments, manual counts, catalog deletions)
-    const inventoryAnomalyLogs = auditLogs.filter(l => 
-      l.action === 'CYCLE_COUNT_ADJUSTED' || 
-      l.action === 'PRODUCT_DELETED' || 
-      (l.category === 'CycleCount' && l.metadata?.variance !== 0)
-    );
-
-    // Security flags & permission denials
-    const securityFlags = auditLogs.filter(l => 
-      l.action === 'LOGIN_FAILED' || 
-      l.action === 'PERMISSION_DENIED' || 
-      l.action === 'MANAGER_OVERRIDE' || 
-      l.severity === 'ALERT'
-    );
+      const act = l.action;
+      if (act === 'ORDER_VOIDED' || act === 'REFUND_PROCESSED' || act === 'PO_CANCELLED') {
+        voidCount++;
+        totalAbortedVoidAmount += Number(l.metadata?.amount) || 0;
+      }
+      if (act === 'CYCLE_COUNT_ADJUSTED' || act === 'PRODUCT_DELETED' || (l.category === 'CycleCount' && l.metadata?.variance !== 0)) {
+        inventoryAnomalyCount++;
+      }
+      if (act === 'LOGIN_FAILED' || act === 'PERMISSION_DENIED' || act === 'MANAGER_OVERRIDE' || l.severity === 'ALERT') {
+        securityFlagCount++;
+      }
+    }
 
     return {
       total,
-      criticalCount: criticalLogs.length,
-      informationalCount: informationalLogs.length,
-      voidCount: voidLogs.length,
+      criticalCount,
+      informationalCount,
+      voidCount,
       totalAbortedVoidAmount,
-      inventoryAnomalyCount: inventoryAnomalyLogs.length,
-      securityFlagCount: securityFlags.length,
+      inventoryAnomalyCount,
+      securityFlagCount,
     };
-  }, [auditLogs]);
+  }, [combinedLogs]);
 
   // Apply text search, event-level classification, critical sub-filter, role, category, and severity filters
   const filteredLogs = useMemo(() => {
-    const safeLogs = Array.isArray(auditLogs) ? auditLogs.filter(Boolean) : [];
-    return safeLogs.filter(log => {
-      if (!log) return false;
-      // 1. Text Search
-      const search = searchTerm.toLowerCase();
-      const matchesSearch = 
-        (log.details || '').toLowerCase().includes(search) ||
-        (log.id || '').toLowerCase().includes(search) ||
-        (log.staff_name || '').toLowerCase().includes(search) ||
-        (log.staff_id || '').toLowerCase().includes(search) ||
-        (log.action || '').toLowerCase().includes(search);
-
-      if (!matchesSearch) return false;
-
-      // 2. Event Level Filter: Critical vs Informational
-      const isCrit = isCriticalEvent(log);
-      if (eventLevel === 'CRITICAL' && !isCrit) return false;
-      if (eventLevel === 'INFORMATIONAL' && isCrit) return false;
-
-      // 3. Critical Sub-Filter (when Critical is chosen)
-      if (eventLevel === 'CRITICAL') {
-        const anomaly = getAnomalyType(log);
-        if (criticalSubFilter === 'VOIDS_RETURNS' && anomaly.type !== 'VOID') {
-          return false;
-        }
-        if (criticalSubFilter === 'INVENTORY_ANOMALIES' && anomaly.type !== 'INVENTORY') {
-          return false;
-        }
-        if (criticalSubFilter === 'SECURITY_OVERRIDES' && anomaly.type !== 'SECURITY') {
-          return false;
+    const search = deferredSearchTerm.trim().toLowerCase();
+    const hasSearch = search.length > 0;
+    const out: AuditLogEntry[] = [];
+    for (let i = 0; i < combinedLogs.length; i++) {
+      const log = combinedLogs[i];
+      if (!log) continue;
+      if (selectedRole !== 'ALL' && log.role !== selectedRole) continue;
+      if (selectedCategory !== 'ALL' && log.category !== selectedCategory) continue;
+      if (selectedSeverity !== 'ALL' && log.severity !== selectedSeverity) continue;
+      if (eventLevel !== "ALL") {
+        const isCrit = isCriticalEvent(log);
+        if (eventLevel === 'CRITICAL' && !isCrit) continue;
+        if (eventLevel === 'INFORMATIONAL' && isCrit) continue;
+        if (eventLevel === 'CRITICAL' && criticalSubFilter !== 'ALL_CRITICAL') {
+          const anomaly = getAnomalyType(log);
+          if (criticalSubFilter === 'VOIDS_RETURNS' && anomaly.type !== 'VOID') continue;
+          if (criticalSubFilter === 'INVENTORY_ANOMALIES' && anomaly.type !== 'INVENTORY') continue;
+          if (criticalSubFilter === 'SECURITY_OVERRIDES' && anomaly.type !== 'SECURITY') continue;
         }
       }
+      if (hasSearch) {
+        const hit =
+          (log.details || '').toLowerCase().includes(search) ||
+          (log.id || '').toLowerCase().includes(search) ||
+          (log.staff_name || '').toLowerCase().includes(search) ||
+          (log.staff_id || '').toLowerCase().includes(search) ||
+          (log.action || '').toLowerCase().includes(search);
+        if (!hit) continue;
+      }
+      out.push(log);
+    }
+    return out;
+  }, [combinedLogs, deferredSearchTerm, eventLevel, criticalSubFilter, selectedRole, selectedCategory, selectedSeverity]);
 
-      // 4. Role Filter
-      if (selectedRole !== 'ALL' && log.role !== selectedRole) return false;
+  // Reset to page 1 whenever filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearchTerm, eventLevel, criticalSubFilter, selectedRole, selectedCategory, selectedSeverity]);
 
-      // 5. Category Filter
-      if (selectedCategory !== 'ALL' && log.category !== selectedCategory) return false;
-
-      // 6. Severity Filter
-      if (selectedSeverity !== 'ALL' && log.severity !== selectedSeverity) return false;
-
-      return true;
-    });
-  }, [auditLogs, searchTerm, eventLevel, criticalSubFilter, selectedRole, selectedCategory, selectedSeverity]);
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedLogs = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredLogs.slice(start, start + PAGE_SIZE);
+  }, [filteredLogs, safePage]);
 
   // Run cryptographic hash-chain validation across all audit records and surface the verification banner
   const handleVerifyLedger = () => {
@@ -791,7 +852,7 @@ export const AuditLogManager: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredLogs.map(log => {
+                paginatedLogs.map(log => {
                   const roleKey = (log.role || 'Cashier') as UserRole;
                   const roleBadge = ROLE_BADGES[roleKey] || ROLE_BADGES.Cashier;
                   const isCrit = isCriticalEvent(log);
@@ -874,12 +935,56 @@ export const AuditLogManager: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {/* Pagination & SQLite Archive Footer */}
+        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-slate-600">
+            Showing <strong>{filteredLogs.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}</strong>–<strong>{Math.min(safePage * PAGE_SIZE, filteredLogs.length)}</strong> of <strong>{filteredLogs.length.toLocaleString()}</strong> loaded log(s)
+            {totalServerAuditCount !== null && totalServerAuditCount > combinedLogs.length && (
+              <span className="ml-2 text-slate-400">({totalServerAuditCount.toLocaleString()} total in SQLite)</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {totalServerAuditCount !== null && totalServerAuditCount > combinedLogs.length && (
+              <button
+                type="button"
+                onClick={handleLoadOlderHistory}
+                disabled={isLoadingArchive}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {isLoadingArchive ? "Loading..." : "Load Older 500 from SQLite"}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+            >
+              Previous
+            </button>
+            <span className="font-mono text-slate-700 px-1">Page {safePage} / {totalPages}</span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* DETAILED RECORD INSPECTION MODAL */}
       {inspectedEntry && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-fadeIn">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInspectedEntry(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-fadeIn"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Header */}
             <div className="bg-slate-900 text-white p-5 flex items-center justify-between">
               <div className="flex items-center space-x-3">
@@ -899,7 +1004,7 @@ export const AuditLogManager: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
+            <div className="p-5 space-y-4 flex-1 overflow-y-auto text-xs">
               
               {/* Event Classification Banner */}
               <div className={`p-3 rounded-xl border flex items-center justify-between ${
@@ -971,13 +1076,29 @@ export const AuditLogManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* Structured Metadata */}
+              {/* Structured Metadata — Clean Human-Readable Key-Value View */}
               {inspectedEntry.metadata && Object.keys(inspectedEntry.metadata).length > 0 && (
                 <div>
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Structured Metadata</span>
-                  <pre className="p-3 bg-slate-50 border border-slate-200 rounded-xl font-mono text-[11px] text-slate-700 overflow-x-auto">
-                    {JSON.stringify(inspectedEntry.metadata, null, 2)}
-                  </pre>
+                  <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1.5">Transaction &amp; Event Details</span>
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200/70 overflow-hidden">
+                    {Object.entries(inspectedEntry.metadata).map(([key, val]) => {
+                      const label = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+                      const isMoney = /amount|total|balance|cost|price|paid|refund|discount/i.test(key) && typeof val === 'number';
+                      const displayVal = val === null || val === undefined || val === ''
+                        ? '—'
+                        : isMoney
+                        ? `${getCurrencySymbol()}${Number(val).toLocaleString()}`
+                        : typeof val === 'object'
+                        ? JSON.stringify(val)
+                        : String(val);
+                      return (
+                        <div key={key} className="px-3.5 py-2 flex items-center justify-between gap-4 text-xs">
+                          <span className="text-slate-500 font-semibold shrink-0">{label}</span>
+                          <span className="font-mono font-bold text-slate-900 text-right break-all">{displayVal}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

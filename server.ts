@@ -718,16 +718,23 @@ app.post('/api/hardware/scan', requireAuth, (req: Request, res: Response) => {
 // Queries persisted audit logs from SQLite with optional pagination, category, severity, staff, and search filters
 app.get('/api/audit-logs', (req: Request, res: Response) => {
   try {
-    const { limit = '300', offset = '0', category, severity, staff_id, search } = req.query;
+    const { limit = '200', offset = '0', category, severity, staff_id, search } = req.query;
+    const parsedLimit = Math.max(1, Math.min(1000, parseInt(limit as string, 10) || 200));
+    const parsedOffset = Math.max(0, parseInt(offset as string, 10) || 0);
     const logs = sqliteDb.getAuditLogs({
-      limit: parseInt(limit as string, 10),
-      offset: parseInt(offset as string, 10),
+      limit: parsedLimit,
+      offset: parsedOffset,
       category: category as string,
       severity: severity as string,
       staffId: staff_id as string,
       search: search as string,
     });
-    res.json({ success: true, count: logs.length, logs });
+    const total = sqliteDb.getAuditLogsCount({
+      category: category as string,
+      severity: severity as string,
+      staffId: staff_id as string,
+    });
+    res.json({ success: true, total, count: logs.length, limit: parsedLimit, offset: parsedOffset, logs });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

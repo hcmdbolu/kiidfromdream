@@ -112,15 +112,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             overflow: visible !important;
             color: #000000 !important;
             font-family: 'Consolas', 'Courier New', ui-monospace, monospace !important;
-            line-height: 1.2 !important;
+            line-height: 1.12 !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
           .receipt-copy-break {
             page-break-before: always !important;
             break-before: page !important;
-            margin-top: 6px !important;
-            padding-top: 6px !important;
+            margin-top: 4px !important;
+            padding-top: 4px !important;
             border-top: 1px dashed #000000 !important;
           }
         }
@@ -192,13 +192,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             id="printable-receipt" 
             className={`bg-white font-mono text-slate-900 border border-slate-200 shadow-sm mx-auto transition-all ${
               is58mm 
-                ? 'w-[212px] px-2 py-2 text-[9.5px] leading-tight space-y-1.5 receipt-58mm' 
-                : 'w-[248px] px-2.5 py-2 text-[10px] leading-tight space-y-1.5 receipt-80mm'
+                ? 'w-[212px] px-2 py-1.5 text-[9.5px] leading-tight space-y-1 receipt-58mm' 
+                : 'w-[248px] px-2.5 py-1.5 text-[10px] leading-tight space-y-1 receipt-80mm'
             }`}
           >
             
             {(copyMode === 'BOTH' ? (['CUSTOMER COPY', 'MERCHANT COPY'] as const) : copyMode === 'CUSTOMER' ? (['CUSTOMER COPY'] as const) : (['MERCHANT COPY'] as const)).map((copyLabel, copyIndex) => (
-              <div key={copyLabel} className={copyIndex > 0 ? 'receipt-copy-break mt-3 pt-2 border-t border-dashed border-slate-500 space-y-1.5' : 'space-y-1.5'}>
+              <div key={copyLabel} className={copyIndex > 0 ? 'receipt-copy-break mt-2 pt-1.5 border-t border-dashed border-slate-500 space-y-1' : 'space-y-1'}>
                 {/* Official Receipt Copy Heading Banner */}
                 <div className="text-center pb-0.5">
                   <span className="inline-block px-2 py-0.5 rounded bg-slate-900 text-white font-black text-[8.5px] tracking-widest uppercase">
@@ -206,33 +206,32 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                   </span>
                 </div>
 
-            {/* Business Header & Logo */}
-            <div className="text-center border-b border-dashed border-slate-400 pb-1.5 space-y-0.5">
+            {/* Business Header & Logo (Paper-Saving Compact Layout) */}
+            <div className="text-center border-b border-dashed border-slate-400 pb-1 space-y-0.5">
               {receiptSettings.show_logo && receiptSettings.logo_base64 && (
-                <div className="flex justify-center mb-1">
+                <div className="flex justify-center mb-0.5">
                   <img
                     src={receiptSettings.logo_base64}
                     alt={receiptSettings.business_name}
-                    className="max-h-8 max-w-[115px] object-contain filter grayscale contrast-125"
+                    className="max-h-6 max-w-[100px] object-contain filter grayscale contrast-125"
                   />
                 </div>
               )}
-              <h2 className="text-[11px] font-black tracking-wide text-slate-950 uppercase leading-tight">
+              <h2 className="text-[10.5px] font-black tracking-wide text-slate-950 uppercase leading-none">
                 {receiptSettings.business_name || 'SMARTSALES LTD'}
               </h2>
-              {receiptSettings.tagline && (
-                <p className="text-[8.5px] text-slate-800 uppercase font-semibold leading-tight">
-                  {receiptSettings.tagline}
+              {(receiptSettings.address_line1 || receiptSettings.address_line2) && (
+                <p className="text-[8px] text-slate-800 leading-tight">
+                  {[receiptSettings.address_line1, receiptSettings.address_line2].filter(Boolean).join(', ')}
                 </p>
               )}
-              <div className="text-[8px] text-slate-700 leading-tight space-y-0.2 pt-0.5">
-                {receiptSettings.address_line1 && <p>{receiptSettings.address_line1}</p>}
-                {receiptSettings.address_line2 && <p>{receiptSettings.address_line2}</p>}
-                {receiptSettings.phone_numbers && <p className="font-semibold text-slate-600">Tel: {receiptSettings.phone_numbers}</p>}
-                {receiptSettings.show_tax_details && receiptSettings.tax_or_cac_number && (
-                  <p className="text-slate-400 font-mono tracking-wider pt-0.5">{receiptSettings.tax_or_cac_number}</p>
-                )}
-              </div>
+              {(receiptSettings.phone_numbers || (receiptSettings.show_tax_details && receiptSettings.tax_or_cac_number)) && (
+                <p className="text-[8px] text-slate-800 font-semibold leading-tight">
+                  {receiptSettings.phone_numbers ? `Tel: ${receiptSettings.phone_numbers}` : ""}
+                  {receiptSettings.phone_numbers && receiptSettings.show_tax_details && receiptSettings.tax_or_cac_number ? " • " : ""}
+                  {receiptSettings.show_tax_details && receiptSettings.tax_or_cac_number ? receiptSettings.tax_or_cac_number : ""}
+                </p>
+              )}
             </div>
 
             {/* Meta Info (High contrast & tight vertical spacing) */}
@@ -251,18 +250,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                   <span className="text-slate-800">{cashier ? `${cashier.staff_name} (${cashier.staff_id})` : transaction.staff_id}</span>
                 </div>
               )}
-              <div className="flex justify-between">
-                <span className="text-slate-500">Customer:</span>
-                <span className="font-bold text-slate-900">
-                  {customer ? `${customer.full_name}` : 'Walk-in Customer'}
+              <div className="flex justify-between gap-1">
+                <span className="text-slate-700 shrink-0">Customer:</span>
+                <span className="font-bold text-slate-950 truncate text-right">
+                  {customer ? `${customer.full_name} (${customer.customer_id})` : 'Walk-in'}
                 </span>
               </div>
-              {customer && (
-                <div className="flex justify-between text-[8.5px] text-slate-500">
-                  <span>Cust ID:</span>
-                  <span className="font-mono">{customer.customer_id}</span>
-                </div>
-              )}
             </div>
 
             {/* Items Table */}
@@ -277,24 +270,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
               <div className="pt-1 space-y-0.5">
                 {transaction.items && transaction.items.length > 0 ? (
                   transaction.items.map((item, idx) => (
-                    <div key={idx} className="space-y-0.5">
+                    <div key={idx}>
                       <div className="flex justify-between items-baseline font-semibold text-[9.5px] leading-tight">
-                        <span className="w-[52%] truncate font-bold text-slate-950">{item.item_name}</span>
-                        <span className="w-[20%] text-center font-semibold text-slate-700">
-                          {item.quantity_sold} {item.unit}
+                        <span className="w-[50%] truncate font-bold text-slate-950">{item.item_name}</span>
+                        <span className="w-[22%] text-center font-semibold text-slate-900 whitespace-nowrap">
+                          {item.quantity_sold}{item.unit}
                         </span>
                         <span className="w-[28%] text-right font-black font-mono text-slate-950">
                           {getCurrencySymbol()}{(item.net_amount !== undefined ? item.net_amount : Math.max(0, item.total_amount - (Number(item.discount_amount) || 0))).toLocaleString()}
                         </span>
                       </div>
-                      <div className="text-[8px] text-slate-700 pl-0.5 flex items-center justify-between leading-tight">
-                        <span>{item.item_sn} • {getCurrencySymbol()}{item.unit_price.toLocaleString()}/{item.unit}</span>
-                        {(Number(item.discount_amount) || 0) > 0 && (
-                          <span className="font-bold text-emerald-700">
+                      {(Number(item.discount_amount) || 0) > 0 && (
+                        <div className="text-[8px] text-slate-800 pl-0.5 flex items-center justify-between leading-none">
+                          <span>@{getCurrencySymbol()}{item.unit_price.toLocaleString()}/{item.unit}</span>
+                          <span className="font-bold text-emerald-800">
                             Disc: -{getCurrencySymbol()}{(Number(item.discount_amount) || 0).toLocaleString()}
                           </span>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ))
                 ) : (
@@ -481,7 +474,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
             <div className="text-center pt-0.5 space-y-0.5">
               {receiptSettings.show_barcode && (
                 <div className="space-y-0.5">
-                  <div className="flex justify-center items-center h-3.5 space-x-0.5 px-3">
+                  <div className="flex justify-center items-center h-2.5 space-x-0.5 px-3">
                     <div className="w-1 h-full bg-slate-900" />
                     <div className="w-0.5 h-full bg-slate-900" />
                     <div className="w-1.5 h-full bg-slate-900" />
