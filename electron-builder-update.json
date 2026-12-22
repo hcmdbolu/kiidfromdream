@@ -1,0 +1,43 @@
+{
+  "appId": "com.smartsales.pos",
+  "productName": "SmartSales POS",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "build/**/*",
+    "data/pos_database.json",
+    "!data/*.db*",
+    "!data/*.sqlite*",
+    "package.json"
+  ],
+  "extraResources": [
+    {
+      "from": "data",
+      "to": "data",
+      "filter": ["*.json"]
+    }
+  ],
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "deleteAppDataOnUninstall": false,
+    "shortcutName": "SmartSales POS",
+    "artifactName": "${productName} Update ${version}.${ext}",
+    "include": "build/updater-check.nsh"
+  }
+}

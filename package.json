@@ -19,7 +19,8 @@
     "electron:dev": "concurrently -k \"tsx --experimental-sqlite server.ts\" \"wait-on tcp:3000 && electron .\"",
     "electron:build": "npm run build:all && electron-builder --dir",
     "electron:dist": "npm run build:all && electron-builder",
-    "dist": "npm run electron:dist"
+    "dist": "npm run electron:dist",
+    "dist:update": "npm run build:all && electron-builder --win --config electron-builder-update.json"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
