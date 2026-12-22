@@ -13,6 +13,7 @@
 import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { CycleCountRecord } from '../../types';
+import { getCurrencySymbol } from '../../utils/currency';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
 import { exportRowsToExcel } from '../../utils/spreadsheet';
 import { ActionMenu } from '../common/ActionMenu';

@@ -445,7 +445,7 @@ export const AuditLogManager: React.FC = () => {
           </div>
           <p className="text-[11px] text-slate-500 mt-1">
             {patternMetrics.totalAbortedVoidAmount > 0 
-              ? `{getCurrencySymbol()}${patternMetrics.totalAbortedVoidAmount.toLocaleString()} aborted value tracked`
+              ? `${getCurrencySymbol()}${patternMetrics.totalAbortedVoidAmount.toLocaleString()} aborted value tracked`
               : 'Aborted counter baskets & refund logs'}
           </p>
         </div>

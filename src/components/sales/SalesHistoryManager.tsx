@@ -9,6 +9,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { SaleTransaction, RefundRecord, VoidedOrderRecord } from '../../types';
+import { getCurrencySymbol } from '../../utils/currency';
 import { RefundVoucherModal } from '../refund/RefundVoucherModal';
 import { 
   Search, 

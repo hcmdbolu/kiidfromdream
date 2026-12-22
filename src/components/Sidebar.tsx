@@ -36,6 +36,9 @@ import {
 } from 'lucide-react';
 import { ROLE_BADGES } from '../utils/rbac';
 
+declare const __APP_VERSION__: string;
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.8.0';
+
 /** Props for controlling active tab routing, modal launchers, and responsive sidebar state. */
 interface SidebarProps {
   currentTab: string;
@@ -702,6 +705,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </button>
           )}
+
+          {/* Application Version Indicator */}
+          <div
+            className={`flex items-center ${
+              isHidden ? 'justify-center px-1 py-1' : 'justify-between px-2.5 py-1.5'
+            } rounded-lg bg-slate-900/80 border border-slate-800/80 text-[10px] font-mono text-slate-400`}
+            title={`SmartSales POS Desktop v${APP_VERSION}`}
+          >
+            {isHidden ? (
+              <span className="font-bold text-emerald-400">v{APP_VERSION}</span>
+            ) : (
+              <>
+                <span className="text-slate-500">App Version</span>
+                <span className="font-bold text-emerald-400">v{APP_VERSION}</span>
+              </>
+            )}
+          </div>
 
         </div>
       </aside>

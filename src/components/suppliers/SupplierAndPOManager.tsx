@@ -18,6 +18,7 @@
 import React, { useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { triggerPrintSection, triggerDownloadPdf } from '../../utils/printAndPdf';
+import { getCurrencySymbol } from '../../utils/currency';
 import { ActionMenu } from '../common/ActionMenu';
 import { Supplier, PurchaseOrder, PaymentTerms, POStatus, PurchaseOrderItem, ProductUnit } from '../../types';
 import { 
