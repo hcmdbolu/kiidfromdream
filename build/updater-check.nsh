@@ -4,8 +4,10 @@
 ; Enforces 3 strict checks before allowing installation:
 ;   1. An existing SmartSales POS (or legacy KIID FROM DREAM POS) installation
 ;      must be registered in Windows Uninstall registry (HKCU or HKLM).
-;   2. An existing store SQLite database (`pos_database.db`) must exist in
-;      %APPDATA%\smart-sales\data\ (or a recognized legacy folder).
+;   2. An existing store SQLite database (`pos_database.db` or `.sqlite`) must
+;      exist in the real user Roaming AppData (`%APPDATA%\smart-sales\data\`,
+;      recognized legacy folders, or any local Windows user profile when run
+;      elevated under a separate admin account).
 ;   3. The installed version must be STRICTLY OLDER than ${VERSION}
 ;      (blocks fresh installs, same-version re-runs, and downgrades).
 ; ============================================================================
@@ -22,6 +24,37 @@ Var RegIdx
 Var SubKeyName
 Var DispName
 Var VerCmpResult
+Var EnvAppData
+Var SysDrive
+Var FindHandle
+Var UserFolder
+
+; Helper macro: checks whether a given Roaming AppData root contains a SmartSales / legacy DB
+!macro _CheckAppDataRoot BASE_ROAMING_DIR
+  ${If} $FoundDb != "1"
+    ${If} ${FileExists} "${BASE_ROAMING_DIR}\smart-sales\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\smart-sales\data\pos_database.sqlite"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\SmartSales POS\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\SmartSales POS\data\pos_database.sqlite"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\smartsales-pos\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\KIID FROM DREAM POS\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\KIID FROM DREAM POS\data\pos_database.sqlite"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\kiidfromdream-pos\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\SmartSales POS\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "${BASE_ROAMING_DIR}\KIID FROM DREAM POS\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; Helper macro to scan an Uninstall registry hive (HKCU or HKLM) for SmartSales / KIID FROM DREAM
 !macro _ScanUninstallHive ROOT_KEY
@@ -81,20 +114,43 @@ Var VerCmpResult
   ${EndIf}
 
   ; 2. Verify an existing store SQLite database exists on this computer (Strictest Mode)
-  ${If} ${FileExists} "$APPDATA\smart-sales\data\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\SmartSales POS\data\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\smartsales-pos\data\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\KIID FROM DREAM POS\data\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\kiidfromdream-pos\data\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\SmartSales POS\pos_database.db"
-    StrCpy $FoundDb "1"
-  ${ElseIf} ${FileExists} "$APPDATA\KIID FROM DREAM POS\pos_database.db"
-    StrCpy $FoundDb "1"
+  ;    Read the real user %APPDATA% environment variable (avoids NSIS SetShellVarContext all -> C:\ProgramData)
+  ReadEnvStr $EnvAppData "APPDATA"
+  ${If} $EnvAppData != ""
+    !insertmacro _CheckAppDataRoot "$EnvAppData"
+  ${EndIf}
+
+  ; Also check inside the detected install folder (for legacy/portable layouts)
+  ${If} $FoundDb != "1"
+  ${AndIf} $FoundInstallDir != ""
+    ${If} ${FileExists} "$FoundInstallDir\data\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${ElseIf} ${FileExists} "$FoundInstallDir\pos_database.db"
+      StrCpy $FoundDb "1"
+    ${EndIf}
+  ${EndIf}
+
+  ; Fallback: scan local Windows user profiles under %SystemDrive%\Users\* (handles Run as Administrator)
+  ${If} $FoundDb != "1"
+    ReadEnvStr $SysDrive "SystemDrive"
+    ${If} $SysDrive == ""
+      StrCpy $SysDrive "C:"
+    ${EndIf}
+    FindFirst $FindHandle $UserFolder "$SysDrive\Users\*"
+    ${DoWhile} $UserFolder != ""
+      ${If} $UserFolder != "."
+      ${AndIf} $UserFolder != ".."
+      ${AndIf} $UserFolder != "Public"
+      ${AndIf} $UserFolder != "Default"
+      ${AndIf} $UserFolder != "Default User"
+        !insertmacro _CheckAppDataRoot "$SysDrive\Users\$UserFolder\AppData\Roaming"
+        ${If} $FoundDb == "1"
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      FindNext $FindHandle $UserFolder
+    ${Loop}
+    FindClose $FindHandle
   ${EndIf}
 
   ${If} $FoundDb != "1"
