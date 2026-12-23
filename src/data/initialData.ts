@@ -107,6 +107,8 @@ export const INITIAL_RECEIPT_CONFIG: ReceiptBrandingConfig = {
   currency_locale: 'en-NG',
   currency_decimals: 2,
   setup_completed: false,
+  vat_enabled: true,
+  vat_rate: 7.5,
   updated_at: '2026-10-01T00:00:00.000Z',
   updated_by_staff_name: 'System Admin',
 };

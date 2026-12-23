@@ -378,6 +378,67 @@ export const ReceiptBrandingManager: React.FC = () => {
             </div>
           </div>
           
+          {/* Section 0b: Tax & Inclusive VAT Configuration */}
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2">
+                <Sliders className="w-4 h-4 text-sky-600" />
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
+                  Tax &amp; Inclusive VAT Settings
+                </h2>
+              </div>
+              <span className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                form.vat_enabled !== false && (Number(form.vat_rate ?? 7.5) > 0)
+                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}>
+                {form.vat_enabled !== false ? `Inclusive ${form.vat_rate ?? 7.5}%` : 'VAT Disabled'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+              <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.vat_enabled !== false}
+                  onChange={e => setForm({ ...form, vat_enabled: e.target.checked })}
+                  className="w-4 h-4 accent-sky-600 rounded"
+                />
+                <div className="text-xs">
+                  <div className="font-bold text-slate-900">Enable Inclusive VAT Extraction</div>
+                  <div className="text-[11px] text-slate-500">Extracts VAT from items marked VATable</div>
+                </div>
+              </label>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Standard VAT Rate (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="100"
+                  disabled={form.vat_enabled === false}
+                  value={form.vat_rate ?? 7.5}
+                  onChange={e => {
+                    const parsed = parseFloat(e.target.value);
+                    const safeVal = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+                    setForm({ ...form, vat_rate: safeVal });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-sky-50/80 border border-sky-200 px-3.5 py-2.5 text-[11px] text-sky-900 flex items-start gap-2">
+              <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Snapshot Policy:</strong> Changes apply to <strong>future sales only</strong>. Each sold item permanently snapshots the VAT flag and rate used at checkout, so past sales, refunds, and VAT reports remain accurate. Shelf prices are VAT-inclusive (<code>net = gross / (1 + rate)</code>).
+              </span>
+            </div>
+          </div>
+
           {/* Section 1: Business Header & Contact */}
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80 space-y-4">
             <div className="flex items-center space-x-2 border-b border-slate-100 pb-3">

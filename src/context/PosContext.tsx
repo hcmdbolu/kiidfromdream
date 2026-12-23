@@ -87,6 +87,7 @@ import {
   ProfitMarginValidationResult,
 } from '../utils/discountRules';
 import { INITIAL_PRODUCT_CATEGORIES } from '../data/initialData';
+import { computeCartVatBreakdown, computeRefundLineVat } from '../utils/vat';
 import {
   setActiveCurrencyConfig,
   getCurrencySymbol,
@@ -2052,7 +2053,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       category: 'Sales',
       action: 'DISCOUNT_APPLIED',
       details: computedDiscount > 0
-        ? `Manual line discount applied to ${targetItem.item_name}: -${getCurrencySymbol()}${computedDiscount.toLocaleString()} (${discountType === 'percent' ? `${cleanVal}%` : `₦${cleanVal}`}) by ${authorizedBy || activeStaff.staff_name}.`
+        ? `Manual line discount applied to ${targetItem.item_name}: -${getCurrencySymbol()}${computedDiscount.toLocaleString()} (${discountType === 'percent' ? `${cleanVal}%` : `${getCurrencySymbol()}${cleanVal}`}) by ${authorizedBy || activeStaff.staff_name}.`
         : `Manual line discount cleared on ${targetItem.item_name} by ${authorizedBy || activeStaff.staff_name}.`,
       severity: 'INFO',
     });
@@ -2135,7 +2136,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const totalDiscount = Math.min(cartSubtotal, Math.max(0, Math.round(lineItemDiscountsTotal + customDiscount)));
   const cartFinalTotal = Math.max(0, cartSubtotal - totalDiscount);
   const disallowedDiscount = 0;
-  const marginValidation = validateProfitMargin(cart, totalDiscount, products);
+  const marginValidation = validateProfitMargin(cart, totalDiscount, products, {
+    vatEnabled: receiptSettings?.vat_enabled ?? true,
+    vatRate: Number(receiptSettings?.vat_rate ?? 7.5),
+  });
 
   // Consolidated discount breakdown object consumed by POS cart summary, checkout modal, and receipts
   const calculatedDiscounts = {
@@ -2223,7 +2227,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Margin Protection Shield & Acquisition Cost-Floor Check
     if (totalDiscount > 0 && discountSecurityConfig.enforce_cost_floor !== false) {
-      const marginResult = validateProfitMargin(cart, totalDiscount, products);
+      const marginResult = validateProfitMargin(cart, totalDiscount, products, {
+        vatEnabled: receiptSettings?.vat_enabled ?? true,
+        vatRate: Number(receiptSettings?.vat_rate ?? 7.5),
+      });
       if (!marginResult.isSafe && !discountAuthorizedBy?.includes('PIN')) {
         return {
           success: false,
@@ -2267,17 +2274,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const discountedLines = cart.filter(i => (Number(i.discount_amount) || 0) > 0);
     if (discountedLines.length > 0) {
       discountReasons.push(
-        `Product discounts: ${discountedLines.map(i => `${i.item_name} (-₦${(Number(i.discount_amount) || 0).toLocaleString()})`).join(', ')}`
+        `Product discounts: ${discountedLines.map(i => `${i.item_name} (-${getCurrencySymbol()}${(Number(i.discount_amount) || 0).toLocaleString()})`).join(', ')}`
       );
     }
     if (customDiscount > 0) {
       discountReasons.push(`${customDiscountReason || 'Manual discount'} (-${getCurrencySymbol()}${customDiscount.toLocaleString()})`);
     }
 
+    // Snapshot per-item inclusive VAT (post line & order discounts) so future rate changes never alter history
+    const vatBreakdown = computeCartVatBreakdown(
+      cart,
+      (sn) => products.find(p => p.item_sn === sn),
+      customDiscount,
+      receiptSettings.vat_enabled !== false,
+      Number(receiptSettings.vat_rate ?? 7.5)
+    );
+
     const newTransaction: SaleTransaction = {
       transaction_id: txnId,
       date_time: nowStr,
-      items: cart.map(item => ({
+      items: cart.map((item, idx) => ({
         item_sn: item.item_sn,
         item_name: item.item_name,
         quantity_sold: item.quantity_sold,
@@ -2292,6 +2308,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         discount_value: item.discount_value,
         discount_amount: item.discount_amount,
         net_amount: item.net_amount ?? Math.max(0, item.total_amount - (Number(item.discount_amount) || 0)),
+        is_vatable: vatBreakdown.lines[idx]?.is_vatable ?? false,
+        vat_rate: vatBreakdown.lines[idx]?.vat_rate ?? 0,
+        vat_exclusive_amount: vatBreakdown.lines[idx]?.vat_exclusive_amount ?? (item.net_amount ?? Math.max(0, item.total_amount - (Number(item.discount_amount) || 0))),
+        vat_amount: vatBreakdown.lines[idx]?.vat_amount ?? 0,
       })),
       item_sn: cart[0]?.item_sn,
       item_name: cart[0]?.item_name,
@@ -2304,6 +2324,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? (discountAuthorizedBy || activeStaff.staff_name)
         : undefined,
       final_amount: cartFinalTotal,
+      vatable_sales_gross: vatBreakdown.vatableGross,
+      vatable_sales_net: vatBreakdown.vatableNet,
+      exempt_sales: vatBreakdown.exemptSales,
+      total_vat_amount: vatBreakdown.totalVat,
+      vat_rate_applied: vatBreakdown.vatRateApplied,
       payment_method: paymentMethod,
       payment_splits: paymentSplits && paymentSplits.length > 0 ? paymentSplits : undefined,
       amount_paid: isCredit ? depositAmount : amountPaid,
@@ -2386,7 +2411,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Format audit summary
     const splitSummary = paymentSplits && paymentSplits.length > 0
-      ? ` [Split: ${paymentSplits.map(s => `${s.method} ₦${s.amount.toLocaleString()}`).join(' + ')}]`
+      ? ` [Split: ${paymentSplits.map(s => `${s.method} ${getCurrencySymbol()}${s.amount.toLocaleString()}`).join(' + ')}]`
       : '';
     const creditDetail = isCredit
       ? ` [Credit Sale: ${getCurrencySymbol()}${creditAmount.toLocaleString()} Debt, ${getCurrencySymbol()}${depositAmount.toLocaleString()} Deposit (${depositMethod || 'None'}), Due: ${paymentDueDate}]`
@@ -2895,6 +2920,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const validItemsToRefund: RefundItemDetail[] = [];
 
     let totalRefundAmount = 0;
+    let totalVatReversed = 0;
+    let vatableRefundGross = 0;
+    let exemptRefundGross = 0;
+    const priorRefundsForTx = refunds.filter(r => r.original_transaction_id === originalTxnId);
 
     for (const req of requestedItems) {
       const q = Number(req.quantity) || 0;
@@ -2943,6 +2972,30 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? (Number(prodRecord.bulk_item_cost) || ((Number(prodRecord.item_cost) || 0) * convFactor) || (refItem.unit_price * 0.6))
           : (prodRecord?.item_cost || (refItem.unit_price * 0.6));
 
+      // Extract proportional VAT reversal strictly from the original SaleItem snapshot
+      let priorVatReversedOnLine = 0;
+      for (const pr of priorRefundsForTx) {
+        const prItems = Array.isArray(pr.items) ? pr.items : [];
+        for (const pri of prItems) {
+          if (pri.item_sn === refItem.item_sn) {
+            priorVatReversedOnLine += Number(pri.vat_reversed_amount) || 0;
+          }
+        }
+      }
+      const isFinalReturnOnLine = Math.abs(refItem.remaining_qty - q) < 0.005;
+      const vatRevSnap = computeRefundLineVat(
+        origSaleLine,
+        itemRefundAmount,
+        priorVatReversedOnLine,
+        isFinalReturnOnLine
+      );
+      totalVatReversed = Math.round((totalVatReversed + vatRevSnap.vat_reversed_amount) * 100) / 100;
+      if (vatRevSnap.is_vatable) {
+        vatableRefundGross = Math.round((vatableRefundGross + itemRefundAmount) * 100) / 100;
+      } else {
+        exemptRefundGross = Math.round((exemptRefundGross + itemRefundAmount) * 100) / 100;
+      }
+
       validItemsToRefund.push({
         item_sn: refItem.item_sn,
         item_name: refItem.item_name,
@@ -2953,6 +3006,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         item_cost: prodCost,
         conversion_factor: convFactor,
         base_quantity_refunded: Math.round(q * convFactor * 1000) / 1000,
+        is_vatable: vatRevSnap.is_vatable,
+        vat_rate: vatRevSnap.vat_rate,
+        vat_exclusive_refund: vatRevSnap.vat_exclusive_refund,
+        vat_reversed_amount: vatRevSnap.vat_reversed_amount,
       } as RefundItemDetail);
 
       totalRefundAmount += itemRefundAmount;
@@ -2982,9 +3039,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const roundingDelta = Math.round((snappedTotal - totalRefundAmount) * 100) / 100;
       if (Math.abs(roundingDelta) > 0 && validItemsToRefund.length > 0) {
         const lastIdx = validItemsToRefund.length - 1;
+        const adjustedAmt = Math.max(0, Math.round((validItemsToRefund[lastIdx].refund_amount + roundingDelta) * 100) / 100);
         validItemsToRefund[lastIdx] = {
           ...validItemsToRefund[lastIdx],
-          refund_amount: Math.max(0, Math.round((validItemsToRefund[lastIdx].refund_amount + roundingDelta) * 100) / 100),
+          refund_amount: adjustedAmt,
+          vat_exclusive_refund: Math.max(0, Math.round((adjustedAmt - (Number(validItemsToRefund[lastIdx].vat_reversed_amount) || 0)) * 100) / 100),
         };
       }
       totalRefundAmount = snappedTotal;
@@ -3078,6 +3137,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       credit_reversed_amount: Math.round(computedCreditReversed * 100) / 100,
       disbursement_channel: disbursementChannel,
       disbursement_reference: disbursementReference,
+      total_vat_reversed: Math.round(totalVatReversed * 100) / 100,
+      vatable_refund_gross: Math.round(vatableRefundGross * 100) / 100,
+      exempt_refund_gross: Math.round(exemptRefundGross * 100) / 100,
     };
 
     setRefunds(prev => [newRefund, ...prev]);
@@ -4588,7 +4650,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    */
   const validateCartProfitMargin = (proposedDiscount?: number): ProfitMarginValidationResult => {
     const discountToCheck = proposedDiscount !== undefined ? proposedDiscount : calculatedDiscounts.totalDiscount;
-    return validateProfitMargin(cart, discountToCheck, products);
+    return validateProfitMargin(cart, discountToCheck, products, {
+      vatEnabled: receiptSettings?.vat_enabled ?? true,
+      vatRate: Number(receiptSettings?.vat_rate ?? 7.5),
+    });
   };
 
   /**
@@ -4663,7 +4728,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Cost floor protection check
     if (discountSecurityConfig.enforce_cost_floor !== false) {
-      const marginCheck = validateProfitMargin(cart, evalResult.calculatedDiscount, products);
+      const marginCheck = validateProfitMargin(cart, evalResult.calculatedDiscount, products, {
+        vatEnabled: receiptSettings?.vat_enabled ?? true,
+        vatRate: Number(receiptSettings?.vat_rate ?? 7.5),
+      });
       if (!marginCheck.isSafe) {
         return {
           success: false,

@@ -76,6 +76,8 @@ export interface Product {
   bulk_selling_price?: number;     // Selling price in ₦ per bulk_unit (e.g. ₦9,500)
   bulk_item_cost?: number;         // Wholesale cost in ₦ per bulk_unit (e.g. ₦7,800)
   allow_loose_sales?: boolean;     // Whether loose unit sales are permitted (default: true)
+  /** Per-item VAT flag: false/undefined = Exempt (0%), true = VATable (inclusive). */
+  is_vatable?: boolean;
 }
 
 // -------------------------------------------------------------
@@ -252,6 +254,14 @@ export interface SaleItem {
   discount_amount?: number;
   /** Net line total after subtracting this product line's manual discount (₦). */
   net_amount?: number;
+  /** Snapshotted tax status at checkout time (prevents future changes affecting history). */
+  is_vatable?: boolean;
+  /** Snapshotted VAT percentage at checkout time (e.g. 7.5 for 7.5%, 0 for exempt). */
+  vat_rate?: number;
+  /** VAT-exclusive net revenue extracted from post-discount inclusive line gross. */
+  vat_exclusive_amount?: number;
+  /** Inclusive VAT amount extracted from post-discount line gross (`gross - net`). */
+  vat_amount?: number;
 }
 
 /** Complete counter sale invoice capturing items, discounts, tender splits, credit terms, and operator metadata. */
@@ -289,6 +299,12 @@ export interface SaleTransaction {
   status: 'COMPLETED' | 'REFUNDED' | 'PARTIALLY_REFUNDED';
   is_historical_import?: boolean;
   migration_batch_id?: string;
+  /** Inclusive VAT rollups snapshotted at checkout time. */
+  vatable_sales_gross?: number;
+  vatable_sales_net?: number;
+  exempt_sales?: number;
+  total_vat_amount?: number;
+  vat_rate_applied?: number;
 }
 
 // -------------------------------------------------------------
@@ -447,6 +463,11 @@ export interface RefundItemDetail {
   refund_amount: number;
   unit?: ProductUnit;
   item_cost?: number;
+  /** Snapshotted tax status & proportional VAT reversal derived from original sale line. */
+  is_vatable?: boolean;
+  vat_rate?: number;
+  vat_exclusive_refund?: number;
+  vat_reversed_amount?: number;
 }
 
 /** Completed customer return/refund record capturing restocked items, disbursement channel, and credit reversals. */
@@ -475,6 +496,10 @@ export interface RefundRecord {
   credit_reversed_amount?: number; // Exact portion that reduced unpaid customer credit debt (0 if already paid in full)
   disbursement_channel?: 'ORIGINAL_CHANNEL' | 'STORE_VOUCHER' | 'BANK_REVERSAL' | 'CASH_OVERRIDE';
   disbursement_reference?: string;
+  /** Total proportional VAT reversed on this refund event (including credit-sale returns). */
+  total_vat_reversed?: number;
+  vatable_refund_gross?: number;
+  exempt_refund_gross?: number;
 }
 
 /** Physical stock cycle count entry comparing expected system quantity against counted quantity and cost variance. */
@@ -711,6 +736,9 @@ export interface ReceiptBrandingConfig {
   currency_locale?: string;
   currency_decimals?: number;
   setup_completed?: boolean;
+  /** Store-wide inclusive VAT configuration (applies to future sales only). */
+  vat_enabled?: boolean;
+  vat_rate?: number;
   updated_at: string;
   updated_by_staff_name: string;
 }

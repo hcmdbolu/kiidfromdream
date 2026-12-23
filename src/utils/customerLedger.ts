@@ -270,7 +270,7 @@ const extractRefundLineItems = (ref: RefundRecord): UnifiedLedgerLineItem[] => {
 // Format a human-readable settlement description (splits, POS terminal, bank details, or cash change) for a paid sale
 const formatPaidSaleChannel = (s: SaleTransaction): string => {
   if (s.payment_method === 'Split Payment' && Array.isArray(s.payment_splits) && s.payment_splits.length > 0) {
-    return `Split: ${s.payment_splits.map(sp => `${sp.method} ₦${(Number(sp.amount) || 0).toLocaleString()}`).join(' + ')}`;
+    return `Split: ${s.payment_splits.map(sp => `${sp.method} ${getCurrencySymbol()}${(Number(sp.amount) || 0).toLocaleString()}`).join(' + ')}`;
   }
   if (s.payment_method === 'POS' || s.payment_method === 'Debit/Credit Card') {
     let details = s.pos_terminal_name ? `POS: ${s.pos_terminal_name}` : 'POS Terminal';
@@ -499,7 +499,7 @@ export const buildCustomerUnifiedLedger = (
         ref_number: s.transaction_id,
         description: `Credit Sale (${itemCount} item${itemCount === 1 ? '' : 's'})`,
         channel: 'Credit / Pay Later',
-        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ₦${Number(s.deposit_amount).toLocaleString()} paid` : ` • ${getCurrencySymbol()}0 deposit`}`,
+        channel_details: `Agreed Due: ${s.payment_due_date || 'Prompt'}${Number(s.deposit_amount) > 0 ? ` • Deposit ${getCurrencySymbol()}${Number(s.deposit_amount).toLocaleString()} paid` : ` • ${getCurrencySymbol()}0 deposit`}`,
         staff_name: staffLabel,
         debit: finalAmt,
         credit: 0,

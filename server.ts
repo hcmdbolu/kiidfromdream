@@ -249,6 +249,13 @@ function saveDatabase(
 // Initialize database in memory on server boot
 db = loadDatabase();
 
+/** Reads the active store currency symbol from memory or SQLite, defaulting to `₦`. */
+const getServerCurrency = (): string => {
+  const sym = db?.receiptSettings?.currency_symbol;
+  if (typeof sym === 'string' && sym.trim()) return sym.trim();
+  return sqliteDb.getCurrencySymbol() || '₦';
+};
+
 // Create Express app with a 15MB JSON body limit to allow base64 images and full backup restores
 const app = express();
 app.use(express.json({ limit: '15mb' }));
@@ -849,7 +856,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
     if (discountApplied < 0 || discountApplied > totalAmount) {
       return res.status(400).json({
         success: false,
-        error: `Invalid discount amount: ₦${discountApplied} exceeds retail total ₦${totalAmount}`
+        error: `Invalid discount amount: ${getServerCurrency()}${discountApplied} exceeds retail total ${getServerCurrency()}${totalAmount}`
       });
     }
 
@@ -857,7 +864,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
     if (Math.abs(finalAmount - expectedFinal) > 1) {
       return res.status(400).json({
         success: false,
-        error: `Mathematical discrepancy: final_amount (₦${finalAmount}) does not match total - discount (₦${expectedFinal})`
+        error: `Mathematical discrepancy: final_amount (${getServerCurrency()}${finalAmount}) does not match total - discount (${getServerCurrency()}${expectedFinal})`
       });
     }
 
@@ -875,7 +882,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
       if (preDepositAmt > finalAmount + 0.01) {
         return res.status(400).json({
           success: false,
-          error: `Deposit amount (₦${preDepositAmt.toLocaleString()}) exceeds the outstanding credit-sale balance (₦${finalAmount.toLocaleString()}).`,
+          error: `Deposit amount (${getServerCurrency()}${preDepositAmt.toLocaleString()}) exceeds the outstanding credit-sale balance (${getServerCurrency()}${finalAmount.toLocaleString()}).`,
         });
       }
     }
@@ -912,7 +919,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
       if (Math.abs(splitSum - expectedTender) > 1) {
         return res.status(400).json({
           success: false,
-          error: `Split payment total (₦${splitSum.toLocaleString()}) does not match amount due (₦${expectedTender.toLocaleString()}).`,
+          error: `Split payment total (${getServerCurrency()}${splitSum.toLocaleString()}) does not match amount due (${getServerCurrency()}${expectedTender.toLocaleString()}).`,
         });
       }
     }
@@ -1024,7 +1031,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
       role: reqUser?.role || 'Cashier',
       category: 'Sales',
       action: 'SALE_COMPLETED',
-      details: `Sale ${transaction.transaction_id} finalized for ₦${transaction.final_amount?.toLocaleString()} (${transaction.payment_method})`,
+      details: `Sale ${transaction.transaction_id} finalized for ${getServerCurrency()}${transaction.final_amount?.toLocaleString()} (${transaction.payment_method})`,
       severity: 'INFO',
     });
     db.auditLogs.unshift(auditEntry);
@@ -1074,7 +1081,7 @@ app.post('/api/migration/import-sales', requireRole('Admin', 'Super Admin'), (re
       staff_role: 'Admin',
       category: 'DATA_MIGRATION',
       action: 'LEGACY_SALES_IMPORTED',
-      details: `Imported ${batch.sales.length} historical sales (Batch ${batchId}) totaling ₦${totalVolume.toLocaleString()}. Inventory deduction: ${deductInventory ? 'YES' : 'NO (Historical Only)'}.`,
+      details: `Imported ${batch.sales.length} historical sales (Batch ${batchId}) totaling ${getServerCurrency()}${totalVolume.toLocaleString()}. Inventory deduction: ${deductInventory ? 'YES' : 'NO (Historical Only)'}.`,
       severity: 'WARNING',
       data: JSON.stringify({
         batchId,
@@ -1167,7 +1174,7 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
     if (requestedAmount > remainingRefundableAmount + 0.05) {
       return res.status(400).json({
         success: false,
-        error: `Refund amount (₦${requestedAmount.toLocaleString()}) exceeds the remaining refundable balance (₦${remainingRefundableAmount.toLocaleString()}).`,
+        error: `Refund amount (${getServerCurrency()}${requestedAmount.toLocaleString()}) exceeds the remaining refundable balance (${getServerCurrency()}${remainingRefundableAmount.toLocaleString()}).`,
       });
     }
 
@@ -1243,6 +1250,53 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
 
     if (!refund.cashier_staff_id && originalTx.staff_id) {
       refund.cashier_staff_id = originalTx.staff_id;
+    }
+
+    // Backfill proportional VAT reversal from original sale snapshot if omitted by client
+    if (refund.total_vat_reversed === undefined && Array.isArray(originalTx.items)) {
+      let totalVatReversed = 0;
+      let vatableRefundGross = 0;
+      let exemptRefundGross = 0;
+      for (const rItem of itemsToProcess) {
+        const origLine = originalTx.items.find(
+          (li: any) => li.item_sn === rItem.item_sn && Math.abs((Number(li.unit_price) || 0) - (Number(rItem.unit_price) || 0)) < 1
+        ) || originalTx.items.find((li: any) => li.item_sn === rItem.item_sn);
+        const lineRefGross = Math.max(0, Math.round((Number(rItem.refund_amount) || 0) * 100) / 100);
+        const rate = Number(origLine?.vat_rate) || 0;
+        const wasVatable = Boolean(origLine?.is_vatable) && rate > 0;
+        if (wasVatable && lineRefGross > 0) {
+          let priorVatOnLine = 0;
+          for (const er of existingRefunds) {
+            const erItems = Array.isArray(er.items) ? er.items : [];
+            for (const ei of erItems) {
+              if (ei.item_sn === rItem.item_sn) priorVatOnLine += Number(ei.vat_reversed_amount) || 0;
+            }
+          }
+          const origLineVat = Number(origLine?.vat_amount) || 0;
+          const remainingVat = origLineVat > 0 ? Math.max(0, Math.round((origLineVat - priorVatOnLine) * 100) / 100) : Infinity;
+          let netRef = Math.round((lineRefGross / (1 + rate / 100)) * 100) / 100;
+          let vatRev = Math.max(0, Math.round((lineRefGross - netRef) * 100) / 100);
+          if (origLineVat > 0 && (isNowFullRefund || vatRev > remainingVat || Math.abs(remainingVat - vatRev) <= 0.02)) {
+            vatRev = remainingVat;
+            netRef = Math.max(0, Math.round((lineRefGross - vatRev) * 100) / 100);
+          }
+          rItem.is_vatable = true;
+          rItem.vat_rate = rate;
+          rItem.vat_exclusive_refund = netRef;
+          rItem.vat_reversed_amount = vatRev;
+          totalVatReversed = Math.round((totalVatReversed + vatRev) * 100) / 100;
+          vatableRefundGross = Math.round((vatableRefundGross + lineRefGross) * 100) / 100;
+        } else {
+          rItem.is_vatable = false;
+          rItem.vat_rate = 0;
+          rItem.vat_exclusive_refund = lineRefGross;
+          rItem.vat_reversed_amount = 0;
+          exemptRefundGross = Math.round((exemptRefundGross + lineRefGross) * 100) / 100;
+        }
+      }
+      refund.total_vat_reversed = totalVatReversed;
+      refund.vatable_refund_gross = vatableRefundGross;
+      refund.exempt_refund_gross = exemptRefundGross;
     }
 
     // 5. Direct atomic write to SQLite database
@@ -1321,7 +1375,7 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
       role: reqUser?.role || 'Manager',
       category: 'Refunds',
       action: 'REFUND_PROCESSED',
-      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refund.refund_id} for ₦${requestedAmount.toLocaleString()} on Txn ${refund.original_transaction_id}. Restocked: ${refund.quantity_refunded} units. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
+      details: `${isNowFullRefund ? 'Full Refund' : 'Partial Refund'} ${refund.refund_id} for ${getServerCurrency()}${requestedAmount.toLocaleString()} on Txn ${refund.original_transaction_id}. Restocked: ${refund.quantity_refunded} units. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
       severity: 'WARNING',
     });
     db.auditLogs.unshift(refundAuditEntry);
@@ -1417,7 +1471,7 @@ app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
       staff_role: (req as any).user?.role || voidRecord.voided_by_role || 'Cashier',
       category: 'Sales',
       action: 'ORDER_VOIDED',
-      details: `Voided order ${voidRecord.order_label} (₦${voidRecord.total_amount?.toLocaleString()}). Reason: ${voidRecord.void_reason}. Notes: ${voidRecord.void_notes || 'None'}`,
+      details: `Voided order ${voidRecord.order_label} (${getServerCurrency()}${voidRecord.total_amount?.toLocaleString()}). Reason: ${voidRecord.void_reason}. Notes: ${voidRecord.void_notes || 'None'}`,
       severity: 'WARNING',
     });
     db.auditLogs.unshift(auditEntry);
@@ -1514,7 +1568,7 @@ app.post('/api/customers', requireAuth, (req: Request, res: Response) => {
       if (existingCust && (Number(existingCust.balance) || 0) > 0.01) {
         return res.status(400).json({
           success: false,
-          error: `Cannot delete customer "${existingCust.full_name || customer.customer_id}" while they have an unpaid debt balance of ₦${Number(existingCust.balance).toLocaleString()}.`,
+          error: `Cannot delete customer "${existingCust.full_name || customer.customer_id}" while they have an unpaid debt balance of ${getServerCurrency()}${Number(existingCust.balance).toLocaleString()}.`,
         });
       }
       db.customers = db.customers.filter(c => c.customer_id !== customer.customer_id);
@@ -1919,7 +1973,7 @@ app.post('/api/customers/settle-debt', requireAuth, (req: Request, res: Response
     if (cleanAmount > prevBal + 0.01) {
       return res.status(400).json({
         success: false,
-        error: `Payment amount (₦${cleanAmount.toLocaleString()}) exceeds customer's current debt balance (₦${prevBal.toLocaleString()}).`,
+        error: `Payment amount (${getServerCurrency()}${cleanAmount.toLocaleString()}) exceeds customer's current debt balance (${getServerCurrency()}${prevBal.toLocaleString()}).`,
       });
     }
     const newBal = Math.max(0, Math.round((prevBal - cleanAmount) * 100) / 100);
@@ -2127,7 +2181,7 @@ app.get('/api/purchase-orders', (_req: Request, res: Response) => {
 // partial/full goods receiving (RECEIVE / RECEIVE_PARTIAL). Normalizes legacy single-item
 // payloads, protects server-side receiving totals, increments product stock & updates unit
 // cost/expiry upon receipt, tracks receiving_history, updates PO status, and writes an audit log.
-app.post('/api/purchase-orders', requireAuth, (req: Request, res: Response) => {
+app.post('/api/purchase-orders', requireRole('Supervisor', 'Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const reqUser = (req as any).user;
     const { action, newExpiryDate } = req.body;
@@ -3199,7 +3253,7 @@ app.get('/api/receipt-settings', (req: Request, res: Response) => {
 });
 
 // Updates store receipt branding & print layout settings (authenticated), logs an audit entry, and broadcasts
-app.post('/api/receipt-settings', requireAuth, (req: Request, res: Response) => {
+app.post('/api/receipt-settings', requireRole('Manager', 'Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { settings } = req.body;
     if (!settings) {
@@ -3292,8 +3346,8 @@ app.post('/api/cash-transfers', requireRole('Manager', 'Admin', 'Super Admin'), 
       category: 'Finance',
       action: isBankToPos ? 'BANK_TO_POS_FLOAT_REPLENISHMENT' : 'CASH_TRANSFER_TO_BANK',
       details: isBankToPos
-        ? `Manager ${transfer.manager_staff_name} replenished ₦${amtNum.toLocaleString()} float from ${transfer.bank_name || transfer.destination_bank_name || 'Bank'} to Cashier ${transfer.cashier_staff_name} (${transfer.cashier_staff_id}). New cashier float: ₦${remainingFloat.toLocaleString()}. Note: "${transfer.notes || ''}"`
-        : `Manager ${transfer.manager_staff_name} transferred ₦${amtNum.toLocaleString()} cash from Cashier ${transfer.cashier_staff_name} (${transfer.cashier_staff_id}) to ${transfer.destination_bank_name || 'Bank'} (${transfer.destination_account_number || ''}). Remaining cashier float: ₦${remainingFloat.toLocaleString()}. Note: "${transfer.notes || ''}"`,
+        ? `Manager ${transfer.manager_staff_name} replenished ${getServerCurrency()}${amtNum.toLocaleString()} float from ${transfer.bank_name || transfer.destination_bank_name || 'Bank'} to Cashier ${transfer.cashier_staff_name} (${transfer.cashier_staff_id}). New cashier float: ${getServerCurrency()}${remainingFloat.toLocaleString()}. Note: "${transfer.notes || ''}"`
+        : `Manager ${transfer.manager_staff_name} transferred ${getServerCurrency()}${amtNum.toLocaleString()} cash from Cashier ${transfer.cashier_staff_name} (${transfer.cashier_staff_id}) to ${transfer.destination_bank_name || 'Bank'} (${transfer.destination_account_number || ''}). Remaining cashier float: ${getServerCurrency()}${remainingFloat.toLocaleString()}. Note: "${transfer.notes || ''}"`,
       severity: 'SUCCESS',
       metadata: {
         transfer_id: transfer.transfer_id,
@@ -3351,7 +3405,7 @@ app.post('/api/admin/reset', requireRole('Admin', 'Super Admin'), (req: Request,
  */
 const handleDatabaseBackup = (req: Request, res: Response) => {
   try {
-    const snapshot = sqliteDb.getSnapshot();
+    const snapshot = sqliteDb.getSnapshot({ includeStockMovements: true });
     const backupData = {
       system: 'SMARTSALES POS & INVENTORY',
       version: db.version || snapshot?.version || 1,
@@ -3366,6 +3420,7 @@ const handleDatabaseBackup = (req: Request, res: Response) => {
       auditLogs: snapshot?.auditLogs || db.auditLogs || [],
       cycleCounts: db.cycleCounts || snapshot?.cycleCounts || [],
       stockTransfers: db.stockTransfers || snapshot?.stockTransfers || [],
+      stockMovements: snapshot?.stockMovements || [],
       parkedOrders: db.parkedOrders || snapshot?.parkedOrders || [],
       voidedOrders: db.voidedOrders || snapshot?.voidedOrders || [],
       posTerminals: db.posTerminals || snapshot?.posTerminals || [],
@@ -3480,12 +3535,16 @@ const handleDatabaseRestore = (req: Request, res: Response) => {
       staff_role: (req as any).user?.role || staff_role || 'Staff',
       category: 'System',
       action: 'DATABASE_BACKUP_EXPORT',
-      details: `Database restored and synchronized from external backup file by ${operatorName}. Restored ${db.products.length} products, ${db.sales.length} sales, ${db.customers.length} customers, ${db.categories?.length || 0} categories.`,
+      details: `Database restored and synchronized from external backup file by ${operatorName}. Restored ${db.products.length} products, ${db.sales.length} sales, ${db.customers.length} customers, ${db.categories?.length || 0} categories${Array.isArray(backup.stockMovements) ? `, ${backup.stockMovements.length} stock movements` : ''}.`,
       severity: 'WARNING',
     });
     db.auditLogs.unshift(auditEntry);
 
+    if (Array.isArray(backup.stockMovements)) {
+      (db as any).stockMovements = backup.stockMovements;
+    }
     saveDatabase(db, { fullSnapshot: true, syncBackup: true });
+    delete (db as any).stockMovements;
     if (db.auditLogs.length > 500) {
       db.auditLogs = db.auditLogs.slice(0, 500);
     }

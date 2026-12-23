@@ -17,6 +17,7 @@ const ALL_PRINT_BODY_CLASSES = [
   'printing-inventory-expired',
   'printing-product-stock-account',
   'printing-discount-refund-return',
+  'printing-vat-report',
 ];
 
 // Remove any stale print mode classes from document.body before activating a new print target

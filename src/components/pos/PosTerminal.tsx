@@ -59,6 +59,7 @@ import { playScanSuccessBeep, playScanErrorBeep } from '../../utils/soundEffects
 import { BarcodeDiagnosticModal } from '../hardware/BarcodeDiagnosticModal';
 
 import { getCurrencySymbol } from '../../utils/currency';
+import { computeCartVatBreakdown } from '../../utils/vat';
 /** Props connecting PosTerminal with the parent shell's customer modal and parked-orders shortcut. */
 interface PosTerminalProps {
   onOpenCustomerModal: () => void;
@@ -121,7 +122,19 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     applyDiscountWithPin,
     applyPreApprovedRule,
     validateCartProfitMargin,
+    receiptSettings,
   } = usePos();
+
+  // Live inclusive VAT breakdown extracted from post-discount cart lines
+  const cartVatBreakdown = useMemo(() => {
+    return computeCartVatBreakdown(
+      cart,
+      (sn) => products.find(p => p.item_sn === sn),
+      customDiscount,
+      receiptSettings?.vat_enabled !== false,
+      Number(receiptSettings?.vat_rate ?? 7.5)
+    );
+  }, [cart, products, customDiscount, receiptSettings?.vat_enabled, receiptSettings?.vat_rate]);
 
   // Derived lists of active POS card terminals and commercial bank transfer accounts
   const activePosDevices = useMemo(() => {
@@ -693,8 +706,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
 
     const reason = discountReasonText.trim() 
-      ? `${discountReasonText.trim()} (${discountType === 'percent' ? `${num}%` : `₦${num.toLocaleString()}`})`
-      : `Manager Approved Discount (${discountType === 'percent' ? `${num}%` : `₦${num.toLocaleString()}`})`;
+      ? `${discountReasonText.trim()} (${discountType === 'percent' ? `${num}%` : `${getCurrencySymbol()}${num.toLocaleString()}`})`
+      : `Manager Approved Discount (${discountType === 'percent' ? `${num}%` : `${getCurrencySymbol()}${num.toLocaleString()}`})`;
 
     // Check store maximum discount percentage policy
     const maxPercentCap = discountSecurityConfig.max_discount_percent_cap || 100;
@@ -1500,6 +1513,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                     {getCurrencySymbol()}{cartFinalTotal.toLocaleString()}
                   </span>
                 </div>
+                {cartVatBreakdown.totalVat > 0 && (
+                  <div className="flex justify-between text-[11px] font-semibold text-sky-700 font-mono">
+                    <span>Incl. VAT ({cartVatBreakdown.vatRateApplied}%)</span>
+                    <span>{getCurrencySymbol()}{cartVatBreakdown.totalVat.toLocaleString()}</span>
+                  </div>
+                )}
               </div>
 
               {/* Payment Mode Selector Tabs */}

@@ -61,6 +61,7 @@ const TARGET_FIELDS: TargetField[] = [
   { key: 'expiry_date', label: 'Expiry Date', required: false, description: 'Date format YYYY-MM-DD (defaults to 30 days ahead)' },
   { key: 'supplier_id', label: 'Supplier ID', required: false, description: 'Vendor code e.g. SUP-00001 (defaults to primary supplier)' },
   { key: 'barcode', label: 'Barcode / EAN / UPC', required: false, description: 'Product barcode or EAN/UPC for handheld scanners' },
+  { key: 'is_vatable', label: 'VAT Status (VATable / Exempt)', required: false, description: 'Optional: Yes/True/VATable/1 for taxable items; blank or No for Exempt' },
 ];
 
 // Starter CSV template used both for downloadable templates and the one-click sample batch demo
@@ -316,6 +317,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
       expiry_date: ['expirydate', 'expiry', 'expdate', 'expirationdate', 'bestbefore'],
       supplier_id: ['supplierid', 'supplier', 'vendorid', 'vendor', 'suppliercode'],
       barcode: ['barcode', 'upc', 'ean', 'bar_code', 'scancode', 'gtin'],
+      is_vatable: ['isvatable', 'vatable', 'vat', 'taxable', 'taxstatus', 'tax'],
     };
 
     const patterns = searchPatterns[targetKey] || [];
@@ -428,6 +430,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
         expiry: getVal('expiry_date'),
         supplier: getVal('supplier_id'),
         barcode: getVal('barcode'),
+        is_vatable: getVal('is_vatable'),
       };
 
       // 1. Validate Product Name
@@ -498,6 +501,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
         supplier_id: supplierId,
         status: 'Active' as ProductStatus,
         barcode: rawValues.barcode ? rawValues.barcode.trim() : undefined,
+        is_vatable: ['true', 'yes', '1', 'vatable', 'taxable', 'vat', 'y'].includes((rawValues.is_vatable || '').trim().toLowerCase()),
       };
 
       return {

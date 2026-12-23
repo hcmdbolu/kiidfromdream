@@ -61,6 +61,7 @@ import {
 import { getCurrencySymbol } from '../../utils/currency';
 import { ProductStockAccountReport } from './ProductStockAccountReport';
 import { DiscountRefundReturnReport } from './DiscountRefundReturnReport';
+import { VatReport } from './VatReport';
 /** Props accepted by the ReportingDashboard component. */
 interface ReportingDashboardProps {
   /** Optional callback triggered from low-stock alerts to open a quick reorder PO for a supplier and SKU. */
@@ -105,7 +106,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   };
 
   // Active reporting view tab: Executive P&L (default), Discount/Refund/Return Ledger, or Product Stock Account Ledger
-  const [activeReportView, setActiveReportView] = useState<'EXECUTIVE' | 'DISCOUNT_REFUND_RETURN' | 'PRODUCT_STOCK_ACCOUNT'>('EXECUTIVE');
+  const [activeReportView, setActiveReportView] = useState<'EXECUTIVE' | 'DISCOUNT_REFUND_RETURN' | 'PRODUCT_STOCK_ACCOUNT' | 'VAT_REPORT'>('EXECUTIVE');
 
   // Active reporting period filter state (defaults to Today; custom range defaults to month-to-date)
   const [dateRange, setDateRange] = useState<ReportDateRange>('today');
@@ -497,6 +498,44 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     return rawRevs.map((v: number) => v * factor);
   };
 
+  /**
+   * Returns per-line inclusive VAT amounts snapshotted on a sale's items so Category,
+   * Product Matrix, and Trend breakdowns match Top KPI Card 5 (Ex-VAT Gross Profit) 100%.
+   */
+  const getSaleLineVatAmounts = (sale: any): number[] => {
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    const lineVats = items.map((it: any) => Math.max(0, Number(it.vat_amount) || 0));
+    const vatSum = lineVats.reduce((s: number, v: number) => s + v, 0);
+    const headerVat = typeof sale.total_vat_amount === 'number' ? Math.max(0, Number(sale.total_vat_amount) || 0) : 0;
+    if (vatSum <= 0 && headerVat > 0 && items.length > 0) {
+      const lineNets = getSaleLineNetRevenues(sale);
+      const netSum = lineNets.reduce((s: number, v: number) => s + v, 0);
+      if (netSum > 0) {
+        return lineNets.map((v: number) => (v / netSum) * headerVat);
+      }
+    }
+    return lineVats;
+  };
+
+  /**
+   * Returns per-line VAT reversed amounts for a refund's items (falling back to proportional
+   * header allocation if only `refund.total_vat_reversed` is populated).
+   */
+  const getRefundLineVatReversed = (ref: any, refItems: any[]): number[] => {
+    const lineVats = refItems.map((it: any) => Math.max(0, Number(it.vat_reversed_amount) || 0));
+    const vatSum = lineVats.reduce((s: number, v: number) => s + v, 0);
+    const headerVat = typeof ref.total_vat_reversed === 'number' ? Math.max(0, Number(ref.total_vat_reversed) || 0) : 0;
+    if (vatSum <= 0 && headerVat > 0 && refItems.length > 0) {
+      const lineAmts = refItems.map((it: any) => Math.max(0, Number(it.refund_amount) || 0));
+      const amtSum = lineAmts.reduce((s: number, v: number) => s + v, 0);
+      if (amtSum > 0) {
+        return lineAmts.map((v: number) => (v / amtSum) * headerVat);
+      }
+      return refItems.map(() => headerVat / refItems.length);
+    }
+    return lineVats;
+  };
+
   // Executive P&L Financial Calculations (accrual basis) with Dynamic Discount & Refund Deductions:
   // - Retail Gross Sales -> minus Discounts -> Gross Invoiced Sales -> minus Refunds -> Net Revenue
   // - Uses the exact same cost and base-unit resolvers as the Product Matrix & Category Breakdown
@@ -517,7 +556,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     grossQuantitySold, 
     returnedQuantity, 
     netQuantitySold, 
-    averageOrderValue 
+    averageOrderValue,
+    periodVatCollected,
+    periodVatReversed,
+    netVatPayable,
+    netRevenueExVat,
   } = useMemo(() => {
     let retailGross = 0;
     let totalDiscounts = 0;
@@ -525,6 +568,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let grossRev = 0;
     let grossCogs = 0;
     let grossQty = 0;
+    let vatCollected = 0;
 
     // Step 1: Accumulate retail gross sales, discounts, invoiced turnover, gross COGS, and base-unit volume
     relevantSales.forEach(sale => {
@@ -536,6 +580,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       totalDiscounts += disc;
       if (disc > 0) discountedCount += 1;
       grossRev += finalAmt;
+      if (typeof sale.total_vat_amount === 'number') {
+        vatCollected += Number(sale.total_vat_amount) || 0;
+      } else if (Array.isArray(sale.items)) {
+        sale.items.forEach(it => { vatCollected += Number(it.vat_amount) || 0; });
+      }
       
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(item => {
@@ -558,10 +607,16 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     let refAmount = 0;
     let retCogs = 0;
     let retQty = 0;
+    let vatReversed = 0;
 
     // Step 2: Accumulate refund amounts, restocked base quantities, and reversed COGS for returned items
     relevantRefunds.forEach(ref => {
       refAmount += Number(ref.refund_amount) || 0;
+      if (typeof ref.total_vat_reversed === 'number') {
+        vatReversed += Number(ref.total_vat_reversed) || 0;
+      } else if (Array.isArray(ref.items)) {
+        ref.items.forEach(it => { vatReversed += Number(it.vat_reversed_amount) || 0; });
+      }
       const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       if (ref.items && ref.items.length > 0) {
         ref.items.forEach(item => {
@@ -581,10 +636,16 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     });
 
     // Step 3: Derive net accrual P&L totals, gross profit, margin %, average order value, and discount rate
+    // Customer-facing Net Invoiced Sales (Incl. VAT) matches Cash/POS/Bank/Credit collections 1-to-1
     const netRev = Math.round((grossRev - refAmount) * 100) / 100;
+    const cleanVatCollected = Math.round(vatCollected * 100) / 100;
+    const cleanVatReversed = Math.round(vatReversed * 100) / 100;
+    const cleanNetVatPayable = Math.round((cleanVatCollected - cleanVatReversed) * 100) / 100;
+    // True Ex-VAT Revenue & Profit: avoids overstating margins by subtracting payable inclusive VAT
+    const netRevExVat = Math.round((netRev - cleanNetVatPayable) * 100) / 100;
     const netCostOfGoods = Math.round((grossCogs - retCogs) * 100) / 100;
-    const profit = Math.round(netRev - netCostOfGoods);
-    const margin = netRev > 0 ? Math.round((profit / netRev) * 100) : 0;
+    const profit = Math.round(netRevExVat - netCostOfGoods);
+    const margin = netRevExVat > 0 ? Math.round((profit / netRevExVat) * 100) : 0;
     const aov = relevantSales.length > 0 ? Math.round(netRev / relevantSales.length) : 0;
     const discountPct = retailGross > 0 ? Math.round((totalDiscounts / retailGross) * 1000) / 10 : 0;
 
@@ -606,6 +667,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       returnedQuantity: Math.round(retQty * 1000) / 1000,
       netQuantitySold: Math.max(0, Math.round((grossQty - retQty) * 1000) / 1000),
       averageOrderValue: aov,
+      periodVatCollected: cleanVatCollected,
+      periodVatReversed: cleanVatReversed,
+      netVatPayable: cleanNetVatPayable,
+      netRevenueExVat: netRevExVat,
     };
   }, [relevantSales, relevantRefunds, productBySnMap, saleByTxIdMap]);
 
@@ -1047,67 +1112,136 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.totalRev - a.totalRev);
   }, [employees, relevantSales, relevantRefunds, relevantDebtRepayments, saleByTxIdMap]);
 
-  // POS Terminal & Commercial Bank Account Audit Matrix:
+  // POS Terminal & Commercial Bank Account Audit Matrix (single-pass O(N) pre-aggregation):
   // Attributes single-tender sales, credit deposits, split legs, and debt repayments to each
   // configured POS terminal or bank transfer account, then deducts terminal-linked refunds
   const terminalBreakdown = useMemo(() => {
-    return posTerminals.map(term => {
-      let grossAmount = 0;
-      let count = 0;
+    const termById = new Map<string, (typeof posTerminals)[number]>();
+    const bankTermsByName = new Map<string, (typeof posTerminals)>();
+    const statsById = new Map<string, { grossAmount: number; count: number; refundAmount: number; refundCount: number }>();
 
-      // Match direct sales, credit down payments, and split-payment legs routed to this terminal/bank
-      relevantSales.forEach(s => {
-        if (s.payment_method === 'Credit / Pay Later') {
-          const depAmt = Number(s.deposit_amount) || 0;
-          if (depAmt > 0) {
-            const matchesTerminal = s.pos_terminal_id === term.id;
-            const matchesBank = term.type === 'BANK_TRANSFER_ACCOUNT' && (
-              s.bank_account_id === term.id ||
-              s.pos_terminal_id === term.id ||
-              (s.bank_name === term.bank_name && (s.bank_account_number === term.account_number || !s.bank_account_number))
-            );
+    for (let i = 0; i < posTerminals.length; i++) {
+      const t = posTerminals[i];
+      termById.set(t.id, t);
+      statsById.set(t.id, { grossAmount: 0, count: 0, refundAmount: 0, refundCount: 0 });
+      if (t.type === 'BANK_TRANSFER_ACCOUNT' && t.bank_name) {
+        const list = bankTermsByName.get(t.bank_name);
+        if (list) list.push(t); else bankTermsByName.set(t.bank_name, [t]);
+      }
+    }
 
-            if ((s.deposit_payment_method === 'POS' && matchesTerminal) ||
-                (s.deposit_payment_method === 'Bank Transfer' && (matchesBank || matchesTerminal))) {
-              grossAmount += depAmt;
-              count++;
+    const creditTerm = (termId: string, amount: number, touched: Set<string>) => {
+      if (touched.has(termId)) return;
+      const st = statsById.get(termId);
+      if (st) {
+        st.grossAmount += amount;
+        st.count += 1;
+        touched.add(termId);
+      }
+    };
+
+    // Match direct sales, credit down payments, and split-payment legs in one pass
+    for (let i = 0; i < relevantSales.length; i++) {
+      const s = relevantSales[i];
+      if (s.payment_method === 'Credit / Pay Later') {
+        const depAmt = Number(s.deposit_amount) || 0;
+        if (depAmt > 0) {
+          const touched = new Set<string>();
+          if (s.deposit_payment_method === 'POS') {
+            if (s.pos_terminal_id) creditTerm(s.pos_terminal_id, depAmt, touched);
+          } else if (s.deposit_payment_method === 'Bank Transfer') {
+            if (s.pos_terminal_id) creditTerm(s.pos_terminal_id, depAmt, touched);
+            if (s.bank_account_id) creditTerm(s.bank_account_id, depAmt, touched);
+            if (s.bank_name) {
+              const bankTerms = bankTermsByName.get(s.bank_name);
+              if (bankTerms) {
+                for (let j = 0; j < bankTerms.length; j++) {
+                  const bt = bankTerms[j];
+                  if (s.bank_account_number === bt.account_number || !s.bank_account_number) {
+                    creditTerm(bt.id, depAmt, touched);
+                  }
+                }
+              }
             }
           }
-        } else if (s.pos_terminal_id === term.id || (term.type === 'BANK_TRANSFER_ACCOUNT' && s.bank_name === term.bank_name && (s.bank_account_number === term.account_number || !s.bank_account_number))) {
-          grossAmount += s.final_amount;
-          count++;
-        } else if (s.payment_splits && s.payment_splits.length > 0) {
-          s.payment_splits.forEach(split => {
-            if (split.pos_terminal_id === term.id || (term.type === 'BANK_TRANSFER_ACCOUNT' && split.bank_name === term.bank_name)) {
-              grossAmount += split.amount;
-              count++;
+        }
+      } else {
+        const directMatched = new Set<string>();
+        if (s.pos_terminal_id && termById.has(s.pos_terminal_id)) {
+          creditTerm(s.pos_terminal_id, s.final_amount, directMatched);
+        }
+        if (s.bank_name) {
+          const bankTerms = bankTermsByName.get(s.bank_name);
+          if (bankTerms) {
+            for (let j = 0; j < bankTerms.length; j++) {
+              const bt = bankTerms[j];
+              if (s.bank_account_number === bt.account_number || !s.bank_account_number) {
+                creditTerm(bt.id, s.final_amount, directMatched);
+              }
             }
-          });
+          }
         }
-      });
-
-      // Include debt repayments received into this terminal or bank account
-      relevantDebtRepayments.forEach(rep => {
-        const targetId = rep.pos_terminal_id || rep.bank_account_id;
-        if (targetId === term.id || (term.type === 'BANK_TRANSFER_ACCOUNT' && rep.bank_name === term.bank_name)) {
-          grossAmount += Number(rep.amount_paid) || 0;
-          count++;
+        if (s.payment_splits && s.payment_splits.length > 0) {
+          for (let k = 0; k < s.payment_splits.length; k++) {
+            const split = s.payment_splits[k];
+            const splitMatched = new Set<string>(directMatched);
+            if (split.pos_terminal_id && termById.has(split.pos_terminal_id)) {
+              creditTerm(split.pos_terminal_id, split.amount, splitMatched);
+            }
+            if (split.bank_name) {
+              const bankTerms = bankTermsByName.get(split.bank_name);
+              if (bankTerms) {
+                for (let j = 0; j < bankTerms.length; j++) {
+                  creditTerm(bankTerms[j].id, split.amount, splitMatched);
+                }
+              }
+            }
+          }
         }
-      });
+      }
+    }
 
-      // Deduct refunds linked to this POS Terminal or Bank Account
-      const termRefunds = relevantRefunds.filter(r => r.pos_terminal_id === term.id);
-      const refundAmount = termRefunds.reduce((sum, r) => sum + (Number(r.refund_amount) || 0), 0);
-      const refundCount = termRefunds.length;
-      const netAmount = Math.max(0, grossAmount - refundAmount);
+    // Include debt repayments received into each terminal or bank account in one pass
+    for (let i = 0; i < relevantDebtRepayments.length; i++) {
+      const rep = relevantDebtRepayments[i];
+      const amt = Number(rep.amount_paid) || 0;
+      const touched = new Set<string>();
+      const targetId = rep.pos_terminal_id || rep.bank_account_id;
+      if (targetId && termById.has(targetId)) {
+        creditTerm(targetId, amt, touched);
+      }
+      if (rep.bank_name) {
+        const bankTerms = bankTermsByName.get(rep.bank_name);
+        if (bankTerms) {
+          for (let j = 0; j < bankTerms.length; j++) {
+            creditTerm(bankTerms[j].id, amt, touched);
+          }
+        }
+      }
+    }
 
+    // Deduct refunds linked to each POS terminal or bank account in one pass
+    for (let i = 0; i < relevantRefunds.length; i++) {
+      const r = relevantRefunds[i];
+      if (r.pos_terminal_id) {
+        const st = statsById.get(r.pos_terminal_id);
+        if (st) {
+          st.refundAmount += Number(r.refund_amount) || 0;
+          st.refundCount += 1;
+        }
+      }
+    }
+
+    return posTerminals.map(term => {
+      const st = statsById.get(term.id) || { grossAmount: 0, count: 0, refundAmount: 0, refundCount: 0 };
+      const netAmount = Math.max(0, st.grossAmount - st.refundAmount);
       return {
         ...term,
-        count,
+        count: st.count,
         amount: netAmount,
-        grossAmount,
-        refundAmount,
-        refundCount,
+        grossAmount: st.grossAmount,
+        refundAmount: st.refundAmount,
+        refundCount: st.refundCount,
       };
     }).sort((a, b) => b.amount - a.amount);
   }, [posTerminals, relevantSales, relevantRefunds, relevantDebtRepayments]);
@@ -1189,19 +1323,45 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       .slice(0, 3);
   }, [relevantSales, relevantRefunds]);
 
-  // Staff Performance Leaderboard: ranks employees by net sales revenue alongside discounts and refunds
+  // Staff Performance Leaderboard (single-pass O(N) grouping): ranks employees by net sales revenue alongside discounts and refunds
   const staffPerformance = useMemo(() => {
+    const salesByStaff = new Map<string, SaleTransaction[]>();
+    for (let i = 0; i < relevantSales.length; i++) {
+      const s = relevantSales[i];
+      const list = salesByStaff.get(s.staff_id);
+      if (list) list.push(s); else salesByStaff.set(s.staff_id, [s]);
+    }
+    const refundsByStaff = new Map<string, typeof relevantRefunds>();
+    for (let i = 0; i < relevantRefunds.length; i++) {
+      const r = relevantRefunds[i];
+      const orig = saleByTxIdMap.get(r.original_transaction_id);
+      const targetStaffId = orig ? orig.staff_id : r.staff_id;
+      if (targetStaffId) {
+        const list = refundsByStaff.get(targetStaffId);
+        if (list) list.push(r); else refundsByStaff.set(targetStaffId, [r]);
+      }
+    }
+
     return employees.map(emp => {
-      const empSales = relevantSales.filter(s => s.staff_id === emp.staff_id);
-      const grossRev = empSales.reduce((acc, s) => acc + (s.final_amount || 0), 0);
-      const retailGross = empSales.reduce((acc, s) => acc + (s.total_amount || ((s.final_amount || 0) + (s.discount_applied || 0))), 0);
-      const totalDiscounts = empSales.reduce((acc, s) => acc + (s.discount_applied || 0), 0);
-      const discountOrdersCount = empSales.filter(s => (s.discount_applied || 0) > 0).length;
-      const empRefunds = relevantRefunds.filter(r => {
-        const orig = saleByTxIdMap.get(r.original_transaction_id);
-        return orig ? orig.staff_id === emp.staff_id : r.staff_id === emp.staff_id;
-      });
-      const refundTotal = empRefunds.reduce((acc, r) => acc + (Number(r.refund_amount) || 0), 0);
+      const empSales = salesByStaff.get(emp.staff_id) || [];
+      let grossRev = 0;
+      let retailGross = 0;
+      let totalDiscounts = 0;
+      let discountOrdersCount = 0;
+      for (let i = 0; i < empSales.length; i++) {
+        const s = empSales[i];
+        const fAmt = s.final_amount || 0;
+        const dAmt = s.discount_applied || 0;
+        grossRev += fAmt;
+        retailGross += (s.total_amount || (fAmt + dAmt));
+        totalDiscounts += dAmt;
+        if (dAmt > 0) discountOrdersCount += 1;
+      }
+      const empRefunds = refundsByStaff.get(emp.staff_id) || [];
+      let refundTotal = 0;
+      for (let i = 0; i < empRefunds.length; i++) {
+        refundTotal += Number(empRefunds[i].refund_amount) || 0;
+      }
       const netRev = Math.max(0, grossRev - refundTotal);
       const orders = empSales.length;
       return {
@@ -1216,7 +1376,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         refundCount: empRefunds.length,
       };
     }).sort((a, b) => b.revenue - a.revenue);
-  }, [employees, relevantSales, relevantRefunds, sales]);
+  }, [employees, relevantSales, relevantRefunds, saleByTxIdMap]);
 
   // Inventory Risk Alerts: products expiring within 3 days (or already expired) and items at/below reorder level
   const expiringProducts = useMemo(() => {
@@ -1267,7 +1427,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         buckets[key] = { label, revenue: 0, cogs: 0, profit: 0, count: 0 };
       }
 
-      const rev = Number(sale.final_amount) || 0;
+      const rawRev = Number(sale.final_amount) || 0;
+      const saleVat = typeof sale.total_vat_amount === 'number'
+        ? Math.max(0, Number(sale.total_vat_amount) || 0)
+        : (Array.isArray(sale.items) ? sale.items.reduce((s, it) => s + (Math.max(0, Number(it.vat_amount) || 0)), 0) : 0);
+      const rev = Math.max(0, rawRev - saleVat);
       let cost = 0;
       if (sale.items && sale.items.length > 0) {
         sale.items.forEach(it => {
@@ -1314,7 +1478,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       if (!buckets[key]) {
         buckets[key] = { label, revenue: 0, cogs: 0, profit: 0, count: 0 };
       }
-      const refAmt = Number(ref.refund_amount) || 0;
+      const rawRefAmt = Number(ref.refund_amount) || 0;
+      const refVat = typeof ref.total_vat_reversed === 'number'
+        ? Math.max(0, Number(ref.total_vat_reversed) || 0)
+        : (Array.isArray(ref.items) ? ref.items.reduce((s, it) => s + (Math.max(0, Number(it.vat_reversed_amount) || 0)), 0) : 0);
+      const refAmt = Math.max(0, rawRefAmt - refVat);
       const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       let retCost = 0;
       if (ref.items && ref.items.length > 0) {
@@ -1351,17 +1519,19 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const categoryProfitData = useMemo(() => {
     const catMap: { [cat: string]: { category: string; revenue: number; cogs: number; profit: number; qty: number } } = {};
 
-    // 1. Aggregate post-discount net revenue, historical COGS, and base-unit volume per category
+    // 1. Aggregate post-discount Ex-VAT net revenue, historical COGS, and base-unit volume per category
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
         const netLineRevs = getSaleLineNetRevenues(sale);
+        const lineVats = getSaleLineVatAmounts(sale);
         sale.items.forEach((item, idx) => {
           const prod = productBySnMap.get(item.item_sn);
           const cat = prod?.product_category || 'General';
           if (!catMap[cat]) {
             catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
           }
-          const itemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const grossItemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const itemRev = Math.max(0, grossItemRev - (lineVats[idx] || 0));
           const unitCost = resolveSaleLineUnitCost(item, prod);
           const itemCost = unitCost * item.quantity_sold;
 
@@ -1376,7 +1546,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         if (!catMap[cat]) {
           catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
         }
-        const itemRev = sale.final_amount || 0;
+        const saleVat = Math.max(0, Number(sale.total_vat_amount) || 0);
+        const itemRev = Math.max(0, (sale.final_amount || 0) - saleVat);
         const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
           ? prod.item_cost
           : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
@@ -1389,7 +1560,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // 2. Deduct period refunds and reversed COGS from their matching category
+    // 2. Deduct period refunds (Ex-VAT) and reversed COGS from their matching category
     relevantRefunds.forEach(ref => {
       const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       const refItems = Array.isArray(ref.items) && ref.items.length > 0
@@ -1398,15 +1569,17 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const lineAmtSum = refItems.reduce((s: number, it: any) => s + (Number(it.refund_amount) || 0), 0);
       const targetRefAmt = Number(ref.refund_amount) || 0;
       const amtScale = lineAmtSum > 0 && Math.abs(lineAmtSum - targetRefAmt) > 0.01 ? (targetRefAmt / lineAmtSum) : 1;
+      const lineVatRevs = getRefundLineVatReversed(ref, refItems);
 
-      refItems.forEach((it: any) => {
+      refItems.forEach((it: any, idx: number) => {
         const prod = it.item_sn ? productBySnMap.get(it.item_sn) : undefined;
         const cat = prod?.product_category || 'General';
         if (!catMap[cat]) {
           catMap[cat] = { category: cat, revenue: 0, cogs: 0, profit: 0, qty: 0 };
         }
         const qtyRef = Number(it.quantity_refunded) || 0;
-        const amtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const grossAmtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const amtRef = Math.max(0, grossAmtRef - (lineVatRevs[idx] || 0));
         const unitCost = resolveRefundLineUnitCost(it, origSale, prod);
         const costRef = unitCost * qtyRef;
 
@@ -1456,10 +1629,11 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const productProfitabilityMatrix = useMemo(() => {
     const pStats: { [sn: string]: { sn: string; name: string; category: string; qty: number; revenue: number; cogs: number; profit: number; currentCost: number; currentPrice: number } } = {};
 
-    // 1. Accumulate post-discount net revenue, historical COGS, and base-unit volume per product SKU
+    // 1. Accumulate post-discount Ex-VAT net revenue, historical COGS, and base-unit volume per product SKU
     relevantSales.forEach(sale => {
       if (sale.items && sale.items.length > 0) {
         const netLineRevs = getSaleLineNetRevenues(sale);
+        const lineVats = getSaleLineVatAmounts(sale);
         sale.items.forEach((item, idx) => {
           const prod = productBySnMap.get(item.item_sn);
           if (!pStats[item.item_sn]) {
@@ -1475,7 +1649,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
               currentPrice: prod?.selling_price || item.unit_price,
             };
           }
-          const itemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const grossItemRev = netLineRevs[idx] ?? (item.total_amount || (item.unit_price * item.quantity_sold));
+          const itemRev = Math.max(0, grossItemRev - (lineVats[idx] || 0));
           const unitCost = resolveSaleLineUnitCost(item, prod);
           const itemCost = unitCost * item.quantity_sold;
 
@@ -1499,7 +1674,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             currentPrice: prod?.selling_price || (sale.unit_price || 0),
           };
         }
-        const itemRev = sale.final_amount || 0;
+        const saleVat = Math.max(0, Number(sale.total_vat_amount) || 0);
+        const itemRev = Math.max(0, (sale.final_amount || 0) - saleVat);
         const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
           ? prod.item_cost
           : (sale.unit_price ? sale.unit_price * 0.6 : 2500);
@@ -1512,7 +1688,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       }
     });
 
-    // 2. Deduct returned items (including cross-day refunds for SKUs with no new sale in this period)
+    // 2. Deduct returned items (Ex-VAT, including cross-day refunds for SKUs with no new sale in this period)
     relevantRefunds.forEach(ref => {
       const origSale = saleByTxIdMap.get(ref.original_transaction_id);
       const refItems = Array.isArray(ref.items) && ref.items.length > 0
@@ -1521,8 +1697,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       const lineAmtSum = refItems.reduce((s: number, it: any) => s + (Number(it.refund_amount) || 0), 0);
       const targetRefAmt = Number(ref.refund_amount) || 0;
       const amtScale = lineAmtSum > 0 && Math.abs(lineAmtSum - targetRefAmt) > 0.01 ? (targetRefAmt / lineAmtSum) : 1;
+      const lineVatRevs = getRefundLineVatReversed(ref, refItems);
 
-      refItems.forEach((it: any) => {
+      refItems.forEach((it: any, idx: number) => {
         const sn = it.item_sn || 'UNKNOWN-SKU';
         const prod = productBySnMap.get(sn);
         if (!pStats[sn]) {
@@ -1539,7 +1716,8 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
           };
         }
         const qtyRef = Number(it.quantity_refunded) || 0;
-        const amtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const grossAmtRef = (lineAmtSum > 0 ? (Number(it.refund_amount) || 0) * amtScale : targetRefAmt / refItems.length);
+        const amtRef = Math.max(0, grossAmtRef - (lineVatRevs[idx] || 0));
         const unitCost = resolveRefundLineUnitCost(it, origSale, prod);
         const costRef = unitCost * qtyRef;
 
@@ -1580,9 +1758,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     }).sort((a, b) => b.profit - a.profit);
   }, [relevantSales, relevantRefunds, productBySnMap, saleByTxIdMap]);
 
-  // 6-Step Financial Bridge (Cash Flow & Margin Waterfall) from Retail Gross Sales down to Gross Profit
+  // Financial Bridge (Cash Flow & Margin Waterfall) from Retail Gross Sales down to Gross Profit (Ex-VAT)
   const waterfallData = useMemo(() => {
-    return [
+    const steps: Array<{ step: number; title: string; subtitle: string; amount: number; delta: number; type: string; color: string }> = [
       {
         step: 1,
         title: 'Retail Invoiced Sales',
@@ -1613,14 +1791,27 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       {
         step: 4,
         title: 'Net Invoiced Turnover (Accrual)',
-        subtitle: `Recognized invoice turnover (${creditDebtSummary.periodNewDebtIncurred > 0 ? `includes ₦${creditDebtSummary.periodNewDebtIncurred.toLocaleString()} uncollected credit` : 'all liquid'})`,
+        subtitle: `Recognized invoice turnover (${creditDebtSummary.periodNewDebtIncurred > 0 ? `includes ${getCurrencySymbol()}${creditDebtSummary.periodNewDebtIncurred.toLocaleString()} uncollected credit` : 'all liquid'})`,
         amount: netRevenue,
         delta: netRevenue,
         type: 'subtotal',
         color: 'blue',
       },
+    ];
+    if (netVatPayable > 0) {
+      steps.push({
+        step: steps.length + 1,
+        title: 'Less: Inclusive VAT Payable',
+        subtitle: 'Collected output VAT net of refund reversals (remittable tax)',
+        amount: netVatPayable,
+        delta: -netVatPayable,
+        type: 'deduction',
+        color: 'indigo',
+      });
+    }
+    steps.push(
       {
-        step: 5,
+        step: steps.length + 1,
         title: 'Wholesale Cost of Goods (COGS)',
         subtitle: 'Historical unit inventory acquisition cost',
         amount: netCogs,
@@ -1629,16 +1820,17 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         color: 'slate',
       },
       {
-        step: 6,
+        step: steps.length + 1,
         title: 'Bottom-Line Realized Gross Profit',
-        subtitle: `${profitMargin}% Gross Margin on goods delivered`,
+        subtitle: `${profitMargin}% Gross Margin (Ex-VAT) on goods delivered`,
         amount: grossProfit,
         delta: grossProfit,
         type: 'total',
         color: 'emerald',
-      },
-    ];
-  }, [retailGrossSales, totalDiscountsGiven, discountPercentageOfSales, discountedSalesCount, totalRefundAmount, totalRefundCount, netRevenue, netCogs, grossProfit, profitMargin]);
+      }
+    );
+    return steps;
+  }, [retailGrossSales, totalDiscountsGiven, discountPercentageOfSales, discountedSalesCount, totalRefundAmount, totalRefundCount, netRevenue, netVatPayable, netCogs, grossProfit, profitMargin, creditDebtSummary.periodNewDebtIncurred]);
 
   /** Triggers browser printing scoped to the full Executive Audit & Reconciliation sheet. */
   const handlePrintReport = () => {
@@ -1971,6 +2163,17 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
         >
           Product Stock Account (Daily Ledger)
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveReportView('VAT_REPORT')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeReportView === 'VAT_REPORT'
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          VAT Report
+        </button>
       </div>
 
       {activeReportView === 'DISCOUNT_REFUND_RETURN' && (
@@ -1982,6 +2185,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
       {activeReportView === 'PRODUCT_STOCK_ACCOUNT' && (
         <div id="printable-product-stock-account-wrapper">
           <ProductStockAccountReport />
+        </div>
+      )}
+
+      {activeReportView === 'VAT_REPORT' && (
+        <div id="printable-vat-report-wrapper">
+          <VatReport />
         </div>
       )}
 
@@ -2242,11 +2451,23 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             {getCurrencySymbol()}{netRevenue.toLocaleString()}
           </div>
           <div className="text-xs text-slate-500 flex items-center justify-between gap-2">
-            <span>Accrual Billed</span>
+            <span>Incl. VAT (Till Match)</span>
             <span className="text-emerald-700 font-semibold font-mono" title="Actual collected cash inflow">
               {getCurrencySymbol()}{paymentReconciliation.totalReconciled.toLocaleString()} collected
             </span>
           </div>
+          {netVatPayable !== 0 && (
+            <div className="pt-1.5 mt-0.5 border-t border-slate-100 space-y-0.5 text-[11px] font-mono">
+              <div className="flex items-center justify-between text-sky-800">
+                <span className="font-sans font-semibold">Less: Inclusive VAT Payable</span>
+                <span>-{getCurrencySymbol()}{netVatPayable.toLocaleString()}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-800 font-bold">
+                <span className="font-sans">Net Revenue (Ex-VAT)</span>
+                <span>{getCurrencySymbol()}{netRevenueExVat.toLocaleString()}</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Card 5: Realized Gross Profit */}
@@ -2259,7 +2480,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             {getCurrencySymbol()}{grossProfit.toLocaleString()}
           </div>
           <div className={`text-xs font-semibold flex items-center justify-between gap-2 ${grossProfit < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-            <span>{profitMargin}% Net Margin</span>
+            <span>{profitMargin}% Margin{netVatPayable !== 0 ? ' (Ex-VAT)' : ''}</span>
             <span className="text-slate-500 text-[11px] font-normal font-mono">COGS {getCurrencySymbol()}{netCogs.toLocaleString()}</span>
           </div>
         </div>
@@ -2966,7 +3187,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       <th className="py-2.5 px-4 text-right">Unit Price ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-right">Gross Sales ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-right">Discount ({getCurrencySymbol()})</th>
-                      <th className="py-2.5 px-4 text-right">Net Sales ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right" title={netVatPayable > 0 ? 'Ex-VAT Net Sales (inclusive VAT deducted for accurate margin parity with P&L Card 5)' : 'Net Sales after discounts and returns'}>
+                        Net Sales ({getCurrencySymbol()}){netVatPayable > 0 ? ' Ex-VAT' : ''}
+                      </th>
                       <th className="py-2.5 px-4 text-center">Period</th>
                     </tr>
                   </thead>
@@ -3134,7 +3357,9 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                       <th className="py-2.5 px-4">Category</th>
                       <th className="py-2.5 px-4 text-center">Volume Sold</th>
                       <th className="py-2.5 px-4 text-center">Volume Available</th>
-                      <th className="py-2.5 px-4 text-right">Net Sales ({getCurrencySymbol()})</th>
+                      <th className="py-2.5 px-4 text-right" title={netVatPayable > 0 ? 'Ex-VAT Net Sales (inclusive VAT deducted for accurate margin parity with P&L Card 5)' : 'Net Sales after discounts and returns'}>
+                        Net Sales ({getCurrencySymbol()}){netVatPayable > 0 ? ' Ex-VAT' : ''}
+                      </th>
                       <th className="py-2.5 px-4 text-right">Historical COGS ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-right">Gross Profit ({getCurrencySymbol()})</th>
                       <th className="py-2.5 px-4 text-center">Margin %</th>
@@ -4430,8 +4655,13 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <span className="font-bold text-rose-700">-{getCurrencySymbol()}{totalRefundAmount.toLocaleString()}</span>
           </div>
           <div>
-            <span className="text-[10px] text-slate-500 block">NET SALES REVENUE:</span>
+            <span className="text-[10px] text-slate-500 block">NET INVOICED (INCL. VAT):</span>
             <span className="font-bold text-emerald-800">{getCurrencySymbol()}{netRevenue.toLocaleString()}</span>
+            {netVatPayable !== 0 && (
+              <span className="block text-[9px] text-sky-800">
+                Less VAT: -{getCurrencySymbol()}{netVatPayable.toLocaleString()} | Ex-VAT: {getCurrencySymbol()}{netRevenueExVat.toLocaleString()}
+              </span>
+            )}
           </div>
           <div>
             <span className="text-[10px] text-slate-500 block">NET GROSS PROFIT:</span>
@@ -4651,7 +4881,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
                   <th className="py-1.5 px-2">Category</th>
                   <th className="py-1.5 px-2 text-right">Volume Sold</th>
                   <th className="py-1.5 px-2 text-right">Volume Available</th>
-                  <th className="py-1.5 px-2 text-right">Net Sales ({getCurrencySymbol()})</th>
+                  <th className="py-1.5 px-2 text-right">Net Sales ({getCurrencySymbol()}){netVatPayable > 0 ? ' Ex-VAT' : ''}</th>
                   <th className="py-1.5 px-2 text-right">Historical COGS ({getCurrencySymbol()})</th>
                   <th className="py-1.5 px-2 text-right">Gross Profit ({getCurrencySymbol()})</th>
                   <th className="py-1.5 px-2 text-center">Margin %</th>

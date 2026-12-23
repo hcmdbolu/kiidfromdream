@@ -69,6 +69,11 @@ export const DEFAULT_RECEIPT_CONFIG = {
   show_cashier_name: true,
   show_tax_details: true,
   paper_width: '80mm',
+  country_code: 'NG',
+  currency_code: 'NGN',
+  currency_symbol: '₦',
+  vat_enabled: true,
+  vat_rate: 7.5,
   updated_at: '2026-10-01T00:00:00.000Z',
   updated_by_staff_name: 'System Admin',
 };
@@ -272,6 +277,7 @@ export class PosDatabase {
       this.safeAddColumn('products', 'bulk_item_cost', 'REAL');
       this.safeAddColumn('products', 'allow_loose_sales', 'INTEGER DEFAULT 1');
       this.safeAddColumn('products', 'barcode', 'TEXT');
+      this.safeAddColumn('products', 'is_vatable', 'INTEGER DEFAULT 0');
 
       // 2. Sales table migrations: invoicing, terminal/bank metadata, split payments, discounts, historical import tags, and sortable date indexes
       this.safeAddColumn('sales', 'invoice_number', 'TEXT');
@@ -290,6 +296,7 @@ export class PosDatabase {
       this.safeAddColumn('sales', 'migration_batch_id', 'TEXT');
       this.safeAddColumn('sales', 'date_key', 'TEXT');
       this.safeAddColumn('sales', 'sort_ts', 'INTEGER DEFAULT 0');
+      this.safeAddColumn('sales', 'total_vat_amount', 'REAL DEFAULT 0');
 
       // 3. Refunds table migrations: disbursement channels, manager authorization, multi-item payload, and partial-refund tracking
       this.safeAddColumn('refunds', 'payment_method', "TEXT DEFAULT 'Cash'");
@@ -304,6 +311,7 @@ export class PosDatabase {
       this.safeAddColumn('refunds', 'disbursement_channel', "TEXT DEFAULT 'ORIGINAL_CHANNEL'");
       this.safeAddColumn('refunds', 'cashier_staff_id', 'TEXT');
       this.safeAddColumn('refunds', 'bank_account_id', 'TEXT');
+      this.safeAddColumn('refunds', 'total_vat_reversed', 'REAL DEFAULT 0');
 
       // 4. Discount rules table migrations: item vs. basket scope, monetary cap, and manager PIN approval flag
       this.safeAddColumn('discount_rules', 'scope', "TEXT DEFAULT 'BASKET'");
@@ -312,6 +320,7 @@ export class PosDatabase {
 
       // 5. Receipt settings migrations: thermal paper width support (e.g. 58mm vs 80mm)
       this.safeAddColumn('receipt_settings', 'paper_width', "TEXT DEFAULT '80mm'");
+      this.safeAddColumn('receipt_settings', 'vat_rate', 'REAL DEFAULT 7.5');
 
       // 6. POS Terminals & Bank accounts migrations: default flag, provider metadata, settlement account info, and counter location
       this.safeAddColumn('pos_terminals', 'is_default', 'INTEGER DEFAULT 0');
@@ -2661,7 +2670,7 @@ export class PosDatabase {
               status: Boolean(refundRecord.is_full_refund) ? 'RETURNED' : 'PARTIALLY_RETURNED',
               notes: creditToReverse > 0
                 ? `Return credit reversal (${refundRecord.refund_id}): ${refundRecord.reason || 'Goods returned'}`
-                : `Goods returned after full payment (${refundRecord.refund_id}, cash/direct refund ₦${requestedAmt.toLocaleString()}): ${refundRecord.reason || 'Goods returned'}`,
+                : `Goods returned after full payment (${refundRecord.refund_id}, cash/direct refund ${this.getCurrencySymbol()}${requestedAmt.toLocaleString()}): ${refundRecord.reason || 'Goods returned'}`,
             });
           } else {
             refundRecord.credit_reversed_amount = 0;
@@ -2704,7 +2713,7 @@ export class PosDatabase {
         staff_role: 'Manager',
         category: 'REFUNDS',
         action: 'REFUND_PROCESSED',
-        details: `${Boolean(refundRecord.is_full_refund) ? 'Full Refund' : 'Partial Refund'} ${refundId} for ₦${(Number(refundRecord.refund_amount) || 0).toLocaleString()} on Txn ${origTxId || 'N/A'}. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
+        details: `${Boolean(refundRecord.is_full_refund) ? 'Full Refund' : 'Partial Refund'} ${refundId} for ${this.getCurrencySymbol()}${(Number(refundRecord.refund_amount) || 0).toLocaleString()} on Txn ${origTxId || 'N/A'}. Deducted from: ${paymentTarget}. Authorized by: ${staffName}.`,
         severity: 'WARNING',
         data: JSON.stringify({
           refund_id: refundId,
@@ -3260,7 +3269,7 @@ export class PosDatabase {
           category: 'CycleCount',
           action: 'CYCLE_COUNT_RECONCILED',
           severity: discrepancyCount > 0 ? 'WARNING' : 'INFO',
-          details: `Batch Physical Stocktake completed (${countRecords.length} items counted, ${discrepancyCount} discrepancies found, net cost impact: ₦${Math.round(totalVarianceCost).toLocaleString()}). Stock reconciled: ${adjustStock ? 'YES' : 'NO'}. Inspector: ${first.staff_name || 'Supervisor'}.`,
+          details: `Batch Physical Stocktake completed (${countRecords.length} items counted, ${discrepancyCount} discrepancies found, net cost impact: ${this.getCurrencySymbol()}${Math.round(totalVarianceCost).toLocaleString()}). Stock reconciled: ${adjustStock ? 'YES' : 'NO'}. Inspector: ${first.staff_name || 'Supervisor'}.`,
           metadata: {
             batchSize: countRecords.length,
             discrepancyCount,
@@ -3641,7 +3650,7 @@ export class PosDatabase {
         category: 'Finance',
         action: 'DEBT_REPAYMENT_RECORDED',
         severity: 'INFO',
-        details: `Customer debt repayment of ₦${Number(repayment.amount_paid).toLocaleString()} received from ${repayment.customer_name} (${repayment.customer_id})${channelDetail}${refDetail}. Balance: ₦${prevBal.toLocaleString()} -> ₦${newBal.toLocaleString()}. Received by: ${repayment.staff_name || 'Staff'}.`,
+        details: `Customer debt repayment of ${this.getCurrencySymbol()}${Number(repayment.amount_paid).toLocaleString()} received from ${repayment.customer_name} (${repayment.customer_id})${channelDetail}${refDetail}. Balance: ${this.getCurrencySymbol()}${prevBal.toLocaleString()} -> ${this.getCurrencySymbol()}${newBal.toLocaleString()}. Received by: ${repayment.staff_name || 'Staff'}.`,
         metadata: {
           repayment_id: id,
           customer_id: repayment.customer_id,
@@ -3731,12 +3740,13 @@ export class PosDatabase {
       `).run(newBal, JSON.stringify(cust), params.customer_id);
 
       // 4. Write a WARNING-level Finance audit log capturing mode, reason, and authorizing manager
+      const cur = this.getCurrencySymbol();
       const modeDesc =
         params.mode === 'SYNC_TO_LEDGER'
-          ? `Synced stored balance to ledger receipts (₦${prevBal.toLocaleString()} -> ₦${newBal.toLocaleString()})`
+          ? `Synced stored balance to ledger receipts (${cur}${prevBal.toLocaleString()} -> ${cur}${newBal.toLocaleString()})`
           : params.mode === 'DEBIT_ADJUSTMENT'
-            ? `Posted audited debit adjustment (+₦${cleanAmt.toLocaleString()}) reconciling balance at ₦${newBal.toLocaleString()}`
-            : `Posted audited credit adjustment (-₦${cleanAmt.toLocaleString()}) reconciling balance at ₦${newBal.toLocaleString()}`;
+            ? `Posted audited debit adjustment (+${cur}${cleanAmt.toLocaleString()}) reconciling balance at ${cur}${newBal.toLocaleString()}`
+            : `Posted audited credit adjustment (-${cur}${cleanAmt.toLocaleString()}) reconciling balance at ${cur}${newBal.toLocaleString()}`;
 
       this.addAuditLog({
         id: `AUD-RECON-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -4029,11 +4039,28 @@ export class PosDatabase {
   }
 
   /**
+   * Returns the active store currency symbol from `receipt_settings`, defaulting to `₦`.
+   */
+  public getCurrencySymbol(): string {
+    try {
+      const cfg = this.getReceiptSettings();
+      if (cfg && typeof cfg.currency_symbol === 'string' && cfg.currency_symbol.trim()) {
+        return cfg.currency_symbol.trim();
+      }
+    } catch {
+      // Fallback safely during early bootstrap
+    }
+    return '₦';
+  }
+
+  /**
    * Aggregates database metadata and every operational/configuration table into a single
    * centralized JSON snapshot for frontend state hydration, backup export, or diagnostics.
-   * Accepts an optional `auditLogLimit` to cap audit log rows returned in large databases.
+   * Accepts an optional `auditLogLimit` to cap audit log rows returned in large databases,
+   * and `includeStockMovements` (default false) so manual JSON backups carry the full ledger
+   * without bloating normal boot payloads.
    */
-  public getSnapshot(options?: { auditLogLimit?: number }): any {
+  public getSnapshot(options?: { auditLogLimit?: number; includeStockMovements?: boolean }): any {
     const meta = this.getMetadata();
     return {
       version: meta.version,
@@ -4050,6 +4077,7 @@ export class PosDatabase {
         : this.getTable('audit_logs'),
       cycleCounts: this.getTable('cycle_counts'),
       stockTransfers: this.getTable('stock_transfers'),
+      ...(options?.includeStockMovements ? { stockMovements: this.getTable('stock_movements') } : {}),
       parkedOrders: this.getParkedOrders(),
       voidedOrders: this.getTable('voided_orders'),
       posTerminals: this.getTable('pos_terminals'),
@@ -4154,6 +4182,24 @@ export class PosDatabase {
       }
       if (Array.isArray(snapshot.stockTransfers)) {
         for (const st of snapshot.stockTransfers) this.addStockTransfer(st);
+      }
+      if (Array.isArray(snapshot.stockMovements)) {
+        this.db.exec('DELETE FROM stock_movements;');
+        const mvStmt = this.db.prepare(`
+          INSERT OR REPLACE INTO stock_movements (movement_id, timestamp, item_sn, movement_type, reference_id, data)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const mv of snapshot.stockMovements) {
+          if (!mv || !mv.movement_id) continue;
+          mvStmt.run(
+            String(mv.movement_id),
+            mv.timestamp || new Date().toISOString(),
+            String(mv.item_sn || ''),
+            String(mv.movement_type || 'ADJUSTMENT'),
+            mv.reference_id ? String(mv.reference_id) : '',
+            JSON.stringify(mv)
+          );
+        }
       }
       if (Array.isArray(snapshot.parkedOrders)) {
         this.syncParkedOrders(snapshot.parkedOrders);

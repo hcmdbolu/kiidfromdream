@@ -180,6 +180,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
     bulk_selling_price: 0,
     bulk_item_cost: 0,
     allow_loose_sales: true,
+    is_vatable: false,
   });
 
   const now = new Date();
@@ -285,6 +286,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
       bulk_selling_price: 0,
       bulk_item_cost: 0,
       allow_loose_sales: true,
+      is_vatable: false,
     });
     setIsModalOpen(true);
   };
@@ -325,6 +327,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
       bulk_selling_price: product.bulk_selling_price ?? (product.selling_price * (product.conversion_factor || 24)),
       bulk_item_cost: product.bulk_item_cost ?? (product.item_cost * (product.conversion_factor || 24)),
       allow_loose_sales: product.allow_loose_sales !== false,
+      is_vatable: Boolean(product.is_vatable),
     });
     setIsModalOpen(true);
   };
@@ -376,6 +379,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
       bulk_selling_price: formData.has_bulk_unit ? (Number(formData.bulk_selling_price) || (formData.selling_price * (Number(formData.conversion_factor) || 1))) : undefined,
       bulk_item_cost: formData.has_bulk_unit ? (Number(formData.bulk_item_cost) || (formData.item_cost * (Number(formData.conversion_factor) || 1))) : undefined,
       allow_loose_sales: formData.has_bulk_unit ? formData.allow_loose_sales !== false : true,
+      is_vatable: !!formData.is_vatable,
     };
 
     if (editingItemSn) {
@@ -693,6 +697,21 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                           <div>
                             <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                               <span>{product.item_name}</span>
+                              {product.is_vatable ? (
+                                <span
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200"
+                                  title={`VATable (Inclusive ${receiptSettings?.vat_rate ?? 7.5}%)`}
+                                >
+                                  VAT
+                                </span>
+                              ) : (
+                                <span
+                                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200"
+                                  title="VAT Exempt (0%)"
+                                >
+                                  Exempt
+                                </span>
+                              )}
                               {product.has_bulk_unit && product.bulk_unit && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200" title={`1 ${product.bulk_unit} = ${product.conversion_factor || 1} ${product.product_measure_unit}`}>
                                   📦 1 {product.bulk_unit} = {product.conversion_factor || 1} {product.product_measure_unit}
@@ -981,6 +1000,38 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ onQuickOrder
                     onChange={(e) => setFormData({ ...formData, selling_price: parseFloat(e.target.value) || 0 })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-mono font-bold"
                   />
+                </div>
+
+                {/* Tax / VAT Status (Per-Item Inclusive VAT vs Exempt) */}
+                <div className="sm:col-span-2 p-3.5 bg-sky-50/70 border border-sky-200 rounded-xl flex items-center justify-between gap-4">
+                  <div>
+                    <h4 className="font-bold text-xs text-sky-950">Tax / VAT Status</h4>
+                    <p className="text-[11px] text-sky-800">
+                      {formData.is_vatable
+                        ? `VATable — Selling price is treated as INCLUSIVE of ${receiptSettings?.vat_enabled === false ? 0 : (receiptSettings?.vat_rate ?? 7.5)}% VAT.`
+                        : 'VAT Exempt (0%) — Default for basic food/frozen goods and non-taxable items.'}
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-sky-300 bg-white p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFormData(prev => ({ ...prev, is_vatable: false }))}
+                      className={`px-3 py-1.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        !formData.is_vatable ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Exempt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData(prev => ({ ...prev, is_vatable: true }))}
+                      className={`px-3 py-1.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        formData.is_vatable ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-sky-50'
+                      }`}
+                    >
+                      VATable ({receiptSettings?.vat_rate ?? 7.5}%)
+                    </button>
+                  </div>
                 </div>
 
                 {/* Multi-Unit & Packaging Setup Section */}

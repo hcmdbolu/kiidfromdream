@@ -337,6 +337,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
                 </div>
               )}
 
+              {(Number(transaction.total_vat_amount) || 0) > 0 && (
+                <div className="flex justify-between text-[8.5px] font-semibold text-slate-800 font-mono">
+                  <span>Incl. VAT{transaction.vat_rate_applied ? ` (${transaction.vat_rate_applied}%)` : ''}:</span>
+                  <span>{getCurrencySymbol()}{Number(transaction.total_vat_amount).toLocaleString()}</span>
+                </div>
+              )}
+
               {/* Payment Method / Split Details (Credit terms, Split channels, or Single payment channel) */}
               {transaction.payment_method === 'Credit / Pay Later' ? (
                 <div className="bg-indigo-50/70 p-2 rounded border border-indigo-200 text-[9px] space-y-1 my-1">

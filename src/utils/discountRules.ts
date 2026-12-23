@@ -7,6 +7,7 @@ import { CartItem, Customer, DiscountRule, DiscountSecurityConfig, Product } fro
 import { hashPin, verifyPin } from './security';
 
 import { getCurrencySymbol } from './currency';
+import { extractInclusiveVat } from './vat';
 // Default initial Manager/Admin discount authorization PIN (salted and hashed before storage)
 export const DEFAULT_DISCOUNT_PIN = '8888';
 
@@ -225,6 +226,8 @@ export interface ProfitMarginValidationResult {
   totalCost: number;
   subtotal: number;
   finalTotal: number;
+  netRevenueExVat: number;
+  vatAmount: number;
   projectedGrossProfit: number;
   projectedMarginPercent: number;
   maxSafeDiscount: number;
@@ -232,38 +235,65 @@ export interface ProfitMarginValidationResult {
 }
 
 /**
- * Checks cart revenue after a proposed discount against total wholesale acquisition cost
- * to prevent accidental below-cost sales without management override.
+ * Checks cart revenue (Ex-VAT when VAT is enabled on VATable lines) after a proposed discount
+ * against total wholesale acquisition cost to prevent accidental below-cost sales without override.
  */
 export function validateProfitMargin(
   cart: CartItem[],
   proposedDiscount: number,
-  products: Product[]
+  products: Product[],
+  vatOptions?: { vatEnabled?: boolean; vatRate?: number }
 ): ProfitMarginValidationResult {
   let totalCost = 0;
   let subtotal = 0;
 
-  cart.forEach(item => {
+  const lineInfos = cart.map(item => {
     const lineTotal = item.total_amount || (item.quantity_sold * item.unit_price);
+    const lineNetGross = item.net_amount !== undefined
+      ? Math.max(0, Number(item.net_amount) || 0)
+      : Math.max(0, lineTotal - (Number(item.discount_amount) || 0));
     subtotal += lineTotal;
     const prod = products.find(p => p.item_sn === item.item_sn);
-    const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0 
-      ? prod.item_cost 
+    const unitCost = prod && typeof prod.item_cost === 'number' && prod.item_cost > 0
+      ? prod.item_cost
       : (item.unit_price * 0.65);
     totalCost += unitCost * (item.quantity_sold || 0);
+    const isVatable = Boolean((item as any).is_vatable ?? prod?.is_vatable);
+    return { lineTotal, lineNetGross, isVatable };
   });
 
   totalCost = Math.round(totalCost);
   const finalTotal = Math.max(0, subtotal - proposedDiscount);
-  const projectedGrossProfit = finalTotal - totalCost;
-  const projectedMarginPercent = finalTotal > 0 ? Math.round((projectedGrossProfit / finalTotal) * 1000) / 10 : 0;
-  const maxSafeDiscount = Math.max(0, subtotal - totalCost);
+
+  // Extract inclusive VAT from post-discount VATable line totals so margin protection never overstates profit
+  let vatAmount = 0;
+  const vatEnabled = Boolean(vatOptions?.vatEnabled);
+  const vatRate = Number(vatOptions?.vatRate) || 0;
+  if (vatEnabled && vatRate > 0 && finalTotal > 0) {
+    const netGrossSum = lineInfos.reduce((s, l) => s + l.lineNetGross, 0);
+    const extraScale = netGrossSum > 0 && Math.abs(netGrossSum - finalTotal) > 0.01
+      ? finalTotal / netGrossSum
+      : 1;
+    lineInfos.forEach(l => {
+      if (!l.isVatable) return;
+      const effGross = l.lineNetGross * extraScale;
+      const { vat } = extractInclusiveVat(effGross, true, vatRate);
+      vatAmount += vat;
+    });
+    vatAmount = Math.round(vatAmount * 100) / 100;
+  }
+
+  const netRevenueExVat = Math.max(0, Math.round((finalTotal - vatAmount) * 100) / 100);
+  const projectedGrossProfit = Math.round((netRevenueExVat - totalCost) * 100) / 100;
+  const projectedMarginPercent = netRevenueExVat > 0 ? Math.round((projectedGrossProfit / netRevenueExVat) * 1000) / 10 : 0;
+  const maxSafeDiscount = Math.max(0, Math.floor(subtotal - totalCost - vatAmount));
   const isSafe = projectedGrossProfit >= 0;
 
   let warningMessage: string | undefined = undefined;
   if (!isSafe) {
     const lossAmount = Math.abs(projectedGrossProfit);
-    warningMessage = `Negative Margin Warning: Selling at a loss of ${getCurrencySymbol()}${lossAmount.toLocaleString()} below wholesale acquisition cost (${getCurrencySymbol()}${totalCost.toLocaleString()}). Requires Manager/Super Admin PIN.`;
+    const vatNote = vatAmount > 0 ? ` (after ${getCurrencySymbol()}${vatAmount.toLocaleString()} inclusive VAT)` : '';
+    warningMessage = `Negative Margin Warning: Selling at a loss of ${getCurrencySymbol()}${lossAmount.toLocaleString()} below wholesale acquisition cost (${getCurrencySymbol()}${totalCost.toLocaleString()})${vatNote}. Requires Manager/Super Admin PIN.`;
   }
 
   return {
@@ -271,6 +301,8 @@ export function validateProfitMargin(
     totalCost,
     subtotal,
     finalTotal,
+    netRevenueExVat,
+    vatAmount,
     projectedGrossProfit,
     projectedMarginPercent,
     maxSafeDiscount,

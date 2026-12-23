@@ -1,7 +1,7 @@
 {
   "name": "smartsales-pos",
   "private": true,
-  "version": "3.8.2",
+  "version": "3.9.0",
   "description": "SmartSales POS & Inventory System",
   "author": "Alex Abiri",
   "type": "module",
@@ -20,7 +20,8 @@
     "electron:build": "npm run build:all && electron-builder --dir",
     "electron:dist": "npm run build:all && electron-builder",
     "dist": "npm run electron:dist",
-    "dist:update": "npm run build:all && electron-builder --win --config electron-builder-update.json"
+    "dist:update": "npm run build:all && electron-builder --win --config electron-builder-update.json",
+    "verify:accounting": "tsx --experimental-sqlite scripts/verify_accounting.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
