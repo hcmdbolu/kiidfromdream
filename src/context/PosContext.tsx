@@ -139,13 +139,16 @@ interface PosContextType {
   forceSync: () => Promise<void>;
   recentBroadcastNotice: string | null;
   clearBroadcastNotice: () => void;
+  salesMeta: { totalCount: number; loadedCount: number; windowDays: number | null; cutoffDate: string | null; hasMore: boolean };
+  isLoadingFullSalesHistory: boolean;
+  ensureFullSalesHistory: () => Promise<void>;
 
   // Active state & RBAC
   activeStaff: Employee;
   setActiveStaffId: (id: string) => void;
   hasPermission: (permission: Permission) => boolean;
-  verifyStaffPin: (staffId: string, pin: string) => { success: boolean; staff?: Employee; error?: string };
-  requestOverride: (managerPin: string, actionDescription: string) => { success: boolean; authorizedBy?: Employee; error?: string };
+  verifyStaffPin: (staffId: string, pin: string) => Promise<{ success: boolean; staff?: Employee; error?: string }>;
+  requestOverride: (managerPin: string, actionDescription: string) => Promise<{ success: boolean; authorizedBy?: Employee; error?: string }>;
 
   // Authentication & Session
   isAuthenticated: boolean;
@@ -291,7 +294,7 @@ interface PosContextType {
     notes: string;
     managerPin: string;
     transfer_type?: CashTransferType;
-  }) => { success: boolean; transfer?: CashToBankTransfer; error?: string };
+  }) => Promise<{ success: boolean; transfer?: CashToBankTransfer; error?: string }>;
 
   // POS Terminals & Bank Accounts Setup
   addPosTerminal: (terminal: Omit<PosTerminalConfig, 'id' | 'created_at'>) => PosTerminalConfig;
@@ -777,6 +780,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [recentBroadcastNotice, setRecentBroadcastNotice] = useState<string | null>(null);
   // Ref mirrors `serverVersion` so the polling interval reads the latest version without re-subscribing SSE.
   const serverVersionRef = useRef<number>(1);
+  // Windowed sales history metadata (loads last 180 days on startup; full archive loaded on demand)
+  const [salesMeta, setSalesMeta] = useState<{ totalCount: number; loadedCount: number; windowDays: number | null; cutoffDate: string | null; hasMore: boolean }>({
+    totalCount: 0,
+    loadedCount: 0,
+    windowDays: null,
+    cutoffDate: null,
+    hasMore: false,
+  });
+  const [isLoadingFullSalesHistory, setIsLoadingFullSalesHistory] = useState<boolean>(false);
+  const fullHistoryLoadedRef = useRef<boolean>(false);
+  const loadingFullHistoryRef = useRef<boolean>(false);
 
   // -------------------------------------------------------------
   // ACTIVE STAFF, SESSION & AUTHENTICATION MODAL STATE
@@ -901,6 +915,80 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    * and hydrates all domain collections in memory. Falls back cleanly to offline cache
    * mode if the backend server is temporarily unreachable.
    */
+  const mergeProductsDelta = (prev: Product[], delta?: Product[]) => {
+    if (!Array.isArray(delta) || delta.length === 0) return prev;
+    const byId = new Map(delta.map(p => [p.item_sn, p]));
+    let changed = false;
+    const next = prev.map(p => {
+      const updated = byId.get(p.item_sn);
+      if (updated) {
+        byId.delete(p.item_sn);
+        changed = true;
+        return updated;
+      }
+      return p;
+    });
+    if (byId.size > 0) {
+      changed = true;
+      return [...Array.from(byId.values()), ...next];
+    }
+    return changed ? next : prev;
+  };
+
+  const mergeCustomerDelta = (prev: Customer[], updated?: Customer | null) => {
+    if (!updated || !updated.customer_id) return prev;
+    const idx = prev.findIndex(c => c.customer_id === updated.customer_id);
+    if (idx === -1) return [updated, ...prev];
+    const next = prev.slice();
+    next[idx] = updated;
+    return next;
+  };
+
+  const prependAuditLog = (prev: AuditLogEntry[], entry?: AuditLogEntry | null) => {
+    if (!entry || !entry.id) return prev;
+    if (prev.some(l => l.id === entry.id)) return prev;
+    const next = [entry, ...prev];
+    return next.length > 500 ? next.slice(0, 500) : next;
+  };
+
+  /** Loads the complete historical sales archive from SQLite on demand (idempotent). */
+  const ensureFullSalesHistory = useCallback(async () => {
+    if (fullHistoryLoadedRef.current || loadingFullHistoryRef.current) return;
+    if (!salesMeta.hasMore) {
+      fullHistoryLoadedRef.current = true;
+      return;
+    }
+    loadingFullHistoryRef.current = true;
+    setIsLoadingFullSalesHistory(true);
+    try {
+      const res = await fetch('/api/sales');
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.sales)) {
+          setSales(prev => {
+            const seen = new Set(data.sales.map((s: SaleTransaction) => s.transaction_id));
+            const extraLive = prev.filter(s => !seen.has(s.transaction_id));
+            const merged = extraLive.length > 0 ? [...extraLive, ...data.sales] : data.sales;
+            setSalesMeta({
+              totalCount: merged.length,
+              loadedCount: merged.length,
+              windowDays: null,
+              cutoffDate: null,
+              hasMore: false,
+            });
+            return merged;
+          });
+          fullHistoryLoadedRef.current = true;
+        }
+      }
+    } catch (err) {
+      console.warn('[Central DB] Failed to load full sales archive:', err);
+    } finally {
+      loadingFullHistoryRef.current = false;
+      setIsLoadingFullSalesHistory(false);
+    }
+  }, [salesMeta.hasMore]);
+
   const fetchDbFromServer = useCallback(async () => {
     try {
       setSyncStatus('syncing');
@@ -913,7 +1001,27 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSuppliers(data.suppliers || []);
           setEmployees(data.employees || []);
           setPurchaseOrders(data.purchaseOrders || []);
-          setSales(data.sales || []);
+          if (fullHistoryLoadedRef.current && data.salesMeta?.hasMore) {
+            setSales(prev => {
+              const incomingIds = new Set(data.sales.map((s: SaleTransaction) => s.transaction_id));
+              return [...data.sales, ...prev.filter(s => !incomingIds.has(s.transaction_id))];
+            });
+          } else {
+            setSales(data.sales || []);
+            if (data.salesMeta) {
+              setSalesMeta(data.salesMeta);
+              fullHistoryLoadedRef.current = !data.salesMeta.hasMore;
+            } else {
+              setSalesMeta({
+                totalCount: data.sales.length,
+                loadedCount: data.sales.length,
+                windowDays: null,
+                cutoffDate: null,
+                hasMore: false,
+              });
+              fullHistoryLoadedRef.current = true;
+            }
+          }
           setRefunds(data.refunds || []);
           if (Array.isArray(data.auditLogs) && data.auditLogs.length > 0) {
             setAuditLogs(data.auditLogs);
@@ -1001,37 +1109,53 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setLastSyncTime(new Date().toLocaleTimeString());
 
           if (type === 'SALE_COMPLETED') {
-            const { transaction, products: updatedProducts, updatedCustomer } = payload;
+            const { transaction, updatedProducts: deltaProducts, products: legacyProducts, updatedCustomer, auditLog } = payload;
             if (transaction) {
               setSales(prev => {
                 const exists = prev.some(s => s.transaction_id === transaction.transaction_id);
                 if (exists) return prev;
                 return [transaction, ...prev];
               });
+              setSalesMeta(prev => ({
+                ...prev,
+                totalCount: prev.totalCount + 1,
+                loadedCount: prev.loadedCount + 1,
+              }));
               setRecentBroadcastNotice(`🔔 Central DB: Sale ${transaction.transaction_id} (${getCurrencySymbol()}${Number(transaction.final_amount).toLocaleString()}) recorded.`);
               setTimeout(() => setRecentBroadcastNotice(null), 6000);
             }
-            if (updatedProducts) setProducts(updatedProducts);
-            if (updatedCustomer) {
-              setCustomers(prev => prev.map(c => c.customer_id === updatedCustomer.customer_id ? updatedCustomer : c));
-            }
+            if (Array.isArray(deltaProducts)) setProducts(prev => mergeProductsDelta(prev, deltaProducts));
+            else if (Array.isArray(legacyProducts)) setProducts(legacyProducts);
+            if (updatedCustomer) setCustomers(prev => mergeCustomerDelta(prev, updatedCustomer));
+            if (auditLog) setAuditLogs(prev => prependAuditLog(prev, auditLog));
           } else if (type === 'REFUND_COMPLETED') {
-            const { refund, products: updatedProducts, sales: updatedSales, customers: updatedCustomers } = payload;
+            const { refund, updatedSale, updatedProducts: deltaProducts, products: legacyProducts, sales: legacySales, updatedCustomer, customers: legacyCustomers, auditLog } = payload;
             if (refund) setRefunds(prev => [refund, ...prev.filter(r => r.refund_id !== refund.refund_id)]);
-            if (updatedProducts) setProducts(updatedProducts);
-            if (updatedSales) setSales(updatedSales);
-            if (Array.isArray(updatedCustomers)) setCustomers(updatedCustomers);
+            if (Array.isArray(deltaProducts)) setProducts(prev => mergeProductsDelta(prev, deltaProducts));
+            else if (Array.isArray(legacyProducts)) setProducts(legacyProducts);
+            if (updatedSale) {
+              setSales(prev => prev.map(s => s.transaction_id === updatedSale.transaction_id ? updatedSale : s));
+            } else if (Array.isArray(legacySales)) {
+              setSales(legacySales);
+            }
+            if (updatedCustomer) setCustomers(prev => mergeCustomerDelta(prev, updatedCustomer));
+            else if (Array.isArray(legacyCustomers)) setCustomers(legacyCustomers);
+            if (auditLog) setAuditLogs(prev => prependAuditLog(prev, auditLog));
             setRecentBroadcastNotice(`🔄 Central DB: Refund ${refund?.refund_id} recorded.`);
             setTimeout(() => setRecentBroadcastNotice(null), 5000);
           } else if (type === 'CUSTOMER_DISCOUNT_UPDATED') {
-            const { customer, customers: updatedCustomers } = payload;
-            if (updatedCustomers) setCustomers(updatedCustomers);
-            else if (customer) {
-              setCustomers(prev => prev.map(c => c.customer_id === customer.customer_id ? customer : c));
-            }
+            const { customer, customers: updatedCustomers, auditLog } = payload;
+            if (customer) setCustomers(prev => mergeCustomerDelta(prev, customer));
+            else if (updatedCustomers) setCustomers(updatedCustomers);
+            if (auditLog) setAuditLogs(prev => prependAuditLog(prev, auditLog));
           } else if (type === 'CUSTOMER_UPDATED') {
-            if (payload.customers) setCustomers(payload.customers);
-            if (payload.auditLogs) setAuditLogs(payload.auditLogs);
+            if (payload.updatedCustomer || payload.customer) {
+              setCustomers(prev => mergeCustomerDelta(prev, payload.updatedCustomer || payload.customer));
+            } else if (payload.customers) {
+              setCustomers(payload.customers);
+            }
+            if (payload.auditLog) setAuditLogs(prev => prependAuditLog(prev, payload.auditLog));
+            else if (payload.auditLogs) setAuditLogs(payload.auditLogs);
           } else if (type === 'SUPPLIERS_UPDATED') {
             if (payload.suppliers) setSuppliers(payload.suppliers);
           } else if (type === 'PRODUCTS_UPDATED') {
@@ -1049,26 +1173,41 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (type === 'PARKED_ORDERS_UPDATED') {
             if (Array.isArray(payload.parkedOrders)) setParkedOrders(payload.parkedOrders.map(normalizeParkedOrder).filter(Boolean));
           } else if (type === 'ORDER_VOIDED_UPDATE') {
-            if (payload.voidedOrders) setVoidedOrders(payload.voidedOrders);
+            if (payload.voidRecord) {
+              setVoidedOrders(prev => prev.some(v => v.void_id === payload.voidRecord.void_id) ? prev : [payload.voidRecord, ...prev]);
+            } else if (payload.voidedOrders) {
+              setVoidedOrders(payload.voidedOrders);
+            }
             if (Array.isArray(payload.parkedOrders)) setParkedOrders(payload.parkedOrders.map(normalizeParkedOrder).filter(Boolean));
-            if (payload.auditLogs) setAuditLogs(payload.auditLogs);
+            if (payload.auditLog) setAuditLogs(prev => prependAuditLog(prev, payload.auditLog));
+            else if (payload.auditLogs) setAuditLogs(payload.auditLogs);
           } else if (type === 'POS_TERMINALS_UPDATED') {
             if (payload.posTerminals) setPosTerminals(payload.posTerminals);
           } else if (type === 'CASH_TRANSFER_PROCESSED') {
-            if (payload.cashTransfers) setCashTransfers(payload.cashTransfers);
-            if (payload.auditLogs) setAuditLogs(payload.auditLogs);
             if (payload.transfer) {
+              setCashTransfers(prev => prev.some(t => t.transfer_id === payload.transfer.transfer_id) ? prev : [payload.transfer, ...prev]);
               setRecentBroadcastNotice(`🏦 Cash Transfer: ${getCurrencySymbol()}${payload.transfer.amount_transferred.toLocaleString()} banked from Cashier ${payload.transfer.cashier_staff_name}.`);
               setTimeout(() => setRecentBroadcastNotice(null), 5000);
+            } else if (payload.cashTransfers) {
+              setCashTransfers(payload.cashTransfers);
             }
+            if (payload.auditLog) setAuditLogs(prev => prependAuditLog(prev, payload.auditLog));
+            else if (payload.auditLogs) setAuditLogs(payload.auditLogs);
           } else if (type === 'CUSTOMER_DEBT_SETTLED') {
-            if (payload.customerDebtRepayments) setCustomerDebtRepayments(payload.customerDebtRepayments);
-            if (payload.customers) setCustomers(payload.customers);
-            if (payload.auditLogs) setAuditLogs(payload.auditLogs);
             if (payload.repayment) {
+              setCustomerDebtRepayments(prev => prev.some(r => r.repayment_id === payload.repayment.repayment_id) ? prev : [payload.repayment, ...prev]);
               setRecentBroadcastNotice(`💰 Debt Repayment: ${getCurrencySymbol()}${Number(payload.repayment.amount_paid || payload.repayment.amount).toLocaleString()} received from ${payload.repayment.customer_name}.`);
               setTimeout(() => setRecentBroadcastNotice(null), 5000);
+            } else if (payload.customerDebtRepayments) {
+              setCustomerDebtRepayments(payload.customerDebtRepayments);
             }
+            if (payload.updatedCustomer || payload.customer) {
+              setCustomers(prev => mergeCustomerDelta(prev, payload.updatedCustomer || payload.customer));
+            } else if (payload.customers) {
+              setCustomers(payload.customers);
+            }
+            if (payload.auditLog) setAuditLogs(prev => prependAuditLog(prev, payload.auditLog));
+            else if (payload.auditLogs) setAuditLogs(payload.auditLogs);
           } else if (type === 'RECEIPT_SETTINGS_UPDATED') {
             if (payload?.settings) setReceiptSettings(payload.settings);
             setRecentBroadcastNotice('🧾 Receipt branding configuration updated.');
@@ -1142,7 +1281,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSuppliers(data.suppliers || []);
             setEmployees(data.employees || []);
             setPurchaseOrders(data.purchaseOrders || []);
-            setSales(data.sales || []);
+            if (Array.isArray(data.sales)) {
+              if (fullHistoryLoadedRef.current && data.salesMeta?.hasMore) {
+                setSales(prev => {
+                  const incomingIds = new Set(data.sales.map((s: SaleTransaction) => s.transaction_id));
+                  return [...data.sales, ...prev.filter(s => !incomingIds.has(s.transaction_id))];
+                });
+              } else {
+                setSales(data.sales);
+                if (data.salesMeta) {
+                  setSalesMeta(data.salesMeta);
+                  fullHistoryLoadedRef.current = !data.salesMeta.hasMore;
+                }
+              }
+            }
             setRefunds(data.refunds || []);
             setAuditLogs(data.auditLogs || []);
             setCycleCounts(data.cycleCounts || []);
@@ -1274,84 +1426,70 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   /**
-   * Verifies a specific staff member's 4-digit PIN (or password) against their stored credential.
-   * Logs failed attempts for security auditing and transparently upgrades legacy plaintext PINs
-   * into salted cryptographic hashes upon successful verification.
+   * Verifies a specific staff member's 4-digit PIN (or password) via the server
+   * (`/api/auth/verify-pin`) so PIN/password hashes never need to be shipped to clients.
    */
-  const verifyStaffPin = (
+  const verifyStaffPin = async (
     staffId: string,
     pin: string
-  ): { success: boolean; staff?: Employee; error?: string } => {
-    const staff = employees.find(e => e.staff_id === staffId);
-    if (!staff) {
-      return { success: false, error: 'Staff account not found' };
-    }
+  ): Promise<{ success: boolean; staff?: Employee; error?: string }> => {
     const cleanPin = pin.trim();
-    const isCorrect = verifyPin(cleanPin, staff.pin) || (staff.password ? verifyPin(cleanPin, staff.password) : false);
-    if (!isCorrect) {
-      addAuditLogInternal({
-        staff_id: staff.staff_id,
-        staff_name: staff.staff_name,
-        role: staff.role,
-        category: 'Security',
-        action: 'LOGIN_FAILED',
-        details: `Incorrect PIN entered for staff ${staff.staff_name} (${staff.staff_id}).`,
-        severity: 'WARNING',
+    if (!cleanPin) return { success: false, error: 'Incorrect 4-digit PIN' };
+    try {
+      const res = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'STAFF', staff_id: staffId, pin: cleanPin }),
       });
-      return { success: false, error: 'Incorrect 4-digit PIN' };
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success && data?.staff) {
+        return { success: true, staff: data.staff };
+      }
+      return { success: false, error: data?.error || 'Incorrect 4-digit PIN' };
+    } catch {
+      // Offline fallback ONLY if a cached hash is present locally
+      const staff = employees.find(e => e.staff_id === staffId);
+      if (staff && staff.pin && (verifyPin(cleanPin, staff.pin) || (staff.password ? verifyPin(cleanPin, staff.password) : false))) {
+        return { success: true, staff };
+      }
+      return { success: false, error: 'Unable to verify PIN while server is unreachable.' };
     }
-
-    // Auto-upgrade legacy plaintext PIN to salted cryptographic hash
-    if (!isHashedPin(staff.pin)) {
-      const hashed = hashPin(cleanPin);
-      updateStaff(staff.staff_id, { pin: hashed });
-    }
-
-    return { success: true, staff };
   };
 
   /**
-   * Authorizes a privileged POS action (e.g., discount or void override) by validating any
-   * Supervisor, Manager, or Admin PIN. Records both failed and approved override attempts
-   * in the audit trail and upgrades legacy plaintext PINs automatically.
+   * Authorizes a privileged POS action by validating any Supervisor, Manager, Admin,
+   * or Super Admin PIN server-side via `/api/auth/verify-pin`.
    */
-  const requestOverride = (
+  const requestOverride = async (
     managerPin: string,
     actionDescription: string
-  ): { success: boolean; authorizedBy?: Employee; error?: string } => {
+  ): Promise<{ success: boolean; authorizedBy?: Employee; error?: string }> => {
     const cleanPin = managerPin.trim();
-    const authorized = employees.find(
-      e => (e.role === 'Manager' || e.role === 'Admin' || e.role === 'Supervisor') &&
-        (verifyPin(cleanPin, e.pin) || (e.password ? verifyPin(cleanPin, e.password) : false))
-    );
-
-    if (!authorized) {
-      addAuditLogInternal({
-        category: 'Security',
-        action: 'LOGIN_FAILED',
-        details: `Failed Manager PIN override attempt for: "${actionDescription}".`,
-        severity: 'ALERT',
+    if (!cleanPin) return { success: false, error: 'Invalid Supervisor/Manager PIN' };
+    try {
+      const res = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'OVERRIDE',
+          pin: cleanPin,
+          allowed_roles: ['Manager', 'Admin', 'Supervisor'],
+          action_description: actionDescription,
+        }),
       });
-      return { success: false, error: 'Invalid Supervisor/Manager PIN' };
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success && data?.staff) {
+        return { success: true, authorizedBy: data.staff };
+      }
+      return { success: false, error: data?.error || 'Invalid Supervisor/Manager PIN' };
+    } catch {
+      const authorized = employees.find(
+        e => (e.role === 'Manager' || e.role === 'Admin' || e.role === 'Supervisor') && e.pin &&
+          (verifyPin(cleanPin, e.pin) || (e.password ? verifyPin(cleanPin, e.password) : false))
+      );
+      if (authorized) return { success: true, authorizedBy: authorized };
+      return { success: false, error: 'Unable to verify override PIN while server is unreachable.' };
     }
-
-    // Auto-upgrade legacy plaintext PIN to salted hash
-    if (!isHashedPin(authorized.pin)) {
-      const hashed = hashPin(cleanPin);
-      updateStaff(authorized.staff_id, { pin: hashed });
-    }
-
-    addAuditLogInternal({
-      staff_id: authorized.staff_id,
-      staff_name: authorized.staff_name,
-      role: authorized.role,
-      category: 'Security',
-      action: 'MANAGER_OVERRIDE',
-      details: `Override approved by ${authorized.staff_name} (${authorized.role}) for action: "${actionDescription}". Cashier requesting: ${activeStaff.staff_name}.`,
-      severity: 'WARNING',
-    });
-
-    return { success: true, authorizedBy: authorized };
   };
 
   // -------------------------------------------------------------
@@ -3615,7 +3753,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    * till cash first) or issuing change float from the bank (`BANK_TO_POS`). Logs the before/after
    * drawer snapshot in the audit trail and persists to `/api/cash-transfers`.
    */
-  const processCashToBankTransfer = (params: {
+  const processCashToBankTransfer = async (params: {
     cashierStaffId: string;
     amount: number;
     destinationAccountId?: string;
@@ -3623,17 +3761,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notes: string;
     managerPin: string;
     transfer_type?: CashTransferType;
-  }): { success: boolean; transfer?: CashToBankTransfer; error?: string } => {
+  }): Promise<{ success: boolean; transfer?: CashToBankTransfer; error?: string }> => {
     const { cashierStaffId, amount, destinationAccountId, depositSlipNumber, notes, managerPin, transfer_type = 'POS_TO_BANK' } = params;
     const isBankToPos = transfer_type === 'BANK_TO_POS';
 
-    // Validate Manager or Admin PIN
-    const authStaff = employees.find(e => verifyPin(managerPin.trim(), e.pin));
-    if (!authStaff) {
-      return { success: false, error: 'Invalid 4-digit PIN entered.' };
+    // Validate Manager or Admin PIN server-side (never relies on client-side PIN hashes)
+    let authStaff: Employee | null = null;
+    try {
+      const verifyRes = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'OVERRIDE',
+          pin: managerPin.trim(),
+          allowed_roles: ['Manager', 'Admin'],
+          action_description: isBankToPos ? 'Bank-to-POS Float Replenishment' : 'Cash-to-Bank Deposit Transfer',
+        }),
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (verifyRes.ok && verifyData?.success && verifyData?.staff) {
+        authStaff = verifyData.staff;
+      } else {
+        return { success: false, error: verifyData?.error || 'Invalid 4-digit Manager or Admin PIN entered.' };
+      }
+    } catch {
+      const cached = employees.find(e => e.pin && verifyPin(managerPin.trim(), e.pin));
+      if (!cached) return { success: false, error: 'Unable to verify Manager PIN while server is unreachable.' };
+      if (cached.role !== 'Manager' && cached.role !== 'Admin') {
+        return { success: false, error: `Access Denied: ${cached.role} ${cached.staff_name} cannot authorize fund transfers. Strictly Manager or Admin only.` };
+      }
+      authStaff = cached;
     }
-    if (authStaff.role !== 'Manager' && authStaff.role !== 'Admin') {
-      return { success: false, error: `Access Denied: ${authStaff.role} ${authStaff.staff_name} cannot authorize fund transfers. Strictly Manager or Admin only.` };
+    if (!authStaff || (authStaff.role !== 'Manager' && authStaff.role !== 'Admin')) {
+      return { success: false, error: 'Access Denied: Strictly Manager or Admin only.' };
     }
 
     // Validate Cashier
@@ -6112,12 +6272,30 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // 2. Validate Super Admin PIN / Password (Boluwatife)
+    // 2. Validate Super Admin PIN / Password server-side via /api/auth/verify-pin
     const cleanPin = adminPin.trim();
-    const superAdminEmployees = employees.filter(e => e.role === 'Super Admin');
-    const matchedSuperAdmin = superAdminEmployees.find(
-      e => verifyPin(cleanPin, e.pin) || (e.password && verifyPin(cleanPin, e.password))
-    ) || (activeStaff.role === 'Super Admin' && (verifyPin(cleanPin, activeStaff.pin) || (activeStaff.password && verifyPin(cleanPin, activeStaff.password))) ? activeStaff : null);
+    let matchedSuperAdmin: Employee | null = null;
+    try {
+      const verifyRes = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'OVERRIDE',
+          pin: cleanPin,
+          allowed_roles: ['Super Admin'],
+          action_description: 'Factory Data Reset',
+        }),
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (verifyRes.ok && verifyData?.success && verifyData?.staff) {
+        matchedSuperAdmin = verifyData.staff;
+      }
+    } catch {
+      const superAdminEmployees = employees.filter(e => e.role === 'Super Admin');
+      matchedSuperAdmin = superAdminEmployees.find(
+        e => e.pin && (verifyPin(cleanPin, e.pin) || (e.password && verifyPin(cleanPin, e.password)))
+      ) || null;
+    }
 
     if (!matchedSuperAdmin) {
       addAuditLogInternal({
@@ -6380,6 +6558,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         forceSync,
         recentBroadcastNotice,
         clearBroadcastNotice,
+        salesMeta,
+        isLoadingFullSalesHistory,
+        ensureFullSalesHistory,
         activeStaff,
         setActiveStaffId,
         hasPermission,

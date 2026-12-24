@@ -4056,12 +4056,45 @@ export class PosDatabase {
   /**
    * Aggregates database metadata and every operational/configuration table into a single
    * centralized JSON snapshot for frontend state hydration, backup export, or diagnostics.
-   * Accepts an optional `auditLogLimit` to cap audit log rows returned in large databases,
-   * and `includeStockMovements` (default false) so manual JSON backups carry the full ledger
-   * without bloating normal boot payloads.
+   * Accepts:
+   *  - `auditLogLimit`: cap audit log rows returned in large databases.
+   *  - `includeStockMovements`: default false; set true for manual JSON backups.
+   *  - `salesWindowDays`: when > 0, loads only recent sales (>= local cutoff date) and
+   *    attaches `salesMeta` so startup payload/RAM stays flat even at 50k+ sales.
    */
-  public getSnapshot(options?: { auditLogLimit?: number; includeStockMovements?: boolean }): any {
+  public getSnapshot(options?: { auditLogLimit?: number; includeStockMovements?: boolean; salesWindowDays?: number }): any {
     const meta = this.getMetadata();
+
+    let sales: any[];
+    let salesMeta: { totalCount: number; loadedCount: number; windowDays: number | null; cutoffDate: string | null; hasMore: boolean };
+    if (options?.salesWindowDays && options.salesWindowDays > 0) {
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - options.salesWindowDays);
+      const cutoffDate = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}-${String(cutoff.getDate()).padStart(2, '0')}`;
+      const rows = this.db
+        .prepare("SELECT data FROM sales WHERE date_key >= ? OR date_key IS NULL OR date_key = '' ORDER BY sort_ts DESC, rowid DESC")
+        .all(cutoffDate) as Array<{ data: string }>;
+      sales = rows.map(r => JSON.parse(r.data));
+      const countRow = this.db.prepare('SELECT COUNT(*) as total FROM sales').get() as { total: number };
+      const totalCount = Number(countRow?.total) || sales.length;
+      salesMeta = {
+        totalCount,
+        loadedCount: sales.length,
+        windowDays: options.salesWindowDays,
+        cutoffDate,
+        hasMore: totalCount > sales.length,
+      };
+    } else {
+      sales = this.getTable('sales');
+      salesMeta = {
+        totalCount: sales.length,
+        loadedCount: sales.length,
+        windowDays: null,
+        cutoffDate: null,
+        hasMore: false,
+      };
+    }
+
     return {
       version: meta.version,
       lastUpdated: meta.lastUpdated,
@@ -4070,7 +4103,8 @@ export class PosDatabase {
       suppliers: this.getTable('suppliers'),
       employees: this.getTable('employees'),
       purchaseOrders: this.getTable('purchase_orders'),
-      sales: this.getTable('sales'),
+      sales,
+      salesMeta,
       refunds: this.getTable('refunds'),
       auditLogs: options?.auditLogLimit
         ? this.getAuditLogs({ limit: options.auditLogLimit })

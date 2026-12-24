@@ -45,6 +45,7 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff.staff_id);
   const [pin, setPin] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
   // Do not mount the modal overlay when closed
   if (!isOpen) return null;
@@ -86,34 +87,40 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
     setError(null);
   };
 
-  // Validate the 4-digit PIN against either override permissions or the selected staff member's credentials
-  const handleSubmit = (e?: React.FormEvent) => {
+  // Validate the 4-digit PIN server-side against either override permissions or the selected staff member's credentials
+  const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isVerifying) return;
     if (pin.length !== 4) {
       setError('Please enter a complete 4-digit PIN.');
       return;
     }
 
-    if (mode === 'OVERRIDE') {
-      // Check whether the entered PIN belongs to an authorizing Supervisor, Manager, or Admin
-      const res = requestOverride(pin, actionDescription || 'Privileged action');
-      if (res.success && res.authorizedBy) {
-        onSuccess(res.authorizedBy);
-        onClose();
+    setIsVerifying(true);
+    try {
+      if (mode === 'OVERRIDE') {
+        // Check whether the entered PIN belongs to an authorizing Supervisor, Manager, or Admin
+        const res = await requestOverride(pin, actionDescription || 'Privileged action');
+        if (res.success && res.authorizedBy) {
+          onSuccess(res.authorizedBy);
+          onClose();
+        } else {
+          setError(res.error || 'Invalid supervisor or manager authorization PIN.');
+          setPin('');
+        }
       } else {
-        setError(res.error || 'Invalid supervisor or manager authorization PIN.');
-        setPin('');
+        // Authenticate the specifically selected staff account for session switching
+        const res = await verifyStaffPin(targetStaff.staff_id, pin);
+        if (res.success && res.staff) {
+          onSuccess(res.staff);
+          onClose();
+        } else {
+          setError(res.error || 'Invalid PIN entered.');
+          setPin('');
+        }
       }
-    } else {
-      // Authenticate the specifically selected staff account for session switching
-      const res = verifyStaffPin(targetStaff.staff_id, pin);
-      if (res.success && res.staff) {
-        onSuccess(res.staff);
-        onClose();
-      } else {
-        setError(res.error || 'Invalid PIN entered.');
-        setPin('');
-      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -297,16 +304,16 @@ export const PinAuthModal: React.FC<PinAuthModalProps> = ({
           {/* Submit Action */}
           <button
             type="button"
-            onClick={() => handleSubmit()}
-            disabled={pin.length !== 4}
+            onClick={() => void handleSubmit()}
+            disabled={pin.length !== 4 || isVerifying}
             className={`w-full py-3 rounded-xl font-bold text-sm transition-all flex items-center justify-center space-x-2 ${
-              pin.length === 4
+              pin.length === 4 && !isVerifying
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 active:scale-[0.99]'
                 : 'bg-slate-200 text-slate-400 cursor-not-allowed'
             }`}
           >
             <UserCheck className="w-4 h-4" />
-            <span>Confirm & Authenticate</span>
+            <span>{isVerifying ? 'Verifying...' : 'Confirm & Authenticate'}</span>
           </button>
         </div>
       </div>

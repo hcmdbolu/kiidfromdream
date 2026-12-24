@@ -332,7 +332,7 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
    * Validates the transfer form (amount, drawer balance limit, audit note, and
    * 4-digit Manager/Admin PIN) and submits the transfer via POS context.
    */
-  const handleExecuteTransfer = (e: React.FormEvent) => {
+  const handleExecuteTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
 
@@ -367,8 +367,8 @@ export const CashDrawerTreasuryManager: React.FC<CashDrawerTreasuryManagerProps>
       return;
     }
 
-    // Commit transfer through PosContext (handles PIN verification and ledger persistence)
-    const res = processCashToBankTransfer({
+    // Commit transfer through PosContext (handles server-side PIN verification and ledger persistence)
+    const res = await processCashToBankTransfer({
       cashierStaffId: targetCashier.staff_id,
       amount: numAmount,
       destinationAccountId: selectedBankAccountId,

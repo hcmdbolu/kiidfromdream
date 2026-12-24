@@ -92,7 +92,7 @@ const extractDateKey = (raw?: string | null): string => {
 };
 
 export const VatReport: React.FC = () => {
-  const { sales, refunds, customers, receiptSettings } = usePos();
+  const { sales, refunds, customers, receiptSettings, salesMeta, ensureFullSalesHistory } = usePos();
 
   const [dateRange, setDateRange] = useState<VatDateRange>('month');
   const [selectedQuarter, setSelectedQuarter] = useState<number>(
@@ -113,6 +113,20 @@ export const VatReport: React.FC = () => {
   const [rateFilter, setRateFilter] = useState<string>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 50;
+
+  useEffect(() => {
+    if (!salesMeta?.hasMore) return;
+    const cutoff = salesMeta.cutoffDate;
+    if (dateRange === 'all') {
+      void ensureFullSalesHistory();
+    } else if (dateRange === 'custom' && customStartDate && cutoff && customStartDate < cutoff) {
+      void ensureFullSalesHistory();
+    } else if (dateRange === 'quarter' && cutoff) {
+      const qStartMonth = (selectedQuarter - 1) * 3;
+      const qStart = getLocalDateString(new Date(selectedQuarterYear, qStartMonth, 1));
+      if (qStart < cutoff) void ensureFullSalesHistory();
+    }
+  }, [dateRange, customStartDate, selectedQuarter, selectedQuarterYear, salesMeta?.hasMore, salesMeta?.cutoffDate, ensureFullSalesHistory]);
 
   const customerMap = useMemo(() => {
     const map = new Map<string, string>();

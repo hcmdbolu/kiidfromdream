@@ -1,9 +1,7 @@
 /**
  * Spreadsheet import and Excel export utilities built on SheetJS (xlsx).
- * Normalizes uploaded CSV, TXT, XLS, and XLSX files into string tables while preserving
- * leading zeros on barcodes and phone numbers, and exports flat report rows to .xlsx workbooks.
+ * Dynamically imports `xlsx` on demand so the ~420 KB spreadsheet library never slows initial app startup.
  */
-import * as XLSX from 'xlsx';
 
 /** Normalized tabular structure returned by spreadsheet and CSV parsers. */
 export interface ParsedSpreadsheet {
@@ -21,6 +19,7 @@ export async function parseSpreadsheetFile(
 ): Promise<ParsedSpreadsheet> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+    const XLSX = await import('xlsx');
     const buffer = await file.arrayBuffer();
     const workbook = XLSX.read(buffer, { type: 'array', raw: false });
     const firstSheetName = workbook.SheetNames[0];
@@ -53,11 +52,12 @@ export async function parseSpreadsheetFile(
 /**
  * Exports an array of flat objects to a formatted .xlsx Excel workbook download.
  */
-export function exportRowsToExcel(
+export async function exportRowsToExcel(
   filename: string,
   sheetName: string,
   rows: Record<string, any>[]
-): void {
+): Promise<void> {
+  const XLSX = await import('xlsx');
   const safeSheetName = sheetName.slice(0, 31) || 'Report';
   const worksheet = XLSX.utils.json_to_sheet(rows);
   const workbook = XLSX.utils.book_new();

@@ -26,7 +26,7 @@ function run() {
     const check = (name: string, fn: () => void) => {
       fn();
       passed += 1;
-      console.log(`PASS [${passed}/6] ${name}`);
+      console.log(`PASS [${passed}/9] ${name}`);
     };
 
     // 1. Fresh DB DEFAULT_RECEIPT_CONFIG includes currency & VAT defaults (H3)
@@ -269,7 +269,95 @@ function run() {
       assert.equal(dbB.getReceiptSettings().vat_rate, 7.5);
     });
 
-    console.log(`\nALL ${passed}/6 ACCOUNTING & BACKUP REGRESSION CHECKS PASSED.`);
+    // 7. Windowed startup snapshot (180 days) excludes old sales while full backup keeps 100%
+    const oldSaleDate = new Date(Date.now() - 400 * 86400000).toISOString();
+    const oldSale = {
+      transaction_id: 'TXN-OLD-400D',
+      date_time: oldSaleDate,
+      staff_id: 'STAFF-001',
+      staff_name: 'Test Cashier',
+      customer_id: 'Walk-in',
+      payment_method: 'Cash',
+      total_amount: 2000,
+      discount_applied: 0,
+      final_amount: 2000,
+      items: [
+        {
+          item_sn: 'EXEMPT-ITEM-01',
+          item_name: 'Exempt Frozen Fish',
+          quantity_sold: 1,
+          unit: 'KG',
+          unit_price: 2000,
+          cost_price: 1500,
+          total_amount: 2000,
+          net_amount: 2000,
+        },
+      ],
+      status: 'COMPLETED',
+    };
+    dbA!.recordSale(oldSale);
+
+    check('Windowed 180-day snapshot excludes >180d sales while full backup keeps all', () => {
+      const windowed = dbA!.getSnapshot({ auditLogLimit: 500, salesWindowDays: 180 });
+      assert.equal(windowed.salesMeta.hasMore, true);
+      assert.equal(windowed.salesMeta.totalCount, 2);
+      assert.equal(windowed.salesMeta.loadedCount, 1);
+      assert.ok(!windowed.sales.some((s: any) => s.transaction_id === 'TXN-OLD-400D'));
+
+      const fullBackup = dbA!.getSnapshot({ includeStockMovements: true });
+      assert.equal(fullBackup.salesMeta.hasMore, false);
+      assert.equal(fullBackup.sales.length, 2);
+      assert.ok(fullBackup.sales.some((s: any) => s.transaction_id === 'TXN-OLD-400D'));
+    });
+
+    // 8. Refunding a >180-day historical sale works directly via SQLite lookup
+    check('Refunding a >180-day historical sale succeeds via direct SQLite lookup', () => {
+      const fetchedOld = dbA!.getById<any>('sales', 'transaction_id', 'TXN-OLD-400D');
+      assert.ok(fetchedOld, 'Old sale must be retrievable directly from SQLite');
+      dbA!.recordRefund({
+        refund_id: 'REF-OLD-400D',
+        original_transaction_id: 'TXN-OLD-400D',
+        date_time: new Date().toISOString(),
+        staff_id: 'STAFF-001',
+        authorized_by: 'Test Manager',
+        customer_id: 'Walk-in',
+        payment_method: 'Cash',
+        item_sn: 'EXEMPT-ITEM-01',
+        quantity_refunded: 1,
+        refund_amount: 2000,
+        is_full_refund: true,
+        reason: 'Old receipt return',
+        items: [
+          {
+            item_sn: 'EXEMPT-ITEM-01',
+            item_name: 'Exempt Frozen Fish',
+            quantity_refunded: 1,
+            unit_price: 2000,
+            item_cost: 1500,
+            refund_amount: 2000,
+          },
+        ],
+      });
+      const updatedOld = dbA!.getById<any>('sales', 'transaction_id', 'TXN-OLD-400D');
+      assert.equal(updatedOld.status, 'REFUNDED');
+    });
+
+    // 9. Employee sanitization strips pin & password without mutating stored SQLite hashes
+    check('Sanitizing employees removes PIN/password hashes without affecting SQLite', () => {
+      const rawEmps = dbA!.getTable<any>('employees');
+      assert.ok(rawEmps.length >= 1, 'Seeded Super Admin must exist');
+      const sanitize = (e: any) => {
+        const { pin, password, ...safe } = e;
+        return safe;
+      };
+      const safeEmps = rawEmps.map(sanitize);
+      assert.equal('pin' in safeEmps[0], false);
+      assert.equal('password' in safeEmps[0], false);
+      const reloadedRaw = dbA!.getTable<any>('employees');
+      assert.ok(Boolean(reloadedRaw[0].pin), 'SQLite must retain stored PIN hash');
+    });
+
+    console.log(`\nALL ${passed}/9 ACCOUNTING, SCALABILITY & SECURITY CHECKS PASSED.`);
   } finally {
     try { dbA?.close(); } catch {}
     try { dbB?.close(); } catch {}

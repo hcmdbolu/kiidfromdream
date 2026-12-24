@@ -61,7 +61,7 @@ const toDateKey = (raw?: string): string => {
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
 export const DiscountRefundReturnReport: React.FC = () => {
-  const { sales, refunds, customers, employees, products, receiptSettings } = usePos();
+  const { sales, refunds, customers, employees, products, receiptSettings, salesMeta, ensureFullSalesHistory } = usePos();
 
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -73,6 +73,15 @@ export const DiscountRefundReturnReport: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [isPrintingAll, setIsPrintingAll] = useState(false);
   const PAGE_SIZE = 50;
+
+  // Load full sales archive when filter includes dates older than the 180-day startup window
+  useEffect(() => {
+    if (!salesMeta?.hasMore) return;
+    const cutoff = salesMeta.cutoffDate;
+    if (!startDate || (cutoff && startDate < cutoff)) {
+      void ensureFullSalesHistory();
+    }
+  }, [startDate, salesMeta?.hasMore, salesMeta?.cutoffDate, ensureFullSalesHistory]);
 
   const customerMap = useMemo(() => {
     const map = new Map<string, string>();

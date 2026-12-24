@@ -37,6 +37,45 @@ if (!fs.existsSync(appDataDir)) {
 // Share the resolved data path with the embedded backend server
 process.env.POS_DATA_DIR = appDataDir;
 
+// Write timestamped crash/unhandled error stack traces to crash.log (rotates if > 2 MB)
+function writeCrashLog(source, err) {
+  try {
+    const logPath = path.join(appDataDir, 'crash.log');
+    try {
+      const stat = fs.statSync(logPath);
+      if (stat.size > 2 * 1024 * 1024) {
+        fs.renameSync(logPath, path.join(appDataDir, 'crash.log.old'));
+      }
+    } catch { }
+    const msg = err && err.stack ? `${err.name || 'Error'}: ${err.message}\n${err.stack}` : String(err);
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] [ELECTRON:${source}]\n${msg}\n`, 'utf-8');
+  } catch { }
+}
+
+process.on('uncaughtException', (err) => {
+  console.error('[ELECTRON] Uncaught Exception:', err);
+  writeCrashLog('uncaughtException', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[ELECTRON] Unhandled Rejection:', reason);
+  writeCrashLog('unhandledRejection', reason);
+});
+
+// Single-instance lock prevents a second double-click from starting a duplicate server on port 3000
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+  process.exit(0);
+}
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
 // Migrate legacy database from previous app/brand folders if the SmartSales DB doesn't exist yet
 // Also carries over SQLite WAL/SHM journal files and uploaded product images to avoid data loss
 const userDbPath = path.join(appDataDir, 'pos_database.db');

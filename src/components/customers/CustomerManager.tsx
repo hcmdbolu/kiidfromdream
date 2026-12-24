@@ -102,7 +102,9 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
     getNextCustomerId,
     activeStaff,
     hasPermission,
-    receiptSettings
+    receiptSettings,
+    salesMeta,
+    ensureFullSalesHistory,
   } = usePos();
 
   // Directory search, filter selection, modal visibility, and customer details drawer state
@@ -112,6 +114,13 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onSelectCustom
   const [auditFocusCustomerId, setAuditFocusCustomerId] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<string>('All');
   const [selectedCustomerForDrawer, setSelectedCustomerForDrawer] = useState<Customer | null>(null);
+
+  // Ensure complete sales history is loaded when inspecting a customer ledger or running a balance audit
+  useEffect(() => {
+    if ((selectedCustomerForDrawer || isAuditModalOpen) && salesMeta?.hasMore) {
+      void ensureFullSalesHistory();
+    }
+  }, [selectedCustomerForDrawer, isAuditModalOpen, salesMeta?.hasMore, ensureFullSalesHistory]);
   const [drawerTab, setDrawerTab] = useState<'overview' | 'sales' | 'debt_history'>('overview');
   const [ledgerScope, setLedgerScope] = useState<'all' | 'credit_only'>('all');
   const [ledgerSearch, setLedgerSearch] = useState('');

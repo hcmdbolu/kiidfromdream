@@ -84,6 +84,7 @@ interface CentralDatabase {
   employees: any[];
   purchaseOrders: any[];
   sales: any[];
+  salesMeta?: { totalCount: number; loadedCount: number; windowDays: number | null; cutoffDate: string | null; hasMore: boolean };
   refunds: any[];
   auditLogs: any[];
   cycleCounts: any[];
@@ -129,22 +130,54 @@ function broadcast(eventType: string, payload: any) {
 // Primary SQLite database controller (WAL-backed persistent storage)
 const sqliteDb = new PosDatabase(DATA_DIR);
 
+/** Removes password & PIN hashes before sending staff records to any client screen. */
+const sanitizeEmployee = (emp: any) => {
+  if (!emp || typeof emp !== 'object') return emp;
+  const { pin, password, ...safe } = emp;
+  return safe;
+};
+
+const sanitizeEmployees = (list: any[]) => (Array.isArray(list) ? list.map(sanitizeEmployee) : []);
+
+/** Builds the client-facing DB snapshot payload (windowed recent sales + sanitized staff records). */
+const buildClientDbPayload = () => ({
+  ...db,
+  employees: sanitizeEmployees(db.employees),
+});
+
+/** Writes timestamped crash/unhandled error stack traces to `crash.log` (rotates if > 2 MB). */
+function writeServerCrashLog(source: string, err: unknown) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    const logPath = path.resolve(DATA_DIR, 'crash.log');
+    try {
+      const stat = fs.statSync(logPath);
+      if (stat.size > 2 * 1024 * 1024) {
+        fs.renameSync(logPath, path.resolve(DATA_DIR, 'crash.log.old'));
+      }
+    } catch { }
+    const msg = err instanceof Error ? `${err.name}: ${err.message}\n${err.stack || ''}` : String(err);
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] [SERVER:${source}]\n${msg}\n`, 'utf-8');
+  } catch { }
+}
+
 /**
  * Hydrates the in-memory `CentralDatabase` mirror from SQLite (loading up to
- * 500 recent audit log entries to keep memory and payload sizes fast).
+ * 500 recent audit log entries and the last 180 days of sales to keep startup
+ * payloads and RAM flat even as multi-year sales history grows).
  */
 function loadDatabase(): CentralDatabase {
   try {
-    const snapshot = sqliteDb.getSnapshot({ auditLogLimit: 500 });
+    const snapshot = sqliteDb.getSnapshot({ auditLogLimit: 500, salesWindowDays: 180 });
     if (snapshot && Array.isArray(snapshot.sales) && Array.isArray(snapshot.products)) {
-      console.log(`[SQLITE] Database loaded successfully (v${snapshot.version})`);
+      console.log(`[SQLITE] Database loaded successfully (v${snapshot.version}, sales: ${snapshot.sales.length}/${snapshot.salesMeta?.totalCount ?? snapshot.sales.length})`);
       return snapshot;
     }
   } catch (err) {
     console.error('[SQLITE] Error loading existing database from SQLite:', err);
   }
 
-  return sqliteDb.getSnapshot({ auditLogLimit: 500 });
+  return sqliteDb.getSnapshot({ auditLogLimit: 500, salesWindowDays: 180 });
 }
 
 // State flags for debouncing and serializing background JSON backup mirror writes
@@ -534,6 +567,91 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   }
 });
 
+// Server-side PIN verification endpoint so client screens never need staff PIN/password hashes
+app.post('/api/auth/verify-pin', (req: Request, res: Response) => {
+  try {
+    const { mode = 'STAFF', staff_id, pin, allowed_roles, action_description } = req.body || {};
+    const cleanPin = typeof pin === 'string' ? pin.trim() : String(pin || '').trim();
+    if (!cleanPin) {
+      return res.status(400).json({ success: false, error: 'PIN or password is required.' });
+    }
+    if (!Array.isArray(db.employees) || db.employees.length === 0) {
+      db.employees = sqliteDb.getTable('employees');
+    }
+
+    if (mode === 'OVERRIDE') {
+      const roles: string[] = Array.isArray(allowed_roles) && allowed_roles.length > 0
+        ? allowed_roles
+        : ['Manager', 'Admin', 'Supervisor', 'Super Admin'];
+      const matched = db.employees.find(
+        e => e && String(e.status || 'Active').toLowerCase() !== 'inactive' &&
+          roles.includes(e.role) &&
+          (verifyPin(cleanPin, e.pin) || (e.password ? verifyPin(cleanPin, e.password) : false))
+      );
+      if (!matched) {
+        const failLog = buildServerAuditEntry({
+          staff_id: (req as any).user?.staffId || 'STAFF',
+          staff_name: (req as any).user?.staffId || 'Staff',
+          role: (req as any).user?.role || 'Staff',
+          category: 'Security',
+          action: 'LOGIN_FAILED',
+          details: `Failed PIN override attempt for: "${action_description || 'Privileged action'}".`,
+          severity: 'ALERT',
+        });
+        db.auditLogs.unshift(failLog);
+        sqliteDb.addAuditLog(failLog);
+        return res.status(401).json({ success: false, error: `Invalid ${roles.join('/')} PIN.` });
+      }
+      if (!isHashedPin(matched.pin)) {
+        matched.pin = hashPin(cleanPin);
+        sqliteDb.upsertEmployee(matched);
+      }
+      const okLog = buildServerAuditEntry({
+        staff_id: matched.staff_id,
+        staff_name: matched.staff_name,
+        role: matched.role,
+        category: 'Security',
+        action: 'MANAGER_OVERRIDE',
+        details: `Override approved by ${matched.staff_name} (${matched.role}) for action: "${action_description || 'Privileged action'}".`,
+        severity: 'WARNING',
+      });
+      db.auditLogs.unshift(okLog);
+      sqliteDb.addAuditLog(okLog);
+      broadcast('AUDIT_LOG_RECORDED', { auditLog: okLog });
+      return res.json({ success: true, staff: sanitizeEmployee(matched) });
+    }
+
+    // Specific staff member PIN check
+    const staff = db.employees.find(e => e.staff_id === staff_id);
+    if (!staff) {
+      return res.status(404).json({ success: false, error: 'Staff account not found.' });
+    }
+    const isCorrect = verifyPin(cleanPin, staff.pin) || (staff.password ? verifyPin(cleanPin, staff.password) : false);
+    if (!isCorrect) {
+      const failLog = buildServerAuditEntry({
+        staff_id: staff.staff_id,
+        staff_name: staff.staff_name,
+        role: staff.role,
+        category: 'Security',
+        action: 'LOGIN_FAILED',
+        details: `Incorrect PIN entered for staff ${staff.staff_name} (${staff.staff_id}).`,
+        severity: 'WARNING',
+      });
+      db.auditLogs.unshift(failLog);
+      sqliteDb.addAuditLog(failLog);
+      return res.status(401).json({ success: false, error: 'Incorrect 4-digit PIN.' });
+    }
+    if (!isHashedPin(staff.pin)) {
+      staff.pin = hashPin(cleanPin);
+      sqliteDb.upsertEmployee(staff);
+    }
+    return res.json({ success: true, staff: sanitizeEmployee(staff) });
+  } catch (err: any) {
+    console.error('Error in /api/auth/verify-pin:', err);
+    return res.status(500).json({ success: false, error: err.message || 'PIN verification failed' });
+  }
+});
+
 // Admin-only manual security lockout reset: clears all active login lockouts across terminals
 app.post('/api/auth/unlock', (req: Request, res: Response) => {
   try {
@@ -691,13 +809,13 @@ app.get('/api/poll', (req: Request, res: Response) => {
     hasUpdates: true,
     version: db.version,
     lastUpdated: db.lastUpdated,
-    db,
+    db: buildClientDbPayload(),
   });
 });
 
-// 4. Get complete centralized DB snapshot for initial client hydration
+// 4. Get complete centralized DB snapshot for initial client hydration (windowed recent sales + sanitized staff)
 app.get('/api/db', (req: Request, res: Response) => {
-  res.json(db);
+  res.json(buildClientDbPayload());
 });
 
 // 4b. Hardware Barcode Scanner Ingest & SSE Broadcast
@@ -835,15 +953,14 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Transaction payload is required' });
     }
 
-    // Prevent duplicate entries if retried by client
-    const existingIndex = db.sales.findIndex(s => s.transaction_id === transaction.transaction_id);
-    if (existingIndex !== -1) {
+    // Prevent duplicate entries if retried by client (check windowed RAM first, then full SQLite)
+    const existingInMem = db.sales.find(s => s.transaction_id === transaction.transaction_id);
+    const existingTx = existingInMem || sqliteDb.getById<any>('sales', 'transaction_id', transaction.transaction_id);
+    if (existingTx) {
       return res.json({
         success: true,
         alreadyProcessed: true,
-        transaction: db.sales[existingIndex],
-        products: db.products,
-        customers: db.customers,
+        transaction: existingTx,
         version: db.version,
       });
     }
@@ -963,10 +1080,15 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
     // Direct atomic write to SQLite database
     sqliteDb.recordSale(transaction);
 
-    // 1. Add to sales memory
+    // 1. Add to sales memory and increment salesMeta counters
     db.sales.unshift(transaction);
+    if (db.salesMeta) {
+      db.salesMeta.totalCount = (Number(db.salesMeta.totalCount) || 0) + 1;
+      db.salesMeta.loadedCount = db.sales.length;
+    }
 
-    // 2. Decrement inventory from central database in Base Units
+    // 2. Decrement inventory from central database in Base Units (collect delta records only)
+    const updatedProductsMap = new Map<string, any>();
     if (Array.isArray(transaction.items) && transaction.items.length > 0) {
       for (const item of transaction.items) {
         const prod = db.products.find(p => p.item_sn === item.item_sn);
@@ -974,6 +1096,7 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
           const factor = Number(item.conversion_factor) || 1;
           const baseQty = Number(item.base_quantity_deducted) || (Number(item.quantity_sold || 0) * factor);
           prod.quantity = Math.max(0, Math.round((prod.quantity - baseQty) * 1000) / 1000);
+          updatedProductsMap.set(prod.item_sn, prod);
         }
       }
     } else if (transaction.item_sn) {
@@ -982,8 +1105,10 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
         const factor = Number(transaction.conversion_factor) || 1;
         const baseQty = Number(transaction.base_quantity_deducted) || (Number(transaction.quantity_sold || 0) * factor);
         prod.quantity = Math.max(0, Math.round((prod.quantity - baseQty) * 1000) / 1000);
+        updatedProductsMap.set(prod.item_sn, prod);
       }
     }
+    const updatedProducts = Array.from(updatedProductsMap.values());
 
     // 3. Update customer stats & credit balance in central database
     let updatedCustomer = null;
@@ -1037,19 +1162,22 @@ app.post('/api/sales', requireAuth, (req: Request, res: Response) => {
     db.auditLogs.unshift(auditEntry);
     sqliteDb.addAuditLog(auditEntry);
 
-    // Save and broadcast
+    // Save and broadcast compact deltas only (never ship full products/customers tables per sale)
     saveDatabase();
     broadcast('SALE_COMPLETED', {
       transaction,
-      products: db.products,
+      updatedProducts,
       updatedCustomer,
+      auditLog: auditEntry,
     });
 
     res.json({
       success: true,
       transaction,
-      products: db.products,
-      customers: db.customers,
+      updatedProducts,
+      updatedCustomer,
+      auditLog: auditEntry,
+      salesMeta: db.salesMeta,
       version: db.version,
     });
   } catch (err: any) {
@@ -1143,11 +1271,13 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
     // Check existing (idempotent submission)
     const existing = db.refunds.find(r => r.refund_id === refund.refund_id);
     if (existing) {
-      return res.json({ success: true, refund: existing, products: db.products, sales: db.sales, version: db.version });
+      return res.json({ success: true, refund: existing, version: db.version });
     }
 
-    // 1. Validate Original Sale Transaction
-    const originalTx = db.sales.find(s => s.transaction_id === refund.original_transaction_id);
+    // 1. Validate Original Sale Transaction (check windowed RAM first, fall back to SQLite for >180-day receipts)
+    const originalTx =
+      db.sales.find(s => s.transaction_id === refund.original_transaction_id) ||
+      sqliteDb.getById<any>('sales', 'transaction_id', refund.original_transaction_id);
     if (!originalTx) {
       return res.status(404).json({
         success: false,
@@ -1305,7 +1435,8 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
     // 6. Add refund to in-memory store
     db.refunds.unshift(refund);
 
-    // 7. Restock products in central database with 3-decimal float precision (in Base Units)
+    // 7. Restock products in central database with 3-decimal float precision (collect delta records only)
+    const updatedProductsMap = new Map<string, any>();
     for (const item of itemsToProcess) {
       if (item.item_sn && item.item_sn !== 'MULTI-ITEM') {
         const prod = db.products.find(p => p.item_sn === item.item_sn);
@@ -1313,16 +1444,24 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
           const factor = Number(item.conversion_factor) || 1;
           const baseQty = Number(item.base_quantity_refunded) || (Number(item.quantity_refunded || 0) * factor);
           prod.quantity = Math.round(((prod.quantity || 0) + baseQty) * 1000) / 1000;
+          updatedProductsMap.set(prod.item_sn, prod);
         }
       }
     }
+    const updatedProducts = Array.from(updatedProductsMap.values());
 
     // 8. Update original sale transaction status (REFUNDED vs PARTIALLY_REFUNDED)
     originalTx.status = isNowFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
     if (!originalTx.refund_history) originalTx.refund_history = [];
     originalTx.refund_history.push(refund.refund_id);
+    // Keep RAM mirror synchronized if the sale is inside the loaded window
+    const origInMemIdx = db.sales.findIndex(s => s.transaction_id === originalTx.transaction_id);
+    if (origInMemIdx !== -1) {
+      db.sales[origInMemIdx] = originalTx;
+    }
 
     // 9. Deduct refunded amount from Customer's total_spent & reverse credit debt (capped to THIS sale's unpaid credit)
+    let updatedCustomer: any = null;
     const customerId = originalTx.customer_id || refund.customer_id;
     const isCreditSale = originalTx.payment_method === 'Credit / Pay Later' || Number(originalTx.credit_amount || 0) > 0;
     if (customerId && customerId !== 'Walk-in') {
@@ -1355,6 +1494,7 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
             notes: `Return credit reversal (${refund.refund_id}): ${refund.reason || 'Goods returned'}`,
           });
         }
+        updatedCustomer = cust;
       }
     }
 
@@ -1382,19 +1522,22 @@ app.post('/api/refunds', requireRole('Supervisor', 'Manager', 'Admin', 'Super Ad
     sqliteDb.addAuditLog(refundAuditEntry);
 
     saveDatabase();
+    // Delta-only broadcast & response: never ship the entire sales history on every refund
     broadcast('REFUND_COMPLETED', {
       refund,
-      products: db.products,
-      sales: db.sales,
-      customers: db.customers,
+      updatedSale: originalTx,
+      updatedProducts,
+      updatedCustomer,
+      auditLog: refundAuditEntry,
     });
 
     res.json({
       success: true,
       refund,
-      products: db.products,
-      sales: db.sales,
-      customers: db.customers,
+      updatedSale: originalTx,
+      updatedProducts,
+      updatedCustomer,
+      auditLog: refundAuditEntry,
       version: db.version,
     });
   } catch (err: any) {
@@ -1480,16 +1623,15 @@ app.post('/api/orders/void', requireAuth, (req: Request, res: Response) => {
     saveDatabase();
     broadcast('ORDER_VOIDED_UPDATE', {
       voidRecord,
-      voidedOrders: db.voidedOrders,
       parkedOrders: db.parkedOrders,
-      auditLogs: db.auditLogs
+      auditLog: auditEntry,
     });
 
     res.json({
       success: true,
       voidRecord,
-      voidedOrders: db.voidedOrders,
       parkedOrders: db.parkedOrders,
+      auditLog: auditEntry,
       version: db.version,
     });
   } catch (err: any) {
@@ -1534,13 +1676,13 @@ app.post('/api/customers/:id/discount', requireRole('Manager', 'Admin', 'Super A
     saveDatabase();
     broadcast('CUSTOMER_DISCOUNT_UPDATED', {
       customer: cust,
-      customers: db.customers,
+      auditLog: custDiscEntry,
     });
 
     res.json({
       success: true,
       customer: cust,
-      customers: db.customers,
+      auditLog: custDiscEntry,
       version: db.version,
     });
   } catch (err: any) {
@@ -2014,17 +2156,15 @@ app.post('/api/customers/settle-debt', requireAuth, (req: Request, res: Response
     saveDatabase();
     broadcast('CUSTOMER_DEBT_SETTLED', {
       repayment: repaymentRecord,
+      updatedCustomer: cust,
       customer: cust,
-      customers: db.customers,
-      customerDebtRepayments: db.customerDebtRepayments,
     });
 
     res.json({
       success: true,
       repayment: repaymentRecord,
+      updatedCustomer: cust,
       customer: cust,
-      customers: db.customers,
-      customerDebtRepayments: db.customerDebtRepayments,
       version: db.version,
     });
   } catch (err: any) {
@@ -2079,21 +2219,22 @@ app.post('/api/customers/reconcile-balance', requireRole('Manager', 'Admin', 'Su
       db.customers.unshift(result.customer);
     }
 
-    // Refresh audit logs snapshot in memory
+    // Refresh audit logs snapshot in memory and broadcast single changed customer + latest audit entry
     db.auditLogs = sqliteDb.getAuditLogs({ limit: 500 });
+    const latestReconAudit = db.auditLogs[0] || null;
 
     saveDatabase();
     broadcast('CUSTOMER_UPDATED', {
       customer: result.customer,
-      customers: db.customers,
-      auditLogs: db.auditLogs,
+      updatedCustomer: result.customer,
+      auditLog: latestReconAudit,
     });
 
     res.json({
       success: true,
       customer: result.customer,
       adjustment: result.adjustment,
-      customers: db.customers,
+      auditLog: latestReconAudit,
       version: db.version,
     });
   } catch (err: any) {
@@ -2906,8 +3047,7 @@ app.post('/api/categories', requireRole('Supervisor', 'Manager', 'Admin', 'Super
   }
 });
 
-// 13. Employees / Staff
-// Returns the staff roster (hydrating from SQLite if not yet populated in memory)
+// 13. Employees / Staff (sanitized: never expose PIN or password hashes to client screens)
 app.get('/api/employees', (_req: Request, res: Response) => {
   try {
     if (!Array.isArray(db.employees)) {
@@ -2915,7 +3055,7 @@ app.get('/api/employees', (_req: Request, res: Response) => {
     }
     res.json({
       success: true,
-      employees: db.employees,
+      employees: sanitizeEmployees(db.employees),
       version: db.version,
     });
   } catch (err: any) {
@@ -2923,7 +3063,7 @@ app.get('/api/employees', (_req: Request, res: Response) => {
   }
 });
 
-// Creates, updates, or deletes a staff account, executes a FULL WAL checkpoint for immediate durability, and broadcasts
+// Creates, updates, or deletes a staff account, preserving existing PIN/password hashes on profile edits
 app.post('/api/employees', requireRole('Admin', 'Super Admin'), (req: Request, res: Response) => {
   try {
     const { employee, action } = req.body;
@@ -2939,22 +3079,33 @@ app.post('/api/employees', requireRole('Admin', 'Super Admin'), (req: Request, r
       db.employees = db.employees.filter(e => e.staff_id !== employee.staff_id);
       sqliteDb.deleteEmployee(employee.staff_id);
     } else {
-      sqliteDb.upsertEmployee(employee);
       const idx = db.employees.findIndex(e => e.staff_id === employee.staff_id);
+      const existing = idx !== -1
+        ? db.employees[idx]
+        : sqliteDb.getById<any>('employees', 'staff_id', employee.staff_id);
+      const mergedEmployee = {
+        ...(existing || {}),
+        ...employee,
+        // Preserve authoritative stored hashes when profile edits omit pin/password
+        pin: employee.pin ? employee.pin : (existing?.pin || ''),
+        password: employee.password ? employee.password : (existing?.password ?? undefined),
+      };
+      sqliteDb.upsertEmployee(mergedEmployee);
       if (idx !== -1) {
-        db.employees[idx] = { ...db.employees[idx], ...employee };
+        db.employees[idx] = mergedEmployee;
       } else {
-        db.employees.unshift(employee);
+        db.employees.unshift(mergedEmployee);
       }
     }
 
     saveDatabase();
     sqliteDb.checkpoint('FULL');
-    broadcast('EMPLOYEES_UPDATED', { employees: db.employees });
+    const safeEmployees = sanitizeEmployees(db.employees);
+    broadcast('EMPLOYEES_UPDATED', { employees: safeEmployees });
 
     res.json({
       success: true,
-      employees: db.employees,
+      employees: safeEmployees,
       version: db.version,
     });
   } catch (err: any) {
@@ -3364,14 +3515,13 @@ app.post('/api/cash-transfers', requireRole('Manager', 'Admin', 'Super Admin'), 
     saveDatabase();
     broadcast('CASH_TRANSFER_PROCESSED', {
       transfer,
-      cashTransfers: db.cashTransfers,
-      auditLogs: db.auditLogs,
+      auditLog: auditEntry,
     });
 
     res.json({
       success: true,
       transfer,
-      cashTransfers: db.cashTransfers,
+      auditLog: auditEntry,
       version: db.version,
     });
   } catch (err: any) {
@@ -3415,7 +3565,7 @@ const handleDatabaseBackup = (req: Request, res: Response) => {
       suppliers: db.suppliers || snapshot?.suppliers || [],
       employees: db.employees || snapshot?.employees || [],
       purchaseOrders: db.purchaseOrders || snapshot?.purchaseOrders || [],
-      sales: db.sales || snapshot?.sales || [],
+      sales: snapshot?.sales || db.sales || [],
       refunds: db.refunds || snapshot?.refunds || [],
       auditLogs: snapshot?.auditLogs || db.auditLogs || [],
       cycleCounts: db.cycleCounts || snapshot?.cycleCounts || [],
@@ -3639,9 +3789,22 @@ function handleShutdown(signal: string) {
   process.exit(0);
 }
 
-// Register process lifecycle hooks to safeguard database durability on exit
+// Register process lifecycle & crash-logging hooks to safeguard database durability
 process.on('SIGINT', () => handleShutdown('SIGINT'));
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[POS SERVER] Unhandled Rejection:', reason);
+  writeServerCrashLog('unhandledRejection', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[POS SERVER] Uncaught Exception:', err);
+  writeServerCrashLog('uncaughtException', err);
+  try {
+    flushJsonBackupSync(db);
+    sqliteDb.checkpoint('TRUNCATE');
+  } catch { }
+  process.exit(1);
+});
 process.on('beforeExit', () => {
   try {
     if (jsonBackupDirty) flushJsonBackupSync(db);

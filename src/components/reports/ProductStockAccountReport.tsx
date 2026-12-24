@@ -66,7 +66,7 @@ const formatDisplayDateTime = (raw?: string): string => {
 };
 
 export const ProductStockAccountReport: React.FC = () => {
-  const { products, sales, refunds, purchaseOrders, cycleCounts, receiptSettings } = usePos();
+  const { products, sales, refunds, purchaseOrders, cycleCounts, receiptSettings, salesMeta, ensureFullSalesHistory } = usePos();
 
   const [productSearch, setProductSearch] = useState('');
   const [selectedItemSn, setSelectedItemSn] = useState<string>(() => products[0]?.item_sn || '');
@@ -77,6 +77,15 @@ export const ProductStockAccountReport: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [isPrintingAll, setIsPrintingAll] = useState(false);
   const PAGE_SIZE = 50;
+
+  // Load full sales archive when filter includes dates older than the 180-day startup window
+  useEffect(() => {
+    if (!salesMeta?.hasMore) return;
+    const cutoff = salesMeta.cutoffDate;
+    if (!startDate || (cutoff && startDate < cutoff)) {
+      void ensureFullSalesHistory();
+    }
+  }, [startDate, salesMeta?.hasMore, salesMeta?.cutoffDate, ensureFullSalesHistory]);
 
   // Keep a valid product selected when catalog hydrates
   useEffect(() => {

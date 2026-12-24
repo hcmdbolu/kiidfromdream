@@ -94,7 +94,10 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
     syncStatus,
     lastSyncTime,
     serverVersion,
-    forceSync
+    forceSync,
+    salesMeta,
+    isLoadingFullSalesHistory,
+    ensureFullSalesHistory,
   } = usePos();
 
   /** Formats a Date instance as a local-timezone YYYY-MM-DD key to prevent UTC day-boundary drift. */
@@ -120,6 +123,21 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
   const [customEndDate, setCustomEndDate] = useState<string>(() => {
     return getLocalDateString(new Date());
   });
+
+  // Automatically load full historical sales archive when a filter reaches older than the 180-day startup window
+  useEffect(() => {
+    if (!salesMeta?.hasMore) return;
+    const cutoff = salesMeta.cutoffDate;
+    if (dateRange === 'all') {
+      void ensureFullSalesHistory();
+    } else if (dateRange === 'custom' && customStartDate && cutoff && customStartDate < cutoff) {
+      void ensureFullSalesHistory();
+    } else if (dateRange === 'quarter' && cutoff) {
+      const qStartMonth = (selectedQuarter - 1) * 3;
+      const qStart = getLocalDateString(new Date(selectedQuarterYear, qStartMonth, 1));
+      if (qStart < cutoff) void ensureFullSalesHistory();
+    }
+  }, [dateRange, customStartDate, selectedQuarter, selectedQuarterYear, salesMeta?.hasMore, salesMeta?.cutoffDate, ensureFullSalesHistory]);
 
   // Interactive chart hover states, profitability tier filter, and itemized sales ledger controls
   const [hoveredTrendIndex, setHoveredTrendIndex] = useState<number | null>(null);
@@ -2204,6 +2222,16 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onQuickR
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
               {dateRangeLabel}
             </span>
+            {isLoadingFullSalesHistory && (
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold animate-pulse">
+                Loading full sales archive...
+              </span>
+            )}
+            {!isLoadingFullSalesHistory && salesMeta?.hasMore && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium" title="Showing last 180 days for fast startup. Switch to All Time or an older date to auto-load full archive.">
+                Showing recent {salesMeta.loadedCount.toLocaleString()} of {salesMeta.totalCount.toLocaleString()} sales
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             Real-time profit tracking, best-selling product rankings, cashier performance, and stock risk assessment.
